@@ -1,0 +1,760 @@
+package com.teslakey.companion.ui.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.teslakey.companion.R
+import com.teslakey.companion.ble.CommandConfirmationState
+import com.teslakey.companion.ble.CommandDomainTag
+import com.teslakey.companion.telemetry.VehicleTelemetryPayload
+import com.teslakey.companion.ui.theme.AmberWarning
+import com.teslakey.companion.ui.theme.EmeraldNominal
+import com.teslakey.companion.ui.theme.HairlineBorder
+import com.teslakey.companion.ui.theme.ObsidianBackground
+import com.teslakey.companion.ui.theme.SurfaceCard
+import com.teslakey.companion.ui.theme.SurfaceElevated
+import com.teslakey.companion.ui.theme.TeslaCrimson
+import com.teslakey.companion.ui.theme.TextPrimary
+import com.teslakey.companion.ui.theme.TextSecondary
+import io.github.teslablecontrol.core.VehicleSnapshot
+import java.util.Locale
+
+/**
+ * Commander-inspired 3/4 Hero Vehicle Card with custom model + paint color, animated charging halo
+ * and cable, illuminated headlights/taillights when active, battery + range + "updated Xs ago".
+ */
+@Composable
+fun TeslaHeroVehicleCard(
+    vin: String,
+    modelPreset: VehicleModelPreset,
+    paintHex: String,
+    snapshot: VehicleSnapshot,
+    telemetry: VehicleTelemetryPayload?,
+    locked: Boolean,
+    chargePortOpen: Boolean,
+    headlightsLit: Boolean,
+    isAsleep: Boolean,
+    lastUpdatedEpochMs: Long?,
+    confirmationState: CommandConfirmationState?,
+    onOpenCustomize: () -> Unit,
+    onOpenCharging: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val paintColor = VehiclePaints.colorFromHex(paintHex)
+    val batteryPct = snapshot.batteryLevel ?: telemetry?.battery
+    val rangeKm = telemetry?.rangeKm
+    val isCharging = snapshot.isCharging == true ||
+        telemetry?.charging?.state.equals("Charging", ignoreCase = true)
+
+    val infiniteTransition = rememberInfiniteTransition(label = "chargingHalo")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "haloPulse"
+    )
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = SurfaceCard,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, HairlineBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header row: "Your Model / Model Y" + Model switcher pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.your_model_label),
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = modelPreset.displayName,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                            contentDescription = null,
+                            tint = if (isCharging) EmeraldNominal else AmberWarning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = buildString {
+                                append(if (batteryPct != null) "$batteryPct%" else "—%")
+                                if (rangeKm != null) append(" · $rangeKm km")
+                            },
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = SurfaceElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(onClick = onOpenCustomize)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = paintColor,
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier.size(12.dp)
+                            ) {}
+                            Text(
+                                text = modelPreset.displayName,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val lockColor = if (locked) TextSecondary else TeslaCrimson
+                        Surface(
+                            color = lockColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(if (locked) R.string.lock_state_locked else R.string.lock_state_unlocked),
+                                fontSize = 10.sp,
+                                color = lockColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        val statusColor = if (isAsleep) AmberWarning else EmeraldNominal
+                        Surface(
+                            color = statusColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(if (isAsleep) R.string.state_asleep else R.string.state_awake),
+                                fontSize = 10.sp,
+                                color = statusColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Hero 3/4 Photorealistic Studio Vehicle Render with Body-Only Clearcoat Paint Shader
+            val paintedHero = rememberPaintedVehicleBitmap(
+                drawableRes = modelPreset.heroDrawableRes,
+                paintHex = paintHex,
+                modelPreset = modelPreset,
+                profile = VehiclePaintViewProfile.HERO_34
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(198.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black)
+            ) {
+                if (paintedHero != null) {
+                    Image(
+                        bitmap = paintedHero,
+                        contentDescription = modelPreset.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(if (isAsleep) 0.72f else 1f)
+                    )
+                } else {
+                    Image(
+                        painter = painterResource(id = modelPreset.heroDrawableRes),
+                        contentDescription = modelPreset.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(if (isAsleep) 0.72f else 1f)
+                    )
+                }
+
+                // Interactive Visual Effects Canvas (Charging Halo, Energy Cable, Headlight Beams, Port Glow)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+
+                    // Seamless obsidian edge vignette
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.Transparent, ObsidianBackground.copy(alpha = 0.82f)),
+                            center = Offset(w * 0.5f, h * 0.52f),
+                            radius = w * 0.62f
+                        )
+                    )
+
+                    // Ground charging orbital energy rings + glowing plugged cable
+                    if (isCharging) {
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    EmeraldNominal.copy(alpha = 0.24f * pulse),
+                                    Color.Transparent
+                                ),
+                                center = Offset(w * 0.50f, h * 0.84f),
+                                radius = w * 0.45f
+                            ),
+                            topLeft = Offset(w * 0.05f, h * 0.68f),
+                            size = Size(w * 0.90f, h * 0.28f)
+                        )
+                        drawOval(
+                            color = EmeraldNominal.copy(alpha = 0.78f * pulse),
+                            topLeft = Offset(w * 0.06f, h * 0.72f),
+                            size = Size(w * 0.88f, h * 0.22f),
+                            style = Stroke(width = 3.2f)
+                        )
+                        val portCenter = Offset(w * 0.87f, h * 0.46f)
+                        val cable = Path().apply {
+                            moveTo(portCenter.x, portCenter.y)
+                            cubicTo(
+                                w * 0.94f, h * 0.62f,
+                                w * 0.90f, h * 0.86f,
+                                w * 0.66f, h * 0.92f
+                            )
+                        }
+                        drawPath(
+                            path = cable,
+                            color = EmeraldNominal.copy(alpha = 0.9f * pulse),
+                            style = Stroke(width = 4.5f, cap = StrokeCap.Round)
+                        )
+                        drawCircle(
+                            color = EmeraldNominal,
+                            radius = 8f * pulse,
+                            center = portCenter
+                        )
+                    } else if (chargePortOpen) {
+                        drawCircle(
+                            color = AmberWarning.copy(alpha = 0.85f * pulse),
+                            radius = 7f * pulse,
+                            center = Offset(w * 0.87f, h * 0.46f)
+                        )
+                    }
+
+                    // Headlight volumetric beam cones when flashed / lit
+                    if (headlightsLit) {
+                        val leftBeam = Path().apply {
+                            moveTo(w * 0.29f, h * 0.52f)
+                            lineTo(0f, h * 0.30f)
+                            lineTo(0f, h * 0.74f)
+                            close()
+                        }
+                        drawPath(
+                            path = leftBeam,
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.White.copy(alpha = 0.62f), Color.Transparent),
+                                startX = w * 0.29f,
+                                endX = 0f
+                            )
+                        )
+                    }
+                }
+
+                // Edit Model / Paint Icon Button on right edge
+                Surface(
+                    color = SurfaceElevated.copy(alpha = 0.88f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(36.dp)
+                ) {
+                    IconButton(onClick = onOpenCustomize) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = stringResource(R.string.customize_vehicle),
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            // Live Charging Pill (clickable -> Charging Screen)
+            if (isCharging) {
+                val kw = telemetry?.charging?.powerKw ?: 0.0
+                val etaMins = telemetry?.charging?.minutesToFull ?: 0
+                val etaStr = if (etaMins >= 60) "${etaMins / 60}h ${etaMins % 60}m" else if (etaMins > 0) "${etaMins}m" else ""
+                Surface(
+                    color = EmeraldNominal.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenCharging)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = EmeraldNominal, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = listOfNotNull(
+                                batteryPct?.let { "$it%" },
+                                String.format(Locale.US, "%.1f kW", kw),
+                                etaStr.takeIf { it.isNotEmpty() }
+                            ).joinToString(" · "),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                    }
+                }
+            }
+
+            // Charge Port Open status banner pill
+            if (chargePortOpen) {
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenCharging)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(shape = CircleShape, color = AmberWarning, modifier = Modifier.size(7.dp)) {}
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = stringResource(R.string.charge_port_open_banner),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextPrimary
+                        )
+                    }
+                }
+            }
+
+            // Bottom timestamp + command confirmation badge row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
+                CommandConfirmationBadge(
+                    confirmation = confirmationState,
+                    domain = CommandDomainTag.LOCKS
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Interactive Top-Down Body Map Card inspired by Commander: shows painted top-down silhouette,
+ * open door/frunk/trunk indicators, 4 tire pressures (bar), and floating tappable badges directly
+ * on Frunk, Lock/Unlock center, Charge Port, and Trunk.
+ */
+@Composable
+fun TeslaVehicleSchematicCard(
+    vin: String,
+    paintHex: String = "#E4E4E7",
+    snapshot: VehicleSnapshot,
+    telemetry: VehicleTelemetryPayload?,
+    locked: Boolean,
+    frunkOpen: Boolean,
+    trunkOpen: Boolean,
+    chargePortOpen: Boolean,
+    isAsleep: Boolean,
+    lastUpdatedEpochMs: Long? = null,
+    interactive: Boolean = false,
+    onToggleLock: (() -> Unit)? = null,
+    onToggleFrunk: (() -> Unit)? = null,
+    onToggleTrunk: (() -> Unit)? = null,
+    onToggleChargePort: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val paintColor = VehiclePaints.colorFromHex(paintHex)
+    val isCharging = snapshot.isCharging == true ||
+        telemetry?.charging?.state.equals("Charging", ignoreCase = true)
+
+    val closures = snapshot.closures
+    val driverFrontDoorOpen = closures?.takeIf { it.hasDoorOpenDriverFront() }?.doorOpenDriverFront == true
+    val passFrontDoorOpen = closures?.takeIf { it.hasDoorOpenPassengerFront() }?.doorOpenPassengerFront == true
+    val driverRearDoorOpen = closures?.takeIf { it.hasDoorOpenDriverRear() }?.doorOpenDriverRear == true
+    val passRearDoorOpen = closures?.takeIf { it.hasDoorOpenPassengerRear() }?.doorOpenPassengerRear == true
+    val tires = telemetry?.tires
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = SurfaceCard,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, if (locked) HairlineBorder else TeslaCrimson.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.top_down_controls_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextSecondary
+                )
+                UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black)
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Left TPMS Column (FL / RL)
+                Column(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(212.dp)
+                        .padding(vertical = 18.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End
+                ) {
+                    TirePressureReadout(label = "FL", valueBar = tires?.fl)
+                    TirePressureReadout(label = "RL", valueBar = tires?.rl)
+                }
+
+                // Centered Aspect-Locked Flush Overhead Vehicle Stage
+                Box(
+                    modifier = Modifier
+                        .width(172.dp)
+                        .height(228.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val paintedTopDown = rememberPaintedVehicleBitmap(
+                        drawableRes = R.drawable.vehicle_topdown_exterior,
+                        paintHex = paintHex,
+                        modelPreset = VehicleModelPreset.MODEL_Y,
+                        profile = VehiclePaintViewProfile.OVERHEAD_TOPDOWN
+                    )
+                    if (paintedTopDown != null) {
+                        Image(
+                            bitmap = paintedTopDown,
+                            contentDescription = stringResource(R.string.top_down_controls_title),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(if (isAsleep) 0.72f else 1f)
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.vehicle_topdown_exterior),
+                            contentDescription = stringResource(R.string.top_down_controls_title),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(if (isAsleep) 0.72f else 1f)
+                        )
+                    }
+
+                    // Live Closure / Door / Charge Port Telemetry Glow Overlay
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val bodyLeft = w * 0.22f
+                        val bodyW = w * 0.56f
+
+                        if (frunkOpen) {
+                            drawOval(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(TeslaCrimson.copy(alpha = 0.52f), Color.Transparent),
+                                    center = Offset(w * 0.5f, h * 0.14f),
+                                    radius = w * 0.26f
+                                ),
+                                topLeft = Offset(w * 0.24f, h * 0.05f),
+                                size = Size(w * 0.52f, h * 0.18f)
+                            )
+                        }
+                        if (trunkOpen) {
+                            drawOval(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(TeslaCrimson.copy(alpha = 0.52f), Color.Transparent),
+                                    center = Offset(w * 0.5f, h * 0.86f),
+                                    radius = w * 0.26f
+                                ),
+                                topLeft = Offset(w * 0.24f, h * 0.76f),
+                                size = Size(w * 0.52f, h * 0.18f)
+                            )
+                        }
+
+                        if (driverFrontDoorOpen) {
+                            drawLine(TeslaCrimson, Offset(bodyLeft, h * 0.35f), Offset(bodyLeft - w * 0.12f, h * 0.46f), 4.5f, cap = StrokeCap.Round)
+                        }
+                        if (passFrontDoorOpen) {
+                            drawLine(TeslaCrimson, Offset(bodyLeft + bodyW, h * 0.35f), Offset(bodyLeft + bodyW + w * 0.12f, h * 0.46f), 4.5f, cap = StrokeCap.Round)
+                        }
+                        if (driverRearDoorOpen) {
+                            drawLine(TeslaCrimson, Offset(bodyLeft, h * 0.52f), Offset(bodyLeft - w * 0.12f, h * 0.63f), 4.5f, cap = StrokeCap.Round)
+                        }
+                        if (passRearDoorOpen) {
+                            drawLine(TeslaCrimson, Offset(bodyLeft + bodyW, h * 0.52f), Offset(bodyLeft + bodyW + w * 0.12f, h * 0.63f), 4.5f, cap = StrokeCap.Round)
+                        }
+                    }
+
+                    if (interactive) {
+                        // Frunk mini pill at front hood
+                        OverlayActionChip(
+                            label = stringResource(R.string.short_frunk),
+                            active = frunkOpen,
+                            onClick = { onToggleFrunk?.invoke() },
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                        )
+                        // Sleek Lock/Unlock glass circle centered on roof
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.72f),
+                            border = BorderStroke(1.25.dp, if (locked) EmeraldNominal else TeslaCrimson),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable { onToggleLock?.invoke() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                    contentDescription = stringResource(if (locked) R.string.short_unlock else R.string.short_lock),
+                                    tint = if (locked) EmeraldNominal else TeslaCrimson,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        // Compact Charge Port icon at rear-left fender port
+                        val portColor = when {
+                            isCharging -> EmeraldNominal
+                            chargePortOpen -> AmberWarning
+                            else -> TextPrimary
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isCharging || chargePortOpen) portColor.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.76f),
+                            border = BorderStroke(1.dp, if (isCharging || chargePortOpen) portColor else HairlineBorder),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 18.dp, bottom = 38.dp)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .clickable { onToggleChargePort?.invoke() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = stringResource(R.string.short_port),
+                                    tint = portColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        // Trunk mini pill at rear deck
+                        OverlayActionChip(
+                            label = stringResource(R.string.short_trunk),
+                            active = trunkOpen,
+                            onClick = { onToggleTrunk?.invoke() },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                        )
+                    }
+                }
+
+                // Right TPMS Column (FR / RR)
+                Column(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(212.dp)
+                        .padding(vertical = 18.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    TirePressureReadout(label = "FR", valueBar = tires?.fr)
+                    TirePressureReadout(label = "RR", valueBar = tires?.rr)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayActionChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    activeColor: Color = TeslaCrimson
+) {
+    Surface(
+        color = if (active) activeColor.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.76f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (active) activeColor else HairlineBorder),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) Color.White else TextPrimary,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun TirePressureReadout(label: String, valueBar: Double?) {
+    val text = if (valueBar != null && valueBar > 0.1) "%.1f".format(valueBar) else "—"
+    val lowPressure = valueBar != null && valueBar > 0.1 && valueBar < 2.5
+    Surface(
+        color = if (lowPressure) AmberWarning.copy(alpha = 0.16f) else SurfaceElevated.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (lowPressure) AmberWarning.copy(alpha = 0.65f) else HairlineBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                fontSize = 9.sp,
+                color = TextSecondary,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = text,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = if (lowPressure) AmberWarning else TextPrimary
+            )
+            Text(
+                text = "bar",
+                fontSize = 8.sp,
+                color = TextSecondary,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}

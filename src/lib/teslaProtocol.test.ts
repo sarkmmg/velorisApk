@@ -1,0 +1,312 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {
+  buildShareIntentUrl,
+  detectGeorgianEvNetwork,
+  encodeBleFrame,
+  formatConnectorShortLabel,
+  formatDistanceLabel,
+  formatRelativeSeconds,
+  fragmentForMtu,
+  GEORGIA_CHARGER_REGIONS,
+  haversineDistanceKm,
+  isLowBatteryWarning,
+  isTeslaBleName,
+  isValidVin,
+  mapTeslemetryToFirebase,
+  matchesEvChargerFilter,
+  normalizeGoogleEvConnector,
+  parsePairingQrUrl,
+  vinToBleLocalName,
+} from './teslaProtocol';
+import { shadeAutomotivePaintPixel } from './vehiclePaintEngine';
+
+test('vinToBleLocalName matches Node crypto SHA-1 first 8 bytes', () => {
+  const vin = '5YJ3E1EA1NF000001';
+  const expectedHex = crypto
+    .createHash('sha1')
+    .update(vin, 'ascii')
+    .digest('hex')
+    .slice(0, 16);
+  const bleName = vinToBleLocalName(' 5yj3e1ea1nf000001 ');
+
+  assert.equal(bleName, `S${expectedHex}C`);
+  assert.equal(bleName.length, 18);
+  assert.equal(isTeslaBleName(bleName), true);
+});
+
+test('vinToBleLocalName rejects invalid VINs', () => {
+  assert.equal(isValidVin('5YJ3E1EA1NF000001'), true);
+  assert.equal(isValidVin('INVALIDVIN123'), false);
+  assert.throws(() => vinToBleLocalName('TOO_SHORT'));
+});
+
+test('BLE 2-byte big-endian frame encoding and MTU fragmentation', () => {
+  const payload = new Uint8Array(50).fill(0xab);
+  const framed = encodeBleFrame(payload);
+
+  assert.equal(framed.length, 52);
+  assert.equal(framed[0], 0x00);
+  assert.equal(framed[1], 50);
+
+  const chunks = fragmentForMtu(framed, 23); // 20-byte ATT payload chunks
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].length, 20);
+  assert.equal(chunks[1].length, 20);
+  assert.equal(chunks[2].length, 12);
+});
+
+test('buildShareIntentUrl encodes ACTION_SEND parameters onto teslamedia URL', () => {
+  const result = buildShareIntentUrl({
+    title: 'Tesla News',
+    text: 'Check video',
+    url: 'https://example.com/watch?v=1',
+  });
+  assert.equal(
+    result,
+    'https://teslamedia.onrender.com/?title=Tesla+News&text=Check+video&url=https%3A%2F%2Fexample.com%2Fwatch%3Fv%3D1'
+  );
+});
+
+test('parsePairingQrUrl parses valid pair+k URLs and rejects missing or malformed keys', () => {
+  const valid = parsePairingQrUrl(
+    'https://teslamedia.onrender.com/?pair=TM-4821&k=a1b2c3d4e5f60718293a4b5c'
+  );
+  assert.deepEqual(valid, {
+    code: 'TM-4821',
+    key: 'a1b2c3d4e5f60718293a4b5c',
+  });
+
+  assert.equal(parsePairingQrUrl('https://teslamedia.onrender.com/?pair=TM-4821'), null);
+  assert.equal(parsePairingQrUrl('https://teslamedia.onrender.com/?pair=TM-4821&k=short'), null);
+  assert.equal(parsePairingQrUrl('https://teslamedia.onrender.com/?pair=TM-4821&k=zzzzzzzzzzzzzzzz'), null);
+  assert.equal(parsePairingQrUrl('not-a-url'), null);
+});
+
+test('formatRelativeSeconds formats Georgian and English elapsed intervals', () => {
+  const now = 1_750_000_100_000;
+  assert.equal(formatRelativeSeconds(now - 1000, now, 'en'), 'Updated just now');
+  assert.equal(formatRelativeSeconds(now - 12_000, now, 'en'), 'Updated 12s ago');
+  assert.equal(formatRelativeSeconds(now - 12_000, now, 'ka'), 'განახლდა 12 წამის წინ');
+  assert.equal(formatRelativeSeconds(now - 125_000, now, 'en'), 'Updated 2m ago');
+});
+
+test('mapTeslemetryToFirebase produces exact RTDB JSON shape and respects sleep state', () => {
+  const asleep = mapTeslemetryToFirebase({ response: { state: 'asleep' } }, 1733400000000);
+  assert.equal(asleep.isAsleep, true);
+  assert.equal(asleep.payload, null);
+
+  const awake = mapTeslemetryToFirebase(
+    {
+      response: {
+        state: 'online',
+        charge_state: {
+          battery_level: 78,
+          battery_range: 236.12,
+          charging_state: 'Charging',
+          charger_power: 11,
+          minutes_to_full_charge: 42,
+          charge_limit_soc: 90,
+        },
+        vehicle_state: {
+          odometer: 7736.09,
+          locked: true,
+          sentry_mode: false,
+          tpms_pressure_fl: 2.91,
+          tpms_pressure_fr: 2.89,
+          tpms_pressure_rl: 2.84,
+          tpms_pressure_rr: 2.92,
+          car_version: '2025.2.6 deadbeef',
+        },
+        climate_state: {
+          inside_temp: 21.2,
+          outside_temp: 4.8,
+        },
+      },
+    },
+    1733400000000
+  );
+
+  assert.equal(awake.isAsleep, false);
+  assert.deepEqual(awake.payload, {
+    battery: 78,
+    rangeKm: 380,
+    odometerKm: 12450,
+    charging: {
+      state: 'Charging',
+      powerKw: 11,
+      minutesToFull: 42,
+      limit: 90,
+    },
+    insideTemp: 21,
+    outsideTemp: 5,
+    locked: true,
+    sentry: false,
+    tires: { fl: 2.9, fr: 2.9, rl: 2.8, rr: 2.9 },
+    software: '2025.2.6',
+    updatedAt: 1733400000000,
+  });
+});
+
+test('isLowBatteryWarning triggers at or below 20% and ignores null/higher values', () => {
+  assert.equal(isLowBatteryWarning(20), true);
+  assert.equal(isLowBatteryWarning(16), true);
+  assert.equal(isLowBatteryWarning(0), true);
+  assert.equal(isLowBatteryWarning(21), false);
+  assert.equal(isLowBatteryWarning(78), false);
+  assert.equal(isLowBatteryWarning(null), false);
+  assert.equal(isLowBatteryWarning(undefined), false);
+});
+
+test('haversineDistanceKm and formatDistanceLabel compute accurate Georgia distances', () => {
+  const tbilisi = GEORGIA_CHARGER_REGIONS.find((r) => r.id === 'tbilisi')!;
+  const batumi = GEORGIA_CHARGER_REGIONS.find((r) => r.id === 'batumi')!;
+  const distKm = haversineDistanceKm(tbilisi.center, batumi.center);
+
+  assert.ok(distKm > 255 && distKm < 275, `Expected ~265 km Tbilisi-Batumi, got ${distKm}`);
+  assert.equal(haversineDistanceKm(tbilisi.center, tbilisi.center), 0);
+  assert.equal(formatDistanceLabel(0.42, 'ka'), '420 მ');
+  assert.equal(formatDistanceLabel(0.42, 'en'), '420 m');
+  assert.equal(formatDistanceLabel(3.64, 'ka'), '3.6 კმ');
+  assert.equal(formatDistanceLabel(265.2, 'en'), '265 km');
+});
+
+test('normalizeGoogleEvConnector, detectGeorgianEvNetwork, and matchesEvChargerFilter filter EV stations accurately', () => {
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_CCS_COMBO_2'), 'ccs2');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_CCS_COMBO_1'), 'ccs1');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_UNSPECIFIED_GB_T'), 'gbt');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_TYPE_2'), 'type2');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_J1772'), 'type1');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_TESLA'), 'tesla');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_NACS'), 'tesla');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_CHADEMO'), 'chademo');
+  assert.equal(normalizeGoogleEvConnector('EV_CONNECTOR_TYPE_UNSPECIFIED'), null);
+
+  assert.equal(formatConnectorShortLabel('ccs2'), 'CCS2');
+  assert.equal(formatConnectorShortLabel('ccs1'), 'CCS1');
+  assert.equal(formatConnectorShortLabel('gbt'), 'GB/T');
+  assert.equal(formatConnectorShortLabel('type2'), 'Type 2');
+  assert.equal(formatConnectorShortLabel('type1'), 'Type 1');
+
+  // Verify Tskneti region exists in Georgia regions
+  const tskneti = GEORGIA_CHARGER_REGIONS.find((r) => r.id === 'tskneti');
+  assert.ok(tskneti, 'Expected Tskneti region to be configured');
+
+  // Verify Georgian EV network detection
+  assert.equal(detectGeorgianEvNetwork('E-Space Charging Station Vake'), 'espace');
+  assert.equal(detectGeorgianEvNetwork('Da-tene Tskneti Fast Charger'), 'datene');
+  assert.equal(detectGeorgianEvNetwork('დატენე წყნეთი'), 'datene');
+  assert.equal(detectGeorgianEvNetwork('Martev EV Station'), 'martev');
+  assert.equal(detectGeorgianEvNetwork('Mart EV-ის დასატენი სადგური'), 'martev');
+  assert.equal(detectGeorgianEvNetwork('Charger+ Saburtalo'), 'chargerplus');
+  assert.equal(detectGeorgianEvNetwork('EcoCars Charging Hub'), 'ecocars');
+  assert.equal(detectGeorgianEvNetwork('Electrify Georgia DC 120kW'), 'electrify');
+  assert.equal(detectGeorgianEvNetwork('Porsche Destination Charging'), null);
+
+  const ultraCcs = {
+    connectorTypes: ['ccs2', 'ccs1', 'gbt', 'type2'] as ('ccs2' | 'ccs1' | 'gbt' | 'type2')[],
+    maxKw: 150,
+    network: 'datene' as const,
+  };
+  const acOnly = {
+    connectorTypes: ['type2', 'type1'] as ('type2' | 'type1')[],
+    maxKw: 22,
+    network: 'espace' as const,
+  };
+  const unknownPower = {
+    connectorTypes: ['tesla'] as ('tesla')[],
+    maxKw: null,
+    network: null,
+  };
+
+  assert.equal(matchesEvChargerFilter(ultraCcs, 'all', 'all', 'all'), true);
+  assert.equal(matchesEvChargerFilter(ultraCcs, 'ccs1', 'ultra100', 'datene'), true);
+  assert.equal(matchesEvChargerFilter(ultraCcs, 'gbt', 'ultra100', 'all'), true);
+  assert.equal(matchesEvChargerFilter(ultraCcs, 'ccs1', 'all', 'espace'), false);
+  assert.equal(matchesEvChargerFilter(ultraCcs, 'chademo', 'all', 'all'), false);
+  assert.equal(matchesEvChargerFilter(acOnly, 'type1', 'ac', 'espace'), true);
+  assert.equal(matchesEvChargerFilter(acOnly, 'type2', 'fast50', 'all'), false);
+  assert.equal(matchesEvChargerFilter(unknownPower, 'tesla', 'all', 'all'), true);
+  assert.equal(matchesEvChargerFilter(unknownPower, 'tesla', 'fast50', 'all'), false);
+});
+
+test('shadeAutomotivePaintPixel repaints metallic body panels only and protects obsidian, tires, glass, LEDs, and wheel wells', () => {
+  // 1. Pure obsidian studio background stays pure black
+  assert.deepEqual(
+    shadeAutomotivePaintPixel(8, 8, 10, 0.5, 0.5, 'ultra_red', 'cybertruck', 'hero_34'),
+    [8, 8, 10]
+  );
+
+  // 2. Quicksilver passes through untouched
+  assert.deepEqual(
+    shadeAutomotivePaintPixel(150, 152, 158, 0.55, 0.50, 'quicksilver', 'model_y', 'hero_34'),
+    [150, 152, 158]
+  );
+
+  // 3. Neutral silver metallic body panel on Cybertruck transforms cleanly into Ultra Red
+  const [redR, redG, redB] = shadeAutomotivePaintPixel(
+    160,
+    162,
+    166,
+    0.58,
+    0.52,
+    'ultra_red',
+    'cybertruck',
+    'hero_34'
+  );
+  assert.ok(redR > 165 && redG < 50 && redB < 65, `Expected glossy Ultra Red body, got [${redR}, ${redG}, ${redB}]`);
+
+  // 4. Neutral silver body panel transforms cleanly into Deep Blue
+  const [blueR, blueG, blueB] = shadeAutomotivePaintPixel(
+    160,
+    162,
+    166,
+    0.58,
+    0.52,
+    'deep_blue',
+    'model_y',
+    'hero_34'
+  );
+  assert.ok(blueB > 130 && blueR < 55, `Expected Deep Blue body, got [${blueR}, ${blueG}, ${blueB}]`);
+
+  // 5. Cybertruck front wheel center is protected (stays neutral grey metallic alloy, NOT red)
+  const [wheelR, wheelG, wheelB] = shadeAutomotivePaintPixel(
+    140,
+    140,
+    142,
+    0.438,
+    0.675,
+    'ultra_red',
+    'cybertruck',
+    'hero_34'
+  );
+  assert.ok(Math.abs(wheelR - wheelG) < 8 && Math.abs(wheelG - wheelB) < 8, `Expected neutral wheel, got [${wheelR}, ${wheelG}, ${wheelB}]`);
+
+  // 6. Cybertruck white LED lightbar is protected (stays pure crisp white, NOT tinted red)
+  const [ledR, ledG, ledB] = shadeAutomotivePaintPixel(
+    252,
+    252,
+    252,
+    0.248,
+    0.475,
+    'ultra_red',
+    'cybertruck',
+    'hero_34'
+  );
+  assert.deepEqual([ledR, ledG, ledB], [252, 252, 252]);
+
+  // 7. Saturated emerald green charging cable is untouched by red paint shader
+  const [cableR, cableG, cableB] = shadeAutomotivePaintPixel(
+    30,
+    220,
+    130,
+    0.35,
+    0.60,
+    'ultra_red',
+    'model_y',
+    'charging_rear34'
+  );
+  assert.deepEqual([cableR, cableG, cableB], [30, 220, 130]);
+});
+

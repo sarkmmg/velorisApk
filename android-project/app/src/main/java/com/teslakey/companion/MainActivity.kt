@@ -1,0 +1,584 @@
+package com.teslakey.companion
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import com.teslakey.companion.ble.TeslaBleEngine
+import com.teslakey.companion.ble.TeslaBleForegroundService
+import com.teslakey.companion.ble.VinUtils
+import com.teslakey.companion.data.BridgeConfig
+import com.teslakey.companion.data.LocaleHelper
+import com.teslakey.companion.data.PairStatus
+import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.server.QrParseResult
+import com.teslakey.companion.server.TeslaMediaServerClient
+import com.teslakey.companion.server.TeslaMediaUploader
+import com.teslakey.companion.ui.TeslaKeyApp
+import com.teslakey.companion.ui.TeslaKeyDestination
+import com.teslakey.companion.ui.screens.OnboardingPermissionStep
+import com.teslakey.companion.ui.theme.TeslaMediaTheme
+import io.github.teslablecontrol.ble.BlePermissions
+import io.github.teslablecontrol.core.CommandOutcome
+import io.github.teslablecontrol.core.FailureKind
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class MainActivity : FragmentActivity() {
+
+    private lateinit var prefsRepository: SecurePrefsRepository
+    private lateinit var bleEngine: TeslaBleEngine
+    private lateinit var uploader: TeslaMediaUploader
+
+    private var activeDestination by mutableStateOf(TeslaKeyDestination.OVERVIEW)
+    private var webShellUrl by mutableStateOf(TeslaMediaServerClient.SERVER_BASE)
+    private var bridgeConfig by mutableStateOf(BridgeConfig())
+    private var hasPermissions by mutableStateOf(false)
+    private var hasCameraPermission by mutableStateOf(false)
+    private var isBluetoothEnabled by mutableStateOf(false)
+    private var isLocationRequiredAndOff by mutableStateOf(false)
+    private var isAsleep by mutableStateOf(false)
+    private var isSyncing by mutableStateOf(false)
+    private var telemetryError by mutableStateOf<String?>(null)
+    private var currentLanguage by mutableStateOf(LocaleHelper.LANG_KA)
+    private var showSplash by mutableStateOf(true)
+
+    // Sequential onboarding state (only prompts missing permissions once)
+    private var onboardingQueue by mutableStateOf<List<OnboardingPermissionStep>>(emptyList())
+    private var onboardingIndex by mutableIntStateOf(0)
+    private var onboardingStepDenied by mutableStateOf(false)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocaleHelper.wrapContext(newBase))
+    }
+
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        refreshSystemFlags()
+        val granted = hasPermissions && results.values.all { it }
+        handleOnboardingStepOutcome(OnboardingPermissionStep.BLUETOOTH, granted)
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshSystemFlags()
+        handleOnboardingStepOutcome(OnboardingPermissionStep.CAMERA, granted)
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshSystemFlags()
+        handleOnboardingStepOutcome(OnboardingPermissionStep.NOTIFICATIONS, granted)
+    }
+
+    private val batteryOptimizationLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshSystemFlags()
+        val granted = BlePermissions.isIgnoringBatteryOptimizations(this)
+        handleOnboardingStepOutcome(OnboardingPermissionStep.BATTERY, granted)
+    }
+
+    private val enableBluetoothLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        isBluetoothEnabled = bleEngine.isBluetoothEnabled()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        currentLanguage = LocaleHelper.getLanguage(this)
+
+        val container = (application as TeslaMediaApplication).container
+        prefsRepository = container.prefsRepository
+        bleEngine = container.bleEngine
+        uploader = container.uploader
+
+        bridgeConfig = prefsRepository.loadBridgeConfig()
+        bleEngine.setActiveVin(bridgeConfig.vin)
+        bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
+        refreshSystemFlags()
+        initializeOnboardingQueue()
+        handleIncomingIntent(intent)
+
+        setContent {
+            LaunchedEffect(Unit) {
+                delay(650L)
+                showSplash = false
+            }
+
+            val connectionState by bleEngine.connectionState.collectAsState()
+            val discoveredCars by bleEngine.discoveredCars.collectAsState()
+            val enrollmentState by bleEngine.enrollmentState.collectAsState()
+            val closureState by bleEngine.closureState.collectAsState()
+            val activityState by bleEngine.activityStage.collectAsState()
+            val controllerState by bleEngine.controllerState.collectAsState()
+            val bleTelemetry by bleEngine.bleTelemetry.collectAsState()
+            val lastUpdatedEpochMs by bleEngine.lastUpdatedEpochMs.collectAsState()
+            val confirmationState by bleEngine.commandConfirmation.collectAsState()
+            val headlightsLit by bleEngine.headlightsLit.collectAsState()
+            val lastBleError by bleEngine.lastError.collectAsState()
+            val currentRssi by bleEngine.currentRssi.collectAsState()
+            val proximityStatus by bleEngine.proximityStatus.collectAsState()
+            val sessionReady by bleEngine.sessionReady.collectAsState()
+            val uploadState by uploader.state.collectAsState()
+
+            LaunchedEffect(sessionReady) {
+                if (sessionReady && !bridgeConfig.isKeyEnrolled) {
+                    bridgeConfig = bridgeConfig.copy(isKeyEnrolled = true)
+                    prefsRepository.setKeyEnrolled(true)
+                }
+            }
+
+            LaunchedEffect(hasPermissions, isBluetoothEnabled, bridgeConfig.isKeyEnrolled, bridgeConfig.vin) {
+                if (hasPermissions && isBluetoothEnabled && bridgeConfig.isKeyEnrolled && VinUtils.isValidVin(bridgeConfig.vin)) {
+                    bleEngine.autoConnectIfRemembered(bridgeConfig.vin)
+                }
+            }
+
+            val currentOnboardingStep: OnboardingPermissionStep? = when {
+                bridgeConfig.onboardingCompleted || onboardingQueue.isEmpty() -> null
+                onboardingIndex < onboardingQueue.size -> onboardingQueue[onboardingIndex]
+                else -> OnboardingPermissionStep.ALL_SET
+            }
+
+            TeslaMediaTheme {
+                TeslaKeyApp(
+                    showSplash = showSplash,
+                    onboardingStep = currentOnboardingStep,
+                    onboardingStepNumber = (onboardingIndex + 1).coerceAtMost(onboardingQueue.size.coerceAtLeast(1)),
+                    onboardingTotalSteps = onboardingQueue.size.coerceAtLeast(1),
+                    onboardingDenied = onboardingStepDenied,
+                    onOnboardingAllowStep = { step -> requestOnboardingStep(step) },
+                    onOnboardingSkipStep = { advanceOnboardingStep() },
+                    onOnboardingFinish = {
+                        bridgeConfig = bridgeConfig.copy(onboardingCompleted = true)
+                        prefsRepository.setOnboardingCompleted(true)
+                        onboardingQueue = emptyList()
+                    },
+                    activeDestination = activeDestination,
+                    onSelectDestination = { activeDestination = it },
+                    webShellUrl = webShellUrl,
+                    config = bridgeConfig,
+                    uploadState = uploadState,
+                    hasRequiredPermissions = hasPermissions,
+                    hasCameraPermission = hasCameraPermission,
+                    isBluetoothEnabled = isBluetoothEnabled,
+                    isLocationRequiredAndOff = isLocationRequiredAndOff,
+                    connectionState = connectionState,
+                    discoveredCars = discoveredCars,
+                    enrollmentState = enrollmentState,
+                    closureState = closureState,
+                    activityStage = activityState?.stage,
+                    vehicleSnapshot = controllerState.snapshot,
+                    bleTelemetry = bleTelemetry,
+                    lastUpdatedEpochMs = lastUpdatedEpochMs,
+                    confirmationState = confirmationState,
+                    headlightsLit = headlightsLit,
+                    lastBleError = lastBleError,
+                    currentRssi = currentRssi,
+                    proximityStatus = proximityStatus,
+                    sessionReady = sessionReady,
+                    publicKeyPem = bleEngine.exportPublicKeyPem(),
+                    currentLanguage = currentLanguage,
+                    onChangeLanguage = { lang ->
+                        if (lang != currentLanguage) {
+                            LocaleHelper.setLanguage(this, lang)
+                            currentLanguage = lang
+                            recreate()
+                        }
+                    },
+                    isVehicleAsleep = isAsleep,
+                    isSyncingTelemetry = isSyncing,
+                    telemetryError = telemetryError,
+                    onVinChange = { updatedVin ->
+                        bridgeConfig = bridgeConfig.copy(vin = updatedVin)
+                        bleEngine.setActiveVin(updatedVin)
+                        prefsRepository.saveBridgeConfig(bridgeConfig)
+                    },
+                    onSelectAppearance = { modelId, paintHex ->
+                        bridgeConfig = bridgeConfig.copy(
+                            vehicleModelId = modelId,
+                            vehiclePaintHex = paintHex
+                        )
+                        prefsRepository.saveVehicleAppearance(modelId, paintHex)
+                    },
+                    onRequestPermissions = {
+                        runCatching {
+                            blePermissionLauncher.launch(BlePermissions.required.toTypedArray())
+                        }
+                    },
+                    onRequestCameraPermission = {
+                        runCatching {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    onOpenAppSettings = { openAppSettings() },
+                    onOpenLocationSettings = { openLocationSettings() },
+                    onEnableBluetooth = {
+                        if (BlePermissions.canConnect(this)) {
+                            runCatching {
+                                enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                            }
+                        } else {
+                            runCatching {
+                                blePermissionLauncher.launch(BlePermissions.required.toTypedArray())
+                            }
+                        }
+                    },
+                    onStartScan = { bleEngine.startScan(bridgeConfig.vin) },
+                    onStopScan = { bleEngine.stopScan() },
+                    onConnectCar = { car -> bleEngine.connect(car, bridgeConfig.vin, autoEnroll = false) },
+                    onConfirmAndPairCar = { car -> bleEngine.connect(car, bridgeConfig.vin, autoEnroll = true) },
+                    onConnectByMac = { mac -> bleEngine.connectByMac(mac, bridgeConfig.vin, autoEnroll = false) },
+                    onDisconnect = { bleEngine.disconnect() },
+                    onRefreshSession = { bleEngine.refreshSession() },
+                    onEnrollKey = { bleEngine.sendAddKeyToWhitelist() },
+                    onLock = { bleEngine.executeCommand("lock") },
+                    onUnlockWithBiometric = {
+                        executeProtectedCommand { bleEngine.executeCommand("unlock") }
+                    },
+                    onTrunkWithBiometric = {
+                        executeProtectedCommand { bleEngine.executeCommand("trunk-open") }
+                    },
+                    onFrunkWithBiometric = {
+                        executeProtectedCommand { bleEngine.executeCommand("frunk-open") }
+                    },
+                    onWakeVehicle = { bleEngine.executeCommand("wake") },
+                    onExecuteBleCommand = { cmd, args -> bleEngine.executeCommand(cmd, args) },
+                    onTogglePassivePhoneKey = { enabled ->
+                        bridgeConfig = bridgeConfig.copy(passivePhoneKeyEnabled = enabled)
+                        prefsRepository.setPassivePhoneKey(enabled)
+                        bleEngine.setPassiveProximityEnabled(enabled)
+                        if (enabled && hasPermissions) {
+                            startConnectedDeviceServiceSafely()
+                        }
+                    },
+                    onSyncTelemetryNow = { wake -> syncTelemetryOnce(wake) },
+                    onJoinQrUrl = { rawUrl ->
+                        val res = uploader.pairWithQrUrl(rawUrl)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        if (hasPermissions) {
+                            startConnectedDeviceServiceSafely()
+                        }
+                        res
+                    },
+                    onToggleUploadTelemetry = { enabled ->
+                        uploader.setUploadEnabled(enabled)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                    },
+                    onSendNow = {
+                        uploader.sendNow(bleEngine.bleTelemetry.value)
+                    },
+                    onDisconnectServer = {
+                        uploader.disconnect()
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                    },
+                    onSaveConfig = { updated ->
+                        bridgeConfig = updated
+                        bleEngine.setActiveVin(updated.vin)
+                        prefsRepository.saveBridgeConfig(updated)
+                    },
+                    onClearWebCache = { clearWebShellCache() },
+                    onResetBleKey = {
+                        bleEngine.resetKeyAndClearSessions()
+                        bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false)
+                        prefsRepository.setKeyEnrolled(false)
+                        activeDestination = TeslaKeyDestination.CONNECTION
+                    },
+                    onResetAll = {
+                        bleEngine.resetKeyAndClearSessions()
+                        uploader.disconnect()
+                        runCatching { stopService(Intent(this, TeslaBleForegroundService::class.java)) }
+                        prefsRepository.clearAll()
+                        clearWebShellCache()
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        telemetryError = null
+                        isAsleep = false
+                        activeDestination = TeslaKeyDestination.CONNECTION
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshSystemFlags()
+        uploader.refreshFromPrefs()
+        if (hasPermissions && (bridgeConfig.passivePhoneKeyEnabled || uploader.state.value.pairStatus == PairStatus.CONNECTED)) {
+            startConnectedDeviceServiceSafely()
+        }
+        // Check if current onboarding step was granted while returning from Settings
+        val activeStep = onboardingQueue.getOrNull(onboardingIndex)
+        if (!bridgeConfig.onboardingCompleted && activeStep != null && isStepSatisfied(activeStep)) {
+            onboardingStepDenied = false
+            advanceOnboardingStep()
+        }
+        // Trigger immediate live refresh if vehicle already paired
+        if (hasPermissions && isBluetoothEnabled && VinUtils.isValidVin(bridgeConfig.vin)) {
+            lifecycleScope.launch {
+                bleEngine.pollSilentlyIfConnected()
+                uploader.flushIfPending()
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun refreshSystemFlags() {
+        hasPermissions = BlePermissions.canScan(this)
+        hasCameraPermission = BlePermissions.hasCamera(this)
+        isBluetoothEnabled = bleEngine.isBluetoothEnabled()
+        isLocationRequiredAndOff = BlePermissions.isLocationRequiredForBle() && !BlePermissions.isLocationOn(this)
+    }
+
+    private fun initializeOnboardingQueue() {
+        if (bridgeConfig.onboardingCompleted) {
+            onboardingQueue = emptyList()
+            return
+        }
+        val missingSteps = mutableListOf<OnboardingPermissionStep>()
+        if (!BlePermissions.canScan(this)) missingSteps += OnboardingPermissionStep.BLUETOOTH
+        if (!BlePermissions.hasCamera(this)) missingSteps += OnboardingPermissionStep.CAMERA
+        if (!BlePermissions.hasNotifications(this)) missingSteps += OnboardingPermissionStep.NOTIFICATIONS
+        if (!BlePermissions.isIgnoringBatteryOptimizations(this)) missingSteps += OnboardingPermissionStep.BATTERY
+
+        if (missingSteps.isEmpty()) {
+            // Never re-prompt granted permissions on launch
+            bridgeConfig = bridgeConfig.copy(onboardingCompleted = true)
+            prefsRepository.setOnboardingCompleted(true)
+            onboardingQueue = emptyList()
+        } else {
+            onboardingQueue = missingSteps
+            onboardingIndex = 0
+            onboardingStepDenied = false
+        }
+    }
+
+    private fun isStepSatisfied(step: OnboardingPermissionStep): Boolean = when (step) {
+        OnboardingPermissionStep.BLUETOOTH -> BlePermissions.canScan(this)
+        OnboardingPermissionStep.CAMERA -> BlePermissions.hasCamera(this)
+        OnboardingPermissionStep.NOTIFICATIONS -> BlePermissions.hasNotifications(this)
+        OnboardingPermissionStep.BATTERY -> BlePermissions.isIgnoringBatteryOptimizations(this)
+        OnboardingPermissionStep.ALL_SET -> true
+    }
+
+    private fun requestOnboardingStep(step: OnboardingPermissionStep) {
+        onboardingStepDenied = false
+        when (step) {
+            OnboardingPermissionStep.BLUETOOTH -> runCatching {
+                blePermissionLauncher.launch(BlePermissions.required.toTypedArray())
+            }
+            OnboardingPermissionStep.CAMERA -> runCatching {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+            OnboardingPermissionStep.NOTIFICATIONS -> {
+                val perm = BlePermissions.notifications
+                if (perm != null) {
+                    runCatching { notificationPermissionLauncher.launch(perm) }
+                } else {
+                    advanceOnboardingStep()
+                }
+            }
+            OnboardingPermissionStep.BATTERY -> {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+                runCatching {
+                    batteryOptimizationLauncher.launch(intent)
+                }.onFailure {
+                    openAppSettings()
+                }
+            }
+            OnboardingPermissionStep.ALL_SET -> Unit
+        }
+    }
+
+    private fun handleOnboardingStepOutcome(step: OnboardingPermissionStep, granted: Boolean) {
+        val current = onboardingQueue.getOrNull(onboardingIndex) ?: return
+        if (current != step) return
+        if (granted || isStepSatisfied(step)) {
+            onboardingStepDenied = false
+            advanceOnboardingStep()
+        } else {
+            onboardingStepDenied = true
+        }
+    }
+
+    private fun advanceOnboardingStep() {
+        onboardingStepDenied = false
+        onboardingIndex = (onboardingIndex + 1).coerceAtMost(onboardingQueue.size)
+    }
+
+    private fun clearWebShellCache() {
+        runCatching {
+            WebView(this).clearCache(true)
+            WebStorage.getInstance().deleteAllData()
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            val dataUri = intent.data ?: return
+            val urlString = dataUri.toString()
+            if (TeslaMediaServerClient.parsePairingQrUrl(urlString) is QrParseResult.Valid) {
+                lifecycleScope.launch {
+                    uploader.pairWithQrUrl(urlString)
+                    bridgeConfig = prefsRepository.loadBridgeConfig()
+                    activeDestination = TeslaKeyDestination.QR_PAIR
+                }
+                return
+            }
+            if (dataUri.scheme == "https" && dataUri.host == "teslamedia.onrender.com") {
+                webShellUrl = urlString
+                activeDestination = TeslaKeyDestination.WEBSHELL
+                return
+            }
+            if (dataUri.scheme == "teslamedia") {
+                val hostPart = dataUri.host.orEmpty()
+                val pathPart = dataUri.encodedPath.orEmpty()
+                val queryPart = dataUri.encodedQuery?.let { "?$it" }.orEmpty()
+                val normalizedPath = buildString {
+                    if (hostPart.isNotEmpty()) append('/').append(hostPart)
+                    append(pathPart)
+                }.ifEmpty { "/" }
+                webShellUrl = "${TeslaMediaServerClient.SERVER_BASE}$normalizedPath$queryPart"
+                activeDestination = TeslaKeyDestination.WEBSHELL
+                return
+            }
+        }
+
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+            val detectedUrl = Regex("https?://\\S+").find(sharedText)?.value
+
+            val uriBuilder = Uri.parse(TeslaMediaServerClient.SERVER_BASE).buildUpon()
+            if (!subject.isNullOrBlank()) uriBuilder.appendQueryParameter("title", subject)
+            uriBuilder.appendQueryParameter("text", sharedText)
+            if (!detectedUrl.isNullOrBlank()) uriBuilder.appendQueryParameter("url", detectedUrl)
+
+            webShellUrl = uriBuilder.build().toString()
+            activeDestination = TeslaKeyDestination.WEBSHELL
+        }
+    }
+
+    private fun executeProtectedCommand(onSuccess: () -> Unit) {
+        if (!bridgeConfig.requireBiometricConfirmation) {
+            onSuccess()
+            return
+        }
+        requireBiometricVerification(onSuccess)
+    }
+
+    private fun requireBiometricVerification(onSuccess: () -> Unit) {
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            onSuccess()
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    super.onAuthenticationSucceeded(result)
+                    onSuccess()
+                }
+            }
+        )
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(getString(R.string.biometric_unlock_title))
+            .setSubtitle(getString(R.string.biometric_unlock_subtitle))
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        runCatching { prompt.authenticate(promptInfo) }
+    }
+
+    private fun syncTelemetryOnce(wake: Boolean) {
+        lifecycleScope.launch {
+            isSyncing = true
+            telemetryError = null
+
+            if (VinUtils.isValidVin(bridgeConfig.vin)) {
+                when (val outcome = bleEngine.refreshTelemetryNow(wake)) {
+                    is CommandOutcome.Success -> {
+                        isAsleep = false
+                        val payload = bleEngine.bleTelemetry.value
+                        if (payload != null) {
+                            uploader.submitSnapshot(payload, immediate = true)
+                        }
+                    }
+                    is CommandOutcome.Failure -> {
+                        if (outcome.kind == FailureKind.ASLEEP) {
+                            isAsleep = true
+                        } else {
+                            telemetryError = outcome.message
+                        }
+                    }
+                    null -> Unit
+                }
+            }
+
+            isSyncing = false
+        }
+    }
+
+    private fun startConnectedDeviceServiceSafely() {
+        runCatching {
+            val serviceIntent = Intent(this, TeslaBleForegroundService::class.java)
+            ContextCompat.startForegroundService(this, serviceIntent)
+        }
+    }
+
+    private fun openAppSettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+            startActivity(intent)
+        }
+    }
+
+    private fun openLocationSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        }
+    }
+}

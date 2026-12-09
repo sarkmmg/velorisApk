@@ -1,0 +1,689 @@
+export const TESLA_BLE_UUIDS = {
+  service: '00000211-b2d1-43f0-9b88-960cebf8b91e',
+  writeCharacteristic: '00000212-b2d1-43f0-9b88-960cebf8b91e',
+  indicateCharacteristic: '00000213-b2d1-43f0-9b88-960cebf8b91e',
+} as const;
+
+export const TESLAMEDIA_BASE_URL = 'https://teslamedia.onrender.com';
+
+const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
+const BLE_NAME_REGEX = /^S[0-9a-fA-F]{16}C$/;
+const PAIR_KEY_REGEX = /^[0-9a-fA-F]{16,}$/;
+const MILES_TO_KM = 1.60934;
+const PSI_TO_BAR = 0.0689476;
+
+export type TeslaModelId = 'model_y' | 'model_3' | 'model_s' | 'model_x' | 'cybertruck' | 'roadster';
+
+export interface TeslaModelPreset {
+  id: TeslaModelId;
+  name: string;
+  bodyStyle: 'suv' | 'sedan' | 'truck' | 'coupe';
+}
+
+export interface TeslaPaintPreset {
+  id: string;
+  nameEn: string;
+  nameKa: string;
+  hex: string;
+  highlightHex: string;
+  shadowHex: string;
+}
+
+export const TESLA_MODELS: TeslaModelPreset[] = [
+  { id: 'model_y', name: 'Model Y', bodyStyle: 'suv' },
+  { id: 'model_3', name: 'Model 3', bodyStyle: 'sedan' },
+  { id: 'model_s', name: 'Model S', bodyStyle: 'sedan' },
+  { id: 'model_x', name: 'Model X', bodyStyle: 'suv' },
+  { id: 'cybertruck', name: 'Cybertruck', bodyStyle: 'truck' },
+  { id: 'roadster', name: 'Roadster', bodyStyle: 'coupe' },
+];
+
+export const TESLA_PAINTS: TeslaPaintPreset[] = [
+  {
+    id: 'quicksilver',
+    nameEn: 'Quicksilver',
+    nameKa: 'ქვიქსილვერი',
+    hex: '#A7B0BA',
+    highlightHex: '#E5EAF0',
+    shadowHex: '#4E5661',
+  },
+  {
+    id: 'pearl_white',
+    nameEn: 'Pearl White',
+    nameKa: 'თეთრი მარგალიტი',
+    hex: '#E4E7EC',
+    highlightHex: '#FFFFFF',
+    shadowHex: '#89929E',
+  },
+  {
+    id: 'solid_black',
+    nameEn: 'Solid Black',
+    nameKa: 'შავი',
+    hex: '#22252A',
+    highlightHex: '#4A5059',
+    shadowHex: '#0A0B0D',
+  },
+  {
+    id: 'stealth_grey',
+    nameEn: 'Stealth Grey',
+    nameKa: 'მუქი ნაცრისფერი',
+    hex: '#4A525D',
+    highlightHex: '#7D8794',
+    shadowHex: '#20242A',
+  },
+  {
+    id: 'deep_blue',
+    nameEn: 'Deep Blue',
+    nameKa: 'მუქი ლურჯი',
+    hex: '#1F4270',
+    highlightHex: '#4973A8',
+    shadowHex: '#0D1E36',
+  },
+  {
+    id: 'ultra_red',
+    nameEn: 'Ultra Red',
+    nameKa: 'ულტრა წითელი',
+    hex: '#B91C1C',
+    highlightHex: '#EA4A4A',
+    shadowHex: '#5C0B0B',
+  },
+];
+
+export interface LatLngPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface GeorgiaChargerRegion {
+  id: string;
+  nameKa: string;
+  nameEn: string;
+  queryCity: string;
+  center: LatLngPoint;
+  zoom: number;
+  /** Optional sub-zone centers queried in parallel to cover suburbs & highways (e.g. Tskneti, Bagebi, Dighomi) */
+  extraCenters?: LatLngPoint[];
+}
+
+export const GEORGIA_CHARGER_REGIONS: GeorgiaChargerRegion[] = [
+  {
+    id: 'tbilisi',
+    nameKa: 'თბილისი',
+    nameEn: 'Tbilisi',
+    queryCity: 'Tbilisi, Georgia',
+    center: { lat: 41.7151, lng: 44.8271 },
+    zoom: 12,
+    extraCenters: [
+      { lat: 41.6945, lng: 44.7145 }, // Tskneti / Tskneti Highway / Bagebi / Vake
+      { lat: 41.7580, lng: 44.7760 }, // Saburtalo / Dighomi / Gldani
+      { lat: 41.6920, lng: 44.8880 }, // Isani / Airport Highway / East Point
+    ],
+  },
+  {
+    id: 'tskneti',
+    nameKa: 'წყნეთი',
+    nameEn: 'Tskneti',
+    queryCity: 'Tskneti, Tbilisi, Georgia',
+    center: { lat: 41.6942, lng: 44.7025 },
+    zoom: 13,
+    extraCenters: [
+      { lat: 41.7038, lng: 44.7365 }, // Tskneti Highway / Bagebi / Kaklebi
+    ],
+  },
+  {
+    id: 'batumi',
+    nameKa: 'ბათუმი',
+    nameEn: 'Batumi',
+    queryCity: 'Batumi, Georgia',
+    center: { lat: 41.6168, lng: 41.6367 },
+    zoom: 12,
+  },
+  {
+    id: 'kutaisi',
+    nameKa: 'ქუთაისი',
+    nameEn: 'Kutaisi',
+    queryCity: 'Kutaisi, Georgia',
+    center: { lat: 42.2679, lng: 42.6946 },
+    zoom: 12,
+  },
+  {
+    id: 'gori',
+    nameKa: 'გორი',
+    nameEn: 'Gori',
+    queryCity: 'Gori, Georgia',
+    center: { lat: 41.9842, lng: 44.1158 },
+    zoom: 12,
+  },
+  {
+    id: 'gudauri',
+    nameKa: 'გუდაური',
+    nameEn: 'Gudauri',
+    queryCity: 'Gudauri, Georgia',
+    center: { lat: 42.4779, lng: 44.4762 },
+    zoom: 12,
+  },
+  {
+    id: 'telavi',
+    nameKa: 'თელავი',
+    nameEn: 'Telavi',
+    queryCity: 'Telavi, Georgia',
+    center: { lat: 41.9198, lng: 45.4731 },
+    zoom: 12,
+  },
+];
+
+export const LOW_BATTERY_THRESHOLD_PCT = 20;
+
+export function isLowBatteryWarning(batteryPct: number | null | undefined): boolean {
+  return typeof batteryPct === 'number' && Number.isFinite(batteryPct) && batteryPct <= LOW_BATTERY_THRESHOLD_PCT;
+}
+
+/**
+ * Great-circle Haversine distance in kilometers between two WGS-84 coordinates.
+ */
+export function haversineDistanceKm(a: LatLngPoint, b: LatLngPoint): number {
+  const R = 6371;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+  const c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+  return Math.round(R * c * 100) / 100;
+}
+
+export function formatDistanceLabel(km: number, locale: 'ka' | 'en'): string {
+  if (km < 1) {
+    const meters = Math.round(km * 1000);
+    return locale === 'ka' ? `${meters} მ` : `${meters} m`;
+  }
+  const rounded = km >= 10 ? Math.round(km) : Math.round(km * 10) / 10;
+  return locale === 'ka' ? `${rounded} კმ` : `${rounded} km`;
+}
+
+export type EvConnectorCategory =
+  | 'all'
+  | 'ccs2'
+  | 'ccs1'
+  | 'gbt'
+  | 'type2'
+  | 'type1'
+  | 'tesla'
+  | 'chademo';
+
+export type EvPowerTier = 'all' | 'ac' | 'fast50' | 'ultra100';
+
+export type EvNetworkId =
+  | 'all'
+  | 'espace'
+  | 'datene'
+  | 'martev'
+  | 'chargerplus'
+  | 'ecocars'
+  | 'electrify';
+
+export interface GeorgianEvNetworkInfo {
+  id: Exclude<EvNetworkId, 'all'>;
+  label: string;
+  searchQuery: string;
+  accentClass: string;
+}
+
+export const GEORGIAN_EV_NETWORKS: GeorgianEvNetworkInfo[] = [
+  {
+    id: 'espace',
+    label: 'E-Space',
+    searchQuery: 'E-Space EV charging station Georgia',
+    accentClass: 'border-sky-500/50 bg-sky-950/50 text-sky-300',
+  },
+  {
+    id: 'datene',
+    label: 'Da-tene',
+    searchQuery: 'Da-tene დატენე EV charging station Georgia',
+    accentClass: 'border-red-500/50 bg-red-950/50 text-red-300',
+  },
+  {
+    id: 'martev',
+    label: 'Martev',
+    searchQuery: 'Martev EV charging station Georgia',
+    accentClass: 'border-violet-500/50 bg-violet-950/50 text-violet-300',
+  },
+  {
+    id: 'chargerplus',
+    label: 'Charger+',
+    searchQuery: 'Charger Plus C+ EV charging station Georgia',
+    accentClass: 'border-lime-500/50 bg-lime-950/50 text-lime-300',
+  },
+  {
+    id: 'ecocars',
+    label: 'EcoCars',
+    searchQuery: 'EcoCars EV charging station Georgia',
+    accentClass: 'border-emerald-500/50 bg-emerald-950/50 text-emerald-300',
+  },
+  {
+    id: 'electrify',
+    label: 'Electrify',
+    searchQuery: 'Electrify Georgia EV charging station',
+    accentClass: 'border-teal-500/50 bg-teal-950/50 text-teal-300',
+  },
+];
+
+export function detectGeorgianEvNetwork(
+  name: string | null | undefined,
+  address?: string | null
+): Exclude<EvNetworkId, 'all'> | null {
+  const hay = `${name ?? ''} ${address ?? ''}`.toLowerCase();
+  if (hay.includes('da-tene') || hay.includes('datene') || hay.includes('da tene') || hay.includes('დატენე')) {
+    return 'datene';
+  }
+  if (hay.includes('e-space') || hay.includes('espace') || hay.includes('e space') || hay.includes('ი-სპეის')) {
+    return 'espace';
+  }
+  if (hay.includes('martev') || hay.includes('mart ev') || hay.includes('მარტევ') || hay.includes('მარტ ev')) {
+    return 'martev';
+  }
+  if (hay.includes('charger+') || hay.includes('charger plus') || hay.includes('chargerplus')) {
+    return 'chargerplus';
+  }
+  if (hay.includes('ecocars') || hay.includes('eco cars') || hay.includes('ეკოქარს')) {
+    return 'ecocars';
+  }
+  if (hay.includes('electrify') || hay.includes('ელექტრიფაი')) {
+    return 'electrify';
+  }
+  return null;
+}
+
+export function normalizeGoogleEvConnector(
+  rawType: string | null | undefined
+): Exclude<EvConnectorCategory, 'all'> | null {
+  if (!rawType) return null;
+  const upper = rawType.toUpperCase();
+  if (upper.includes('CCS_COMBO_2') || upper.includes('CCS2')) {
+    return 'ccs2';
+  }
+  if (upper.includes('CCS_COMBO_1') || upper.includes('CCS1')) {
+    return 'ccs1';
+  }
+  if (upper.includes('GB_T') || upper.includes('GBT') || upper.includes('GB/T')) {
+    return 'gbt';
+  }
+  if (upper.includes('TYPE_2') || upper.includes('MENNEKES')) {
+    return 'type2';
+  }
+  if (upper.includes('J1772') || upper.includes('TYPE_1') || upper.includes('TYPE1')) {
+    return 'type1';
+  }
+  if (upper.includes('TESLA') || upper.includes('NACS')) {
+    return 'tesla';
+  }
+  if (upper.includes('CHADEMO')) {
+    return 'chademo';
+  }
+  return null;
+}
+
+export function formatConnectorShortLabel(cat: Exclude<EvConnectorCategory, 'all'>): string {
+  switch (cat) {
+    case 'ccs2':
+      return 'CCS2';
+    case 'ccs1':
+      return 'CCS1';
+    case 'gbt':
+      return 'GB/T';
+    case 'type2':
+      return 'Type 2';
+    case 'type1':
+      return 'Type 1';
+    case 'tesla':
+      return 'Tesla';
+    case 'chademo':
+      return 'CHAdeMO';
+  }
+}
+
+export function matchesEvChargerFilter(
+  station: {
+    connectorTypes: Exclude<EvConnectorCategory, 'all'>[];
+    maxKw: number | null;
+    network?: Exclude<EvNetworkId, 'all'> | null;
+  },
+  connectorFilter: EvConnectorCategory,
+  powerFilter: EvPowerTier,
+  networkFilter: EvNetworkId = 'all'
+): boolean {
+  if (networkFilter !== 'all' && station.network !== networkFilter) {
+    return false;
+  }
+  if (connectorFilter !== 'all' && !station.connectorTypes.includes(connectorFilter)) {
+    return false;
+  }
+  if (powerFilter === 'ac') {
+    return station.maxKw !== null && station.maxKw <= 22;
+  }
+  if (powerFilter === 'fast50') {
+    return station.maxKw !== null && station.maxKw >= 50;
+  }
+  if (powerFilter === 'ultra100') {
+    return station.maxKw !== null && station.maxKw >= 100;
+  }
+  return true;
+}
+
+export interface PairingQrParams {
+  code: string;
+  key: string;
+}
+
+export interface VehicleTelemetryPayload {
+  vin: string | null;
+  battery: number | null;
+  rangeKm: number | null;
+  odometerKm: number | null;
+  charging: {
+    state: string | null;
+    powerKw: number | null;
+    minutesToFull: number | null;
+    limit: number | null;
+    voltage: number | null;
+    currentA: number | null;
+    addedKwh: number | null;
+  };
+  insideTemp: number | null;
+  outsideTemp: number | null;
+  targetTemp: number | null;
+  climateOn: boolean | null;
+  locked: boolean | null;
+  sentry: boolean | null;
+  frunkOpen: boolean | null;
+  trunkOpen: boolean | null;
+  chargePortOpen: boolean | null;
+  windowsOpen: boolean | null;
+  asleep: boolean;
+  tires: {
+    fl: number | null;
+    fr: number | null;
+    rl: number | null;
+    rr: number | null;
+  };
+  software: string | null;
+  updatedAt: number;
+}
+
+export interface FirebaseTelemetryPayload {
+  battery: number;
+  rangeKm: number;
+  odometerKm: number;
+  charging: {
+    state: string;
+    powerKw: number;
+    minutesToFull: number;
+    limit: number;
+  };
+  insideTemp: number;
+  outsideTemp: number;
+  locked: boolean;
+  sentry: boolean;
+  tires: {
+    fl: number;
+    fr: number;
+    rl: number;
+    rr: number;
+  };
+  software: string;
+  updatedAt: number;
+}
+
+export interface MappedTelemetryResult {
+  isAsleep: boolean;
+  payload: FirebaseTelemetryPayload | null;
+}
+
+/**
+ * Parses a TeslaMedia car-screen QR URL such as:
+ * https://teslamedia.onrender.com/?pair=TM-4821&k=a1b2c3d4e5f60718293a4b5c
+ * Returns null if `pair` is empty or `k` is missing/invalid hex (< 16 chars).
+ */
+export function parsePairingQrUrl(raw: string): PairingQrParams | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const code = parsed.searchParams.get('pair')?.trim() ?? '';
+    const key = parsed.searchParams.get('k')?.trim() ?? '';
+    if (!code || !PAIR_KEY_REGEX.test(key)) {
+      return null;
+    }
+    return { code, key };
+  } catch {
+    return null;
+  }
+}
+
+export function formatRelativeSeconds(
+  updatedAtMs: number,
+  nowMs: number,
+  locale: 'ka' | 'en'
+): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - updatedAtMs) / 1000));
+  if (diffSec < 3) {
+    return locale === 'ka' ? 'განახლდა ახლახან' : 'Updated just now';
+  }
+  if (diffSec < 60) {
+    return locale === 'ka'
+      ? `განახლდა ${diffSec} წამის წინ`
+      : `Updated ${diffSec}s ago`;
+  }
+  const mins = Math.floor(diffSec / 60);
+  return locale === 'ka'
+    ? `განახლდა ${mins} წუთის წინ`
+    : `Updated ${mins}m ago`;
+}
+
+/**
+ * Pure RFC 3174 SHA-1 digest returning raw 20-byte Uint8Array.
+ * Synchronous and zero-dependency so it runs identically in browsers and node:test.
+ */
+export function sha1Digest(asciiInput: string): Uint8Array {
+  const bytes = new TextEncoder().encode(asciiInput);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000) >>> 0, false);
+
+  let h0 = 0x67452301;
+  let h1 = 0xefcdab89;
+  let h2 = 0x98badcfe;
+  let h3 = 0x10325476;
+  let h4 = 0xc3d2e1f0;
+
+  const w = new Uint32Array(80);
+  const rotl = (n: number, s: number) => ((n << s) | (n >>> (32 - s))) >>> 0;
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 80; i++) {
+      w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+
+    for (let i = 0; i < 80; i++) {
+      let f = 0;
+      let k = 0;
+      if (i < 20) {
+        f = (b & c) | (~b & d);
+        k = 0x5a827999;
+      } else if (i < 40) {
+        f = b ^ c ^ d;
+        k = 0x6ed9eba1;
+      } else if (i < 60) {
+        f = (b & c) | (b & d) | (c & d);
+        k = 0x8f1bbcdc;
+      } else {
+        f = b ^ c ^ d;
+        k = 0xca62c1d6;
+      }
+      const temp = (rotl(a, 5) + f + e + k + w[i]) >>> 0;
+      e = d;
+      d = c;
+      c = rotl(b, 30);
+      b = a;
+      a = temp;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+  }
+
+  const out = new Uint8Array(20);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false);
+  outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false);
+  outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false);
+  return out;
+}
+
+export function isValidVin(vin: string): boolean {
+  return VIN_REGEX.test(vin.trim().toUpperCase());
+}
+
+export function isTeslaBleName(localName: string): boolean {
+  return BLE_NAME_REGEX.test(localName);
+}
+
+/**
+ * Computes Tesla BLE local name: "S" + lowercase hex of first 8 bytes of SHA1(VIN) + "C".
+ */
+export function vinToBleLocalName(vin: string): string {
+  const normalized = vin.trim().toUpperCase();
+  if (!isValidVin(normalized)) {
+    throw new Error('VIN must be 17 alphanumeric characters (excluding I, O, Q).');
+  }
+  const digest = sha1Digest(normalized);
+  const hex = Array.from(digest.slice(0, 8))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `S${hex}C`;
+}
+
+/**
+ * Prefixes payload with 2-byte big-endian length and fragments into ATT MTU chunks.
+ */
+export function encodeBleFrame(protobufBytes: Uint8Array): Uint8Array {
+  const framed = new Uint8Array(2 + protobufBytes.length);
+  framed[0] = (protobufBytes.length >> 8) & 0xff;
+  framed[1] = protobufBytes.length & 0xff;
+  framed.set(protobufBytes, 2);
+  return framed;
+}
+
+export function fragmentForMtu(framedBytes: Uint8Array, negotiatedMtu: number): Uint8Array[] {
+  const maxChunk = Math.max(20, negotiatedMtu - 3);
+  const chunks: Uint8Array[] = [];
+  for (let offset = 0; offset < framedBytes.length; offset += maxChunk) {
+    chunks.push(framedBytes.slice(offset, Math.min(offset + maxChunk, framedBytes.length)));
+  }
+  return chunks;
+}
+
+export function toHexString(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join(' ');
+}
+
+export function buildShareIntentUrl(params: {
+  title?: string;
+  text?: string;
+  url?: string;
+}): string {
+  const target = new URL(TESLAMEDIA_BASE_URL);
+  if (params.title?.trim()) target.searchParams.set('title', params.title.trim());
+  if (params.text?.trim()) target.searchParams.set('text', params.text.trim());
+  if (params.url?.trim()) target.searchParams.set('url', params.url.trim());
+  return target.toString();
+}
+
+function normalizeBar(val: unknown): number {
+  const num = typeof val === 'number' && Number.isFinite(val) ? val : 0;
+  const bar = num > 10 ? num * PSI_TO_BAR : num;
+  return Math.round(bar * 10) / 10;
+}
+
+export function mapTeslemetryToFirebase(
+  rawInput: Record<string, unknown>,
+  nowEpochMs: number = Date.now()
+): MappedTelemetryResult {
+  const vehicle = (
+    typeof rawInput.response === 'object' && rawInput.response !== null
+      ? rawInput.response
+      : rawInput
+  ) as Record<string, unknown>;
+
+  const stateRaw = typeof vehicle.state === 'string' ? vehicle.state.toLowerCase() : 'online';
+  if (stateRaw === 'asleep' || stateRaw === 'offline') {
+    return { isAsleep: true, payload: null };
+  }
+
+  const charge = (vehicle.charge_state ?? {}) as Record<string, unknown>;
+  const vState = (vehicle.vehicle_state ?? {}) as Record<string, unknown>;
+  const climate = (vehicle.climate_state ?? {}) as Record<string, unknown>;
+
+  const rangeMiles = typeof charge.battery_range === 'number' ? charge.battery_range : 0;
+  const odometerMiles = typeof vState.odometer === 'number' ? vState.odometer : 0;
+  const powerKw = typeof charge.charger_power === 'number' ? charge.charger_power : 0;
+  const insideTemp = typeof climate.inside_temp === 'number' ? climate.inside_temp : 0;
+  const outsideTemp = typeof climate.outside_temp === 'number' ? climate.outside_temp : 0;
+  const carVersion = typeof vState.car_version === 'string' ? vState.car_version : 'unknown';
+
+  return {
+    isAsleep: false,
+    payload: {
+      battery: typeof charge.battery_level === 'number' ? Math.round(charge.battery_level) : 0,
+      rangeKm: Math.round(rangeMiles * MILES_TO_KM),
+      odometerKm: Math.round(odometerMiles * MILES_TO_KM),
+      charging: {
+        state: typeof charge.charging_state === 'string' ? charge.charging_state : 'Disconnected',
+        powerKw: Math.round(powerKw * 10) / 10,
+        minutesToFull:
+          typeof charge.minutes_to_full_charge === 'number'
+            ? Math.round(charge.minutes_to_full_charge)
+            : 0,
+        limit:
+          typeof charge.charge_limit_soc === 'number' ? Math.round(charge.charge_limit_soc) : 80,
+      },
+      insideTemp: Math.round(insideTemp),
+      outsideTemp: Math.round(outsideTemp),
+      locked: typeof vState.locked === 'boolean' ? vState.locked : true,
+      sentry: typeof vState.sentry_mode === 'boolean' ? vState.sentry_mode : false,
+      tires: {
+        fl: normalizeBar(vState.tpms_pressure_fl),
+        fr: normalizeBar(vState.tpms_pressure_fr),
+        rl: normalizeBar(vState.tpms_pressure_rl),
+        rr: normalizeBar(vState.tpms_pressure_rr),
+      },
+      software: carVersion.split(' ')[0].trim(),
+      updatedAt: nowEpochMs,
+    },
+  };
+}

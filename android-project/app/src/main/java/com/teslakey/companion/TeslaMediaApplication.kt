@@ -1,0 +1,77 @@
+package com.teslakey.companion
+
+import android.app.Application
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import com.teslakey.companion.ble.TeslaBleEngine
+import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.server.TeslaMediaServerClient
+import com.teslakey.companion.server.TeslaMediaUploader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+class AppContainer(application: Application) {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val prefsRepository = SecurePrefsRepository(application.applicationContext)
+    val bleEngine = TeslaBleEngine(application.applicationContext)
+    val serverClient = TeslaMediaServerClient()
+    val uploader = TeslaMediaUploader(prefsRepository, serverClient, appScope)
+
+    init {
+        val cfg = prefsRepository.loadBridgeConfig()
+        bleEngine.setActiveVin(cfg.vin)
+        bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
+        bleEngine.setOnTelemetryUpdatedListener { payload ->
+            uploader.submitSnapshot(payload, immediate = true)
+        }
+    }
+}
+
+class TeslaMediaApplication : Application() {
+
+    lateinit var container: AppContainer
+        private set
+
+    private var foregroundPollJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                startForegroundPolling()
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                foregroundPollJob?.cancel()
+                foregroundPollJob = null
+            }
+        })
+    }
+
+    private fun startForegroundPolling() {
+        foregroundPollJob?.cancel()
+        foregroundPollJob = container.appScope.launch {
+            // Immediate refresh on foreground resume
+            container.bleEngine.pollSilentlyIfConnected()
+            container.uploader.flushIfPending()
+
+            while (isActive) {
+                delay(FOREGROUND_POLL_INTERVAL_MS)
+                container.bleEngine.pollSilentlyIfConnected()
+                container.uploader.flushIfPending()
+            }
+        }
+    }
+
+    companion object {
+        private const val FOREGROUND_POLL_INTERVAL_MS = 15_000L
+    }
+}
