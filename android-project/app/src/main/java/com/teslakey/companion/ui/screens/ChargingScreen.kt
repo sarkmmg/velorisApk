@@ -493,7 +493,13 @@ fun ChargingScreen(
                 val addedStr = if (charge != null && charge.hasChargeEnergyAdded()) {
                     String.format(Locale.US, "+%.1f kWh", charge.chargeEnergyAdded)
                 } else "— kWh"
-                val etaStr = telemetry?.charging?.minutesToFull?.takeIf { it > 0 }?.let { "${it}m" } ?: "—"
+                val etaMins = telemetry?.charging?.minutesToFull ?: 0
+                val etaStr = when {
+                    etaMins >= 60 && etaMins % 60 > 0 -> stringResource(R.string.eta_hours_minutes, etaMins / 60, etaMins % 60)
+                    etaMins >= 60 -> stringResource(R.string.eta_hours_only, etaMins / 60)
+                    etaMins > 0 -> stringResource(R.string.eta_minutes_only, etaMins)
+                    else -> "—"
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

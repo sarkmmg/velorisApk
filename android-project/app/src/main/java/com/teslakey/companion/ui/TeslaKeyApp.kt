@@ -81,6 +81,7 @@ import com.teslakey.companion.data.PairStatus
 import com.teslakey.companion.server.PairJoinResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
+import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.TeslaMediaSplashOverlay
 import com.teslakey.companion.ui.components.VehicleModelPreset
@@ -163,6 +164,7 @@ fun TeslaKeyApp(
     telemetryError: String?,
     onVinChange: (String) -> Unit,
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
+    onUpdateQuickControlsOrder: (List<String>) -> Unit = {},
     onRequestPermissions: () -> Unit,
     onRequestCameraPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -279,14 +281,7 @@ fun TeslaKeyApp(
                                         ) {
                                             TeslaMediaLogo(size = 34.dp, drawOuterBackground = true)
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = stringResource(R.string.app_name),
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = TextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                S3xyDriveWordmark(fontSize = 17.sp)
                                                 Text(
                                                     text = if (config.vin.isNotBlank()) {
                                                         "${modelPreset.displayName} · ${config.vin.takeLast(6)}"
@@ -527,15 +522,19 @@ fun TeslaKeyApp(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        TeslaMediaLogo(size = 24.dp, drawOuterBackground = false)
+                                        TeslaMediaLogo(size = 26.dp, drawOuterBackground = false)
                                         Column {
-                                            Text(
-                                                text = headerTitle,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (effectiveDestination == TeslaKeyDestination.OVERVIEW) {
+                                                S3xyDriveWordmark(fontSize = 17.sp)
+                                            } else {
+                                                Text(
+                                                    text = headerTitle,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                             if (isVehicleConfirmed) {
                                                 val batteryText = (vehicleSnapshot.batteryLevel ?: bleTelemetry?.battery)?.let { "$it%" }
                                                 val subtitleParts = listOfNotNull(
@@ -719,10 +718,12 @@ fun TeslaKeyApp(
                                 confirmationState = confirmationState,
                                 headlightsLit = headlightsLit,
                                 passivePhoneKeyEnabled = config.passivePhoneKeyEnabled,
+                                quickControlsOrder = config.quickControlsOrder,
                                 lastError = lastBleError,
                                 currentRssi = currentRssi,
                                 proximityStatus = proximityStatus,
                                 onSelectAppearance = onSelectAppearance,
+                                onUpdateQuickControlsOrder = onUpdateQuickControlsOrder,
                                 onRequestPermissions = onRequestPermissions,
                                 onOpenAppSettings = onOpenAppSettings,
                                 onOpenLocationSettings = onOpenLocationSettings,
@@ -779,6 +780,8 @@ fun TeslaKeyApp(
                             )
                             TeslaKeyDestination.QR_PAIR -> QrPairingScreen(
                                 uploadState = uploadState,
+                                serverBaseUrl = config.serverBaseUrl,
+                                googleAccountEmail = config.googleAccountEmail,
                                 hasCameraPermission = hasCameraPermission,
                                 onRequestCameraPermission = onRequestCameraPermission,
                                 onOpenAppSettings = onOpenAppSettings,

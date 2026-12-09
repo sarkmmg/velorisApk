@@ -1,28 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="512"
-    android:viewportHeight="512">
-    <path android:pathData="M176,96 L336,96 A80,80 0 0,1 416,176 L416,336 A80,80 0 0,1 336,416 L176,416 A80,80 0 0,1 96,336 L96,176 A80,80 0 0,1 176,96 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="416"
-                android:endY="416"
-                android:startX="96"
-                android:startY="96"
-                android:type="linear">
-                <item
-                    android:color="#DC2626"
-                    android:offset="0" />
-                <item
-                    android:color="#BE123C"
-                    android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M170,192 h172 c10,0 15,11 9,19 L265,340 c-5,8 -17,8 -22,0 L161,211 c-6,-8 -1,-19 9,-19 z" />
-</vector>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_s3xy_drive_logo"
+    android:insetLeft="14%"
+    android:insetTop="14%"
+    android:insetRight="14%"
+    android:insetBottom="14%" />

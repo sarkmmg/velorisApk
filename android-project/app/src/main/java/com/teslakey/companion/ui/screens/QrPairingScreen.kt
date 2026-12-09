@@ -79,6 +79,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun QrPairingScreen(
     uploadState: TeslaMediaUploadState,
+    serverBaseUrl: String = TeslaMediaServerClient.SERVER_BASE,
+    googleAccountEmail: String = "",
     hasCameraPermission: Boolean,
     onRequestCameraPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -147,6 +149,32 @@ fun QrPairingScreen(
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary
         )
+
+        // Bi-Directional Google Account Sync Card
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, if (googleAccountEmail.isNotBlank()) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.google_sync_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
+                )
+                Text(
+                    text = if (googleAccountEmail.isNotBlank()) googleAccountEmail else stringResource(R.string.google_sync_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = if (googleAccountEmail.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
+                    color = if (googleAccountEmail.isNotBlank()) EmeraldNominal else TextSecondary
+                )
+            }
+        }
 
         if (uploadState.pairStatus == PairStatus.CONNECTED && uploadState.pairCode.isNotBlank()) {
             Surface(
@@ -357,7 +385,7 @@ fun QrPairingScreen(
                     value = manualUrl,
                     onValueChange = { manualUrl = it },
                     label = { Text(stringResource(R.string.pairing_manual_hint)) },
-                    placeholder = { Text("https://teslamedia.onrender.com/?pair=TM-1234&k=...") },
+                    placeholder = { Text("$serverBaseUrl/?pair=TM-1234&k=...") },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.fillMaxWidth()

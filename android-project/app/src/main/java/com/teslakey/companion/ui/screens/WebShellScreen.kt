@@ -132,11 +132,12 @@ fun WebShellScreen(
                                 request: WebResourceRequest?
                             ): Boolean {
                                 val reqUri = request?.url ?: return false
-                                if (reqUri.scheme == "https" && reqUri.host == TESLAMEDIA_HOST) {
+                                val allowedHost = runCatching { Uri.parse(targetUrl).host }.getOrNull() ?: TESLAMEDIA_HOST
+                                if ((reqUri.scheme == "https" || reqUri.host == "localhost") && reqUri.host == allowedHost) {
                                     return false
                                 }
                                 if (reqUri.scheme == "teslamedia") {
-                                    val converted = convertCustomSchemeToHttps(reqUri)
+                                    val converted = convertCustomSchemeToHttps(reqUri, allowedHost)
                                     view?.loadUrl(converted)
                                     return true
                                 }
@@ -205,8 +206,7 @@ fun WebShellScreen(
                 update = { view ->
                     val parsed = runCatching { Uri.parse(targetUrl) }.getOrNull()
                     if (view.url != targetUrl &&
-                        parsed?.scheme == "https" &&
-                        parsed.host == TESLAMEDIA_HOST
+                        (parsed?.scheme == "https" || parsed?.host == "localhost")
                     ) {
                         hasOfflineError = false
                         view.loadUrl(targetUrl)
@@ -294,7 +294,7 @@ fun WebShellScreen(
 
 private const val TESLAMEDIA_HOST = "teslamedia.onrender.com"
 
-private fun convertCustomSchemeToHttps(uri: Uri): String {
+private fun convertCustomSchemeToHttps(uri: Uri, host: String = TESLAMEDIA_HOST): String {
     val hostPart = uri.host.orEmpty()
     val pathPart = uri.encodedPath.orEmpty()
     val queryPart = uri.encodedQuery?.let { "?$it" }.orEmpty()
@@ -302,5 +302,5 @@ private fun convertCustomSchemeToHttps(uri: Uri): String {
         if (hostPart.isNotEmpty()) append('/').append(hostPart)
         append(pathPart)
     }.ifEmpty { "/" }
-    return "https://$TESLAMEDIA_HOST$normalizedPath$queryPart"
+    return "https://$host$normalizedPath$queryPart"
 }

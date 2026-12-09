@@ -4,7 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,16 +23,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teslakey.companion.R
@@ -41,15 +43,16 @@ import com.teslakey.companion.ble.CommandConfirmationState
 import com.teslakey.companion.ble.CommandDomainTag
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.ObsidianBackground
-import com.teslakey.companion.ui.theme.TeslaCrimson
-import com.teslakey.companion.ui.theme.TeslaCrimsonDark
-import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 
+val S3xyRed = Color(0xFFE82127)
+val S3xyCyan = Color(0xFF00D1FF)
+val S3xyWhite = Color(0xFFF4F6FA)
+val S3xyIconBg = Color(0xFF07090D)
+
 /**
- * Exact Compose vector/canvas rendering of the original TeslaMedia 512x512 SVG logo:
- * dark #09090b rounded frame, crimson-to-rose linear gradient inner rounded square, white triangle.
+ * S3XY Drive uploaded emblem rendered inside a #07090D squircle frame.
  */
 @Composable
 fun TeslaMediaLogo(
@@ -57,57 +60,54 @@ fun TeslaMediaLogo(
     size: Dp = 36.dp,
     drawOuterBackground: Boolean = false
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-
-        if (drawOuterBackground) {
-            drawRoundRect(
-                color = ObsidianBackground,
-                topLeft = Offset.Zero,
-                size = Size(w, h),
-                cornerRadius = CornerRadius(w * (112f / 512f), h * (112f / 512f))
-            )
-        }
-
-        val insetRatio = if (drawOuterBackground) 96f / 512f else 0f
-        val innerSizeRatio = if (drawOuterBackground) 320f / 512f else 1f
-        val cornerRatio = if (drawOuterBackground) 80f / 512f else 112f / 512f
-
-        val left = w * insetRatio
-        val top = h * insetRatio
-        val rectSize = Size(w * innerSizeRatio, h * innerSizeRatio)
-
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(TeslaCrimson, TeslaCrimsonDark),
-                start = Offset(left, top),
-                end = Offset(left + rectSize.width, top + rectSize.height)
-            ),
-            topLeft = Offset(left, top),
-            size = rectSize,
-            cornerRadius = CornerRadius(w * cornerRatio, h * cornerRatio)
+    val corner = (size.value * 0.24f).dp
+    Surface(
+        modifier = modifier.size(size),
+        shape = RoundedCornerShape(corner),
+        color = S3xyIconBg,
+        border = BorderStroke(
+            width = if (drawOuterBackground) 1.dp else 0.75.dp,
+            color = Color.White.copy(alpha = 0.14f)
         )
-
-        // Normalized triangle mapped cleanly from viewBox (96..416 inner square)
-        val scale = if (drawOuterBackground) 1f else 512f / 320f
-        val shift = if (drawOuterBackground) 0f else -96f / 512f
-
-        fun tx(svgX: Float): Float = w * (((svgX / 512f) + shift) * scale)
-        fun ty(svgY: Float): Float = h * (((svgY / 512f) + shift) * scale)
-
-        val tri = Path().apply {
-            moveTo(tx(170f), ty(192f))
-            lineTo(tx(342f), ty(192f))
-            cubicTo(tx(352f), ty(192f), tx(357f), ty(203f), tx(351f), ty(211f))
-            lineTo(tx(265f), ty(340f))
-            cubicTo(tx(260f), ty(348f), tx(248f), ty(348f), tx(243f), ty(340f))
-            lineTo(tx(161f), ty(211f))
-            cubicTo(tx(155f), ty(203f), tx(160f), ty(192f), tx(170f), ty(192f))
-            close()
-        }
-        drawPath(tri, color = Color.White)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_s3xy_drive_logo),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(corner))
+        )
     }
+}
+
+/**
+ * Tri-tone S3XY Drive wordmark: "S3" (#E82127), "XY" (#00D1FF), " Drive" (#F4F6FA).
+ */
+@Composable
+fun S3xyDriveWordmark(
+    modifier: Modifier = Modifier,
+    fontSize: TextUnit = 17.sp
+) {
+    val annotated = buildAnnotatedString {
+        withStyle(SpanStyle(color = S3xyRed, fontWeight = FontWeight.ExtraBold)) {
+            append("S3")
+        }
+        withStyle(SpanStyle(color = S3xyCyan, fontWeight = FontWeight.ExtraBold)) {
+            append("XY")
+        }
+        withStyle(SpanStyle(color = S3xyWhite, fontWeight = FontWeight.Bold)) {
+            append(" Drive")
+        }
+    }
+    Text(
+        text = annotated,
+        fontSize = fontSize,
+        letterSpacing = 0.3.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -128,13 +128,7 @@ fun TeslaMediaSplashOverlay(visible: Boolean) {
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 TeslaMediaLogo(size = 96.dp, drawOuterBackground = true)
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    letterSpacing = 0.5.sp
-                )
+                S3xyDriveWordmark(fontSize = 24.sp)
             }
         }
     }

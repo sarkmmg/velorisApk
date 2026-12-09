@@ -118,6 +118,7 @@ class MainActivity : FragmentActivity() {
         uploader = container.uploader
 
         bridgeConfig = prefsRepository.loadBridgeConfig()
+        webShellUrl = bridgeConfig.serverBaseUrl
         bleEngine.setActiveVin(bridgeConfig.vin)
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
         refreshSystemFlags()
@@ -226,6 +227,11 @@ class MainActivity : FragmentActivity() {
                         )
                         prefsRepository.saveVehicleAppearance(modelId, paintHex)
                     },
+                    onUpdateQuickControlsOrder = { newOrder ->
+                        val sanitized = SecurePrefsRepository.sanitizeQuickControlsOrder(newOrder)
+                        bridgeConfig = bridgeConfig.copy(quickControlsOrder = sanitized)
+                        prefsRepository.saveQuickControlsOrder(sanitized)
+                    },
                     onRequestPermissions = {
                         runCatching {
                             blePermissionLauncher.launch(BlePermissions.required.toTypedArray())
@@ -299,6 +305,7 @@ class MainActivity : FragmentActivity() {
                     },
                     onSaveConfig = { updated ->
                         bridgeConfig = updated
+                        webShellUrl = updated.serverBaseUrl
                         bleEngine.setActiveVin(updated.vin)
                         prefsRepository.saveBridgeConfig(updated)
                     },

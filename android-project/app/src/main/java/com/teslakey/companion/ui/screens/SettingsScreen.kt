@@ -46,7 +46,9 @@ import com.teslakey.companion.R
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.PairStatus
+import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.server.TeslaMediaUploadState
+import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.UpdatedAgoText
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
@@ -80,6 +82,7 @@ fun SettingsScreen(
     val clipboardManager = LocalClipboardManager.current
     var vehicleId by remember(config) { mutableStateOf(config.vehicleId) }
     var vin by remember(config) { mutableStateOf(config.vin) }
+    var serverBaseUrl by remember(config) { mutableStateOf(config.serverBaseUrl) }
     var requireBiometric by remember(config) { mutableStateOf(config.requireBiometricConfirmation) }
     var cacheCleared by remember { mutableStateOf(false) }
     var keyCopied by remember { mutableStateOf(false) }
@@ -348,6 +351,63 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                // Editable Server Base URL (default https://teslamedia.onrender.com)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = serverBaseUrl,
+                        onValueChange = {
+                            serverBaseUrl = it
+                            savedBanner = false
+                        },
+                        label = { Text(stringResource(R.string.server_base_url_label)) },
+                        placeholder = { Text(stringResource(R.string.server_base_url_hint)) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (serverBaseUrl.trim() != SecurePrefsRepository.DEFAULT_SERVER_BASE_URL) {
+                        OutlinedButton(
+                            onClick = {
+                                serverBaseUrl = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL
+                                savedBanner = false
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.server_base_url_reset),
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                // Google Sync Identity Info
+                Surface(
+                    color = SurfaceCard,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (config.googleAccountEmail.isNotBlank()) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.google_sync_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (config.googleAccountEmail.isNotBlank()) config.googleAccountEmail else stringResource(R.string.google_sync_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (config.googleAccountEmail.isNotBlank()) EmeraldNominal else TextSecondary
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -371,10 +431,13 @@ fun SettingsScreen(
 
                 Button(
                     onClick = {
+                        val normalized = SecurePrefsRepository.normalizeServerBaseUrl(serverBaseUrl)
+                        serverBaseUrl = normalized
                         onSaveConfig(
                             config.copy(
                                 vehicleId = vehicleId.trim(),
                                 vin = vin.trim().uppercase(),
+                                serverBaseUrl = normalized,
                                 requireBiometricConfirmation = requireBiometric
                             )
                         )
@@ -448,14 +511,9 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    TeslaMediaLogo(size = 28.dp, drawOuterBackground = true)
+                    TeslaMediaLogo(size = 32.dp, drawOuterBackground = true)
                     Column {
-                        Text(
-                            text = stringResource(R.string.about_section_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary
-                        )
+                        S3xyDriveWordmark(fontSize = 15.sp)
                         Text(
                             text = stringResource(R.string.app_version_label, BuildConfig.VERSION_NAME),
                             fontFamily = FontFamily.Monospace,
@@ -464,6 +522,11 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Text(
+                    text = stringResource(R.string.app_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary
+                )
                 HorizontalDivider(color = HairlineBorder)
                 Text(
                     text = stringResource(R.string.about_disclaimer),

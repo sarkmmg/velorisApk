@@ -23,11 +23,12 @@ data class TirePressuresBar(
 
 /**
  * Vehicle telemetry snapshot read offline from the car over BLE GATT and optionally uploaded
- * to the paired TeslaMedia server (km / bar / Celsius; null for unknown fields, never invented defaults).
+ * to the paired S3XY Drive server (km / bar / Celsius; null for unknown fields).
  */
 @Serializable
 data class VehicleTelemetryPayload(
     val vin: String? = null,
+    val gear: String = "P",
     val battery: Int? = null,
     val rangeKm: Int? = null,
     val odometerKm: Int? = null,
@@ -42,6 +43,14 @@ data class VehicleTelemetryPayload(
     val trunkOpen: Boolean? = null,
     val chargePortOpen: Boolean? = null,
     val windowsOpen: Boolean? = null,
+    val windowPositionPct: Int? = null,
+    val mirrorsFolded: Boolean? = null,
+    val steeringAngleDeg: Double? = null,
+    val headlightsOn: Boolean? = null,
+    val fogLightsOn: Boolean? = null,
+    val taillightsOn: Boolean? = null,
+    val brakePressed: Boolean? = null,
+    val hazardsOn: Boolean? = null,
     val asleep: Boolean? = null,
     val tires: TirePressuresBar? = null,
     val software: String? = null,

@@ -2,17 +2,31 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { AppLocale, STRINGS } from './lib/i18n';
 import {
+  DEFAULT_QUICK_CONTROLS_ORDER,
   encodeBleFrame,
   fragmentForMtu,
   isLowBatteryWarning,
   isValidVin,
   LatLngPoint,
+  normalizeServerBaseUrl,
+  QuickControlId,
+  sanitizeQuickControlsOrder,
   TESLA_BLE_UUIDS,
+  TESLAMEDIA_BASE_URL,
   toHexString,
+  VehicleGear,
   VehicleTelemetryPayload,
   vinToBleLocalName,
 } from './lib/teslaProtocol';
-import { TeslaMediaLogo } from './components/TeslaMediaLogo';
+import {
+  saveUserPreferencesToCloud,
+  signInWithGoogleAccount,
+  signOutGoogleAccount,
+  subscribeAuthState,
+  subscribeUserPreferences,
+} from './firebase';
+import type { User } from 'firebase/auth';
+import { S3xyDriveWordmark, TeslaMediaLogo } from './components/TeslaMediaLogo';
 import { AndroidPhoneSimulator } from './components/AndroidPhoneSimulator';
 import {
   BleFrameLogEntry,
@@ -33,11 +47,35 @@ import {
 type WorkspaceMode = 'simulator' | 'code' | 'protocol';
 
 const INITIAL_VIN = '5YJ3E1EA1NF000001';
+const STORAGE_QUICK_ORDER_KEY = 's3xy_quick_controls_order_v1';
+const STORAGE_SERVER_URL_KEY = 's3xy_server_base_url_v1';
+
+function loadCachedQuickOrder(): QuickControlId[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_QUICK_ORDER_KEY);
+    if (!raw) return [...DEFAULT_QUICK_CONTROLS_ORDER];
+    return sanitizeQuickControlsOrder(JSON.parse(raw));
+  } catch {
+    return [...DEFAULT_QUICK_CONTROLS_ORDER];
+  }
+}
+
+function loadCachedServerUrl(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_SERVER_URL_KEY);
+    return raw ? normalizeServerBaseUrl(raw) : TESLAMEDIA_BASE_URL;
+  } catch {
+    return TESLAMEDIA_BASE_URL;
+  }
+}
 
 const createInitialState = (): SimulatorState => ({
   modelId: 'model_y',
   paintId: 'quicksilver',
   vin: INITIAL_VIN,
+  serverBaseUrl: loadCachedServerUrl(),
+  quickControlsOrder: loadCachedQuickOrder(),
+  googleAccount: null,
   passivePhoneKey: false,
   requireBiometrics: true,
   pairStatus: 'connected',
@@ -58,9 +96,17 @@ const createInitialState = (): SimulatorState => ({
   scheduledChargeEnabled: false,
   scheduledChargeTime: '23:30',
   windowsVented: false,
+  windowPositionPct: 0,
+  mirrorsFolded: false,
+  steeringAngleDeg: 0,
+  gear: 'P',
   chargePortOpen: true,
   chargePortHeaterOn: false,
   sentryOn: false,
+  headlightsOn: false,
+  fogLightsOn: false,
+  taillightsOn: false,
+  brakePressed: false,
   hazardsOn: false,
   lightsFlashing: false,
   vehicleLocation: { lat: 41.7089, lng: 44.7896 }, // Rustaveli / Vera, Tbilisi
@@ -69,6 +115,7 @@ const createInitialState = (): SimulatorState => ({
 
 const createInitialTelemetry = (now: number): VehicleTelemetryPayload => ({
   vin: INITIAL_VIN,
+  gear: 'P',
   battery: 41,
   rangeKm: 149,
   odometerKm: 28410,
@@ -91,6 +138,17 @@ const createInitialTelemetry = (now: number): VehicleTelemetryPayload => ({
   trunkOpen: false,
   chargePortOpen: true,
   windowsOpen: false,
+  windowPositionPct: 0,
+  mirrorsFolded: false,
+  steeringAngleDeg: 0,
+  lighting: {
+    headlights: false,
+    fogLights: false,
+    taillights: false,
+    brakeLights: false,
+    hazards: false,
+  },
+  account: null,
   asleep: false,
   tires: { fl: 2.9, fr: 2.9, rl: 2.8, rr: 2.9 },
   software: '2025.8.4',
@@ -106,6 +164,8 @@ export default function App() {
     createInitialTelemetry(Date.now())
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
 
   const [bluetoothEnabled, setBluetoothEnabled] = useState(true);
   const [permissionsGranted, setPermissionsGranted] = useState(true);
@@ -125,9 +185,17 @@ export default function App() {
   const [confirmation, setConfirmation] = useState<CommandConfirmationState | null>(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearConfirmRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cloudSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const simStateRef = useRef(simState);
+
+  useEffect(() => {
+    simStateRef.current = simState;
+  }, [simState]);
 
   const [bleLogs, setBleLogs] = useState<BleFrameLogEntry[]>(() => {
-    const initialFramed = encodeBleFrame(new Uint8Array([0x08, 0x02, 0x12, 0x04, 0x56, 0x43, 0x53, 0x45]));
+    const initialFramed = encodeBleFrame(
+      new Uint8Array([0x08, 0x02, 0x12, 0x04, 0x56, 0x43, 0x53, 0x45])
+    );
     return [
       {
         id: 'init-1',
@@ -148,9 +216,59 @@ export default function App() {
       method: 'POST',
       endpoint: '/api/pair/vehicle',
       status: 200,
-      summary: 'battery=41% · 5.0kW · locked=true',
+      summary: 'gear=P · battery=41% · 5.0kW · locked=true',
     },
   ]);
+
+  // Subscribe to Firebase Google Auth state
+  useEffect(() => {
+    const unsub = subscribeAuthState((user) => {
+      setFirebaseUser(user);
+      const accountObj = user
+        ? {
+            uid: user.uid,
+            email: user.email,
+            displayName: user.displayName,
+            photoURL: user.photoURL,
+          }
+        : null;
+      setSimState((prev) => ({ ...prev, googleAccount: accountObj }));
+      setTelemetry((prev) => ({
+        ...prev,
+        account: user
+          ? { uid: user.uid, email: user.email, displayName: user.displayName }
+          : null,
+      }));
+    });
+    return unsub;
+  }, []);
+
+  // Live Cloud Sync for quickControlsOrder + serverBaseUrl when signed in
+  useEffect(() => {
+    if (!firebaseUser?.uid) return;
+    const unsub = subscribeUserPreferences(firebaseUser.uid, (prefs) => {
+      if (!prefs) return;
+      if (prefs.quickControlsOrder && prefs.quickControlsOrder.length >= 5) {
+        const sanitized = sanitizeQuickControlsOrder(prefs.quickControlsOrder);
+        setSimState((prev) => ({ ...prev, quickControlsOrder: sanitized }));
+        try {
+          localStorage.setItem(STORAGE_QUICK_ORDER_KEY, JSON.stringify(sanitized));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      if (prefs.serverBaseUrl) {
+        const normalized = normalizeServerBaseUrl(prefs.serverBaseUrl);
+        setSimState((prev) => ({ ...prev, serverBaseUrl: normalized }));
+        try {
+          localStorage.setItem(STORAGE_SERVER_URL_KEY, normalized);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    });
+    return unsub;
+  }, [firebaseUser?.uid]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 5000);
@@ -161,10 +279,25 @@ export default function App() {
     return () => {
       if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
       if (clearConfirmRef.current) clearTimeout(clearConfirmRef.current);
+      if (cloudSaveTimerRef.current) clearTimeout(cloudSaveTimerRef.current);
     };
   }, []);
 
   const t = STRINGS[locale];
+
+  const scheduleCloudPrefsSync = (nextOrder: QuickControlId[], nextUrl: string, pairCode: string | null) => {
+    if (!firebaseUser) return;
+    if (cloudSaveTimerRef.current) clearTimeout(cloudSaveTimerRef.current);
+    cloudSaveTimerRef.current = setTimeout(() => {
+      saveUserPreferencesToCloud(firebaseUser, {
+        quickControlsOrder: nextOrder,
+        serverBaseUrl: nextUrl,
+        pairedCode: pairCode,
+      }).catch(() => {
+        // Structured error already logged by handleFirestoreError
+      });
+    }, 800);
+  };
 
   const triggerConfirmation = (label: string) => {
     if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
@@ -196,14 +329,16 @@ export default function App() {
   };
 
   const maybeUploadTelemetry = (nextTelemetry: VehicleTelemetryPayload, force = false) => {
-    if (simState.pairStatus !== 'connected') return;
-    if (!force && !simState.uploadEnabled) return;
+    if (simStateRef.current.pairStatus !== 'connected') return;
+    if (!force && !simStateRef.current.uploadEnabled) return;
     const now = Date.now();
     setSimState((prev) => ({ ...prev, lastUploadAt: now }));
     appendServerLog(
       '/api/pair/vehicle',
       200,
-      `battery=${nextTelemetry.battery ?? 'null'}% · inside=${nextTelemetry.insideTemp ?? 'null'}°C`
+      `gear=${nextTelemetry.gear} · battery=${nextTelemetry.battery ?? 'null'}% · inside=${
+        nextTelemetry.insideTemp ?? 'null'
+      }°C`
     );
   };
 
@@ -243,6 +378,133 @@ export default function App() {
     }
   };
 
+  const handleReorderQuickControls = (nextOrder: QuickControlId[]) => {
+    const clean = sanitizeQuickControlsOrder(nextOrder);
+    setSimState((prev) => ({ ...prev, quickControlsOrder: clean }));
+    try {
+      localStorage.setItem(STORAGE_QUICK_ORDER_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage quota errors
+    }
+    scheduleCloudPrefsSync(clean, simStateRef.current.serverBaseUrl, simStateRef.current.pairCode);
+  };
+
+  const handleSaveServerBaseUrl = (rawUrl: string) => {
+    const normalized = normalizeServerBaseUrl(rawUrl);
+    setSimState((prev) => ({ ...prev, serverBaseUrl: normalized }));
+    try {
+      localStorage.setItem(STORAGE_SERVER_URL_KEY, normalized);
+    } catch {
+      // Ignore storage quota errors
+    }
+    scheduleCloudPrefsSync(
+      simStateRef.current.quickControlsOrder,
+      normalized,
+      simStateRef.current.pairCode
+    );
+  };
+
+  const handleSignInGoogle = async () => {
+    setAuthBusy(true);
+    try {
+      const user = await signInWithGoogleAccount();
+      await saveUserPreferencesToCloud(user, {
+        quickControlsOrder: simStateRef.current.quickControlsOrder,
+        serverBaseUrl: simStateRef.current.serverBaseUrl,
+        pairedCode: simStateRef.current.pairCode,
+      });
+      if (simStateRef.current.pairStatus === 'connected') {
+        appendServerLog(
+          '/api/pair/join',
+          200,
+          `Google synced bidirectionally (${user.email ?? user.uid})`
+        );
+      }
+    } catch {
+      // Popup closed or blocked
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOutGoogle = async () => {
+    try {
+      await signOutGoogleAccount();
+    } catch {
+      // Ignore signout error
+    }
+  };
+
+  const handleSetGear = (gear: VehicleGear) => {
+    setSimState((prev) => ({ ...prev, gear }));
+    appendBleFrameLog(`DriveState.shiftState(${gear})`, [0x32, 0x04, 0x10, gear.charCodeAt(0)]);
+    updateTelemetryAndUpload((prev) => ({ ...prev, gear }));
+  };
+
+  const handleSetLighting = (
+    patch: Partial<{
+      headlightsOn: boolean;
+      fogLightsOn: boolean;
+      taillightsOn: boolean;
+      brakePressed: boolean;
+      hazardsOn: boolean;
+    }>
+  ) => {
+    setSimState((prev) => {
+      const next = { ...prev, ...patch };
+      updateTelemetryAndUpload((tPrev) => ({
+        ...tPrev,
+        lighting: {
+          headlights: next.headlightsOn,
+          fogLights: next.fogLightsOn,
+          taillights: next.taillightsOn,
+          brakeLights: next.brakePressed,
+          hazards: next.hazardsOn,
+        },
+      }));
+      return next;
+    });
+  };
+
+  const handleSetWindowPosition = (pct: number) => {
+    const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+    setSimState((prev) => ({
+      ...prev,
+      windowPositionPct: clamped,
+      windowsVented: clamped > 0,
+    }));
+    updateTelemetryAndUpload((prev) => ({
+      ...prev,
+      windowsOpen: clamped > 0,
+      windowPositionPct: clamped,
+    }));
+  };
+
+  const handleSetSteeringAngle = (deg: number) => {
+    const clamped = Math.min(450, Math.max(-450, Math.round(deg)));
+    setSimState((prev) => ({ ...prev, steeringAngleDeg: clamped }));
+    updateTelemetryAndUpload((prev) => ({ ...prev, steeringAngleDeg: clamped }));
+  };
+
+  const handleToggleMirrors = () => {
+    const next = !simState.mirrorsFolded;
+    setSimState((prev) => ({ ...prev, mirrorsFolded: next }));
+    appendBleFrameLog(
+      `CarServer.VehicleControlFoldMirrors(${next ? 'FOLD' : 'UNFOLD'})`,
+      [0x32, 0x03, 0x60, 0x02, 0x08, next ? 0x01 : 0x00]
+    );
+    updateTelemetryAndUpload((prev) => ({ ...prev, mirrorsFolded: next }));
+  };
+
+  const handleToggleFogLights = () => {
+    const next = !simState.fogLightsOn;
+    handleSetLighting({ fogLightsOn: next });
+    appendBleFrameLog(
+      `CarServer.ExteriorLighting.fogLights(${next ? 'ON' : 'OFF'})`,
+      [0x32, 0x03, 0x54, 0x02, 0x08, next ? 0x01 : 0x00]
+    );
+  };
+
   const handleStartScan = () => {
     setBleScanning(true);
     const targetName = isValidVin(simState.vin)
@@ -260,7 +522,10 @@ export default function App() {
   const handleConnectDevice = (localName: string) => {
     setBleScanning(false);
     setBleConnected(true);
-    appendBleFrameLog(`GATT_CONNECT(${localName})`, [0x08, 0x02, 0x12, 0x04, 0x56, 0x43, 0x53, 0x45]);
+    appendBleFrameLog(
+      `GATT_CONNECT(${localName})`,
+      [0x08, 0x02, 0x12, 0x04, 0x56, 0x43, 0x53, 0x45]
+    );
   };
 
   const handleDisconnectDevice = () => {
@@ -284,13 +549,15 @@ export default function App() {
 
   const handleLock = () => {
     appendBleFrameLog('RKEAction_E.RKE_ACTION_LOCK', [0x32, 0x02, 0x52, 0x02, 0x10, 0x01]);
-    updateTelemetryAndUpload((prev) => ({ ...prev, locked: true }));
+    setSimState((prev) => ({ ...prev, mirrorsFolded: true }));
+    updateTelemetryAndUpload((prev) => ({ ...prev, locked: true, mirrorsFolded: true }));
   };
 
   const handleExecuteBiometricCommand = (cmd: 'unlock' | 'trunk' | 'frunk') => {
     if (cmd === 'unlock') {
       appendBleFrameLog('RKEAction_E.RKE_ACTION_UNLOCK', [0x32, 0x02, 0x52, 0x02, 0x10, 0x00]);
-      updateTelemetryAndUpload((prev) => ({ ...prev, locked: false }));
+      setSimState((prev) => ({ ...prev, mirrorsFolded: false }));
+      updateTelemetryAndUpload((prev) => ({ ...prev, locked: false, mirrorsFolded: false }));
     } else if (cmd === 'trunk') {
       appendBleFrameLog('ClosureMoveRequest.rearTrunk(MOVE)', [0x32, 0x02, 0x52, 0x04, 0x22, 0x02, 0x28, 0x01]);
       updateTelemetryAndUpload((prev) => ({ ...prev, trunkOpen: !prev.trunkOpen }));
@@ -486,18 +753,27 @@ export default function App() {
   };
 
   const handleToggleWindows = () => {
-    const next = !simState.windowsVented;
-    setSimState((prev) => ({ ...prev, windowsVented: next }));
+    const nextOpen = simState.windowPositionPct === 0;
+    const nextPct = nextOpen ? 30 : 0;
+    setSimState((prev) => ({
+      ...prev,
+      windowsVented: nextOpen,
+      windowPositionPct: nextPct,
+    }));
     appendBleFrameLog(
-      `CarServer.VehicleControlWindowAction(${next ? 'VENT' : 'CLOSE'})`,
-      [0x32, 0x03, 0x4a, 0x02, 0x08, next ? 0x01 : 0x02]
+      `CarServer.VehicleControlWindowAction(${nextOpen ? 'VENT_30%' : 'CLOSE_0%'})`,
+      [0x32, 0x03, 0x4a, 0x02, 0x08, nextOpen ? 0x01 : 0x02]
     );
-    updateTelemetryAndUpload((prev) => ({ ...prev, windowsOpen: next }));
+    updateTelemetryAndUpload((prev) => ({
+      ...prev,
+      windowsOpen: nextOpen,
+      windowPositionPct: nextPct,
+    }));
   };
 
   const handleToggleHazards = () => {
     const next = !simState.hazardsOn;
-    setSimState((prev) => ({ ...prev, hazardsOn: next }));
+    handleSetLighting({ hazardsOn: next });
     appendBleFrameLog(
       `CarServer.VehicleControlFlashLightsAction(hazards=${next})`,
       [0x32, 0x03, 0x52, 0x02, 0x10, next ? 0x01 : 0x00]
@@ -532,7 +808,10 @@ export default function App() {
   };
 
   const handleRefreshTelemetry = () => {
-    appendBleFrameLog('CarServer.GetVehicleData(charge+climate+closures)', [0x32, 0x03, 0x12, 0x04, 0x0a, 0x02, 0x08, 0x01]);
+    appendBleFrameLog(
+      'CarServer.GetVehicleData(charge+climate+closures+drive)',
+      [0x32, 0x03, 0x12, 0x04, 0x0a, 0x02, 0x08, 0x01]
+    );
     updateTelemetryAndUpload((prev) => {
       const nextBattery =
         prev.charging.state === 'Charging'
@@ -555,8 +834,24 @@ export default function App() {
       pairToken: token,
       lastUploadAt: Date.now(),
     }));
-    appendServerLog('/api/pair/join', 200, `code=${code} · token stored in EncryptedSharedPreferences`);
-    appendServerLog('/api/pair/vehicle', 200, `initial sync battery=${telemetry.battery ?? 0}%`);
+    const acctNote = simStateRef.current.googleAccount?.email
+      ? ` · Google=${simStateRef.current.googleAccount.email}`
+      : '';
+    appendServerLog(
+      '/api/pair/join',
+      200,
+      `code=${code}${acctNote} · bidirectional sync active`
+    );
+    appendServerLog(
+      '/api/pair/vehicle',
+      200,
+      `initial sync gear=${telemetry.gear} · battery=${telemetry.battery ?? 0}%`
+    );
+    scheduleCloudPrefsSync(
+      simStateRef.current.quickControlsOrder,
+      simStateRef.current.serverBaseUrl,
+      code
+    );
   };
 
   const handleSendNow = () => {
@@ -586,8 +881,16 @@ export default function App() {
     setEnrolledFingerprint(null);
     setBleLogs([]);
     setServerLogs([]);
+    try {
+      localStorage.removeItem(STORAGE_QUICK_ORDER_KEY);
+      localStorage.removeItem(STORAGE_SERVER_URL_KEY);
+    } catch {
+      // Ignore storage error
+    }
     setSimState({
       ...createInitialState(),
+      quickControlsOrder: [...DEFAULT_QUICK_CONTROLS_ORDER],
+      serverBaseUrl: TESLAMEDIA_BASE_URL,
       pairStatus: 'disconnected',
       pairCode: null,
       pairToken: null,
@@ -603,10 +906,10 @@ export default function App() {
         <div className="mx-auto max-w-7xl px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 sm:gap-8">
           <a
             href="/"
-            className="inline-flex items-center gap-2.5 text-base sm:text-lg font-bold tracking-tight text-zinc-100 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0"
           >
-            <TeslaMediaLogo className="w-7 h-7" />
-            <span>{t.brand}</span>
+            <TeslaMediaLogo className="w-8 h-8" />
+            <S3xyDriveWordmark className="text-base sm:text-lg font-extrabold tracking-tight" />
           </a>
 
           <nav
@@ -651,7 +954,7 @@ export default function App() {
           <div className="shrink-0">
             <a
               href="/api/android-project.zip"
-              download="TeslaMedia-Android.zip"
+              download="S3XY-Drive-Android.zip"
               aria-label={t.downloadZip}
               className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 transition-colors whitespace-nowrap shrink-0"
             >
@@ -677,7 +980,7 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span>Jetpack Compose Material 3</span>
               <span aria-hidden="true">·</span>
-              <span>BLE + QR Pairing</span>
+              <span>BLE + Cloud Sync</span>
               <span aria-hidden="true">·</span>
               <span>Georgian (ka) + English</span>
             </div>
@@ -825,6 +1128,13 @@ export default function App() {
                 onToggleWindows={handleToggleWindows}
                 onToggleHazards={handleToggleHazards}
                 onFlashLights={handleFlashLights}
+                onToggleFogLights={handleToggleFogLights}
+                onToggleMirrors={handleToggleMirrors}
+                onReorderQuickControls={handleReorderQuickControls}
+                onSaveServerBaseUrl={handleSaveServerBaseUrl}
+                onSignInGoogle={handleSignInGoogle}
+                onSignOutGoogle={handleSignOutGoogle}
+                authBusy={authBusy}
                 onWakeVehicle={handleWakeVehicle}
                 onHonkHorn={handleHonkHorn}
                 onToggleSentry={handleToggleSentry}
@@ -840,9 +1150,180 @@ export default function App() {
               />
             </div>
 
-            <div className="lg:col-span-7">
+            <div className="lg:col-span-7 space-y-6">
+              {/* Live Vehicle Telemetry Simulator Workbench (Lighting, Gear, Mechanical Animations) */}
+              <section
+                data-testid="telemetry-animation-workbench"
+                className="rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
+                  <div>
+                    <h2 className="text-sm font-bold text-zinc-100">
+                      {locale === 'ka'
+                        ? 'ცოცხალი ტელემეტრიის ანიმაციების სიმულაცია'
+                        : 'Live Vehicle Telemetry Animation Controls'}
+                    </h2>
+                    <p className="text-xs text-zinc-400">
+                      {locale === 'ka'
+                        ? 'გამოსცადეთ ფარები, სტოპები, გადაცემა (P/R/N/D), შუშები, სარკეები, საჭე და კაპოტი/საბარგული'
+                        : 'Drive live headlight, fog, taillight, brake, gear (P/R/N/D), window %, mirror fold & steering animations'}
+                    </p>
+                  </div>
+                  {/* Gear Shift Selector */}
+                  <div
+                    role="group"
+                    aria-label="Vehicle Gear"
+                    className="flex items-center gap-1 rounded-xl border border-zinc-800 bg-[#09090B] p-1"
+                  >
+                    {(['P', 'R', 'N', 'D'] as VehicleGear[]).map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => handleSetGear(g)}
+                        className={`h-7 w-8 rounded-lg text-xs font-mono font-bold transition-colors ${
+                          simState.gear === g
+                            ? g === 'D' || g === 'R'
+                              ? 'bg-cyan-500 text-zinc-950'
+                              : 'bg-red-600 text-white'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Lighting Telemetry Toggles */}
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    {
+                      id: 'headlights',
+                      label: locale === 'ka' ? 'წინა ფარები' : 'Headlights',
+                      active: simState.headlightsOn,
+                      onClick: () => handleSetLighting({ headlightsOn: !simState.headlightsOn }),
+                      tone: 'cyan',
+                    },
+                    {
+                      id: 'fog',
+                      label: locale === 'ka' ? 'ნისლის ფარები' : 'Fog Lights',
+                      active: simState.fogLightsOn,
+                      onClick: () => handleSetLighting({ fogLightsOn: !simState.fogLightsOn }),
+                      tone: 'amber',
+                    },
+                    {
+                      id: 'taillights',
+                      label: locale === 'ka' ? 'უკანა გაბარიტები' : 'Taillights',
+                      active: simState.taillightsOn,
+                      onClick: () => handleSetLighting({ taillightsOn: !simState.taillightsOn }),
+                      tone: 'red',
+                    },
+                    {
+                      id: 'brake',
+                      label: locale === 'ka' ? 'სამუხრუჭე (Brake)' : 'Brake Lights',
+                      active: simState.brakePressed,
+                      onClick: () => handleSetLighting({ brakePressed: !simState.brakePressed }),
+                      tone: 'red',
+                    },
+                    {
+                      id: 'hazards',
+                      label: locale === 'ka' ? 'ავარიული' : 'Hazards',
+                      active: simState.hazardsOn,
+                      onClick: handleToggleHazards,
+                      tone: 'amber',
+                    },
+                    {
+                      id: 'mirrors',
+                      label: locale === 'ka' ? 'სარკეების დაკეცვა' : 'Fold Mirrors',
+                      active: simState.mirrorsFolded,
+                      onClick: handleToggleMirrors,
+                      tone: 'amber',
+                    },
+                    {
+                      id: 'frunk_sim',
+                      label: locale === 'ka' ? 'კაპოტი (Frunk)' : 'Frunk',
+                      active: Boolean(telemetry.frunkOpen),
+                      onClick: () => handleExecuteBiometricCommand('frunk'),
+                      tone: 'red',
+                    },
+                    {
+                      id: 'trunk_sim',
+                      label: locale === 'ka' ? 'საბარგული (Trunk)' : 'Trunk',
+                      active: Boolean(telemetry.trunkOpen),
+                      onClick: () => handleExecuteBiometricCommand('trunk'),
+                      tone: 'red',
+                    },
+                  ].map((btn) => (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      onClick={btn.onClick}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                        btn.active
+                          ? btn.tone === 'cyan'
+                            ? 'border-cyan-400/70 bg-cyan-950/50 text-cyan-200'
+                            : btn.tone === 'amber'
+                            ? 'border-amber-400/70 bg-amber-950/50 text-amber-200'
+                            : 'border-red-500/75 bg-red-950/50 text-red-200'
+                          : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-600'
+                      }`}
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Mechanical Sliders: Window Position % & Steering Angle */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="sim-window-pct" className="text-zinc-400 font-medium">
+                        {locale === 'ka' ? 'შუშების გაღება (%)' : 'Windows Open (%)'}
+                      </label>
+                      <span className="font-mono font-bold text-cyan-300 tabular-nums">
+                        {simState.windowPositionPct}%
+                      </span>
+                    </div>
+                    <input
+                      id="sim-window-pct"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={simState.windowPositionPct}
+                      onChange={(e) => handleSetWindowPosition(Number(e.target.value))}
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="sim-steering-deg" className="text-zinc-400 font-medium">
+                        {locale === 'ka' ? 'საჭის კუთხე' : 'Steering Wheel Angle'}
+                      </label>
+                      <span className="font-mono font-bold text-zinc-200 tabular-nums">
+                        {simState.steeringAngleDeg > 0
+                          ? `+${simState.steeringAngleDeg}°`
+                          : `${simState.steeringAngleDeg}°`}
+                      </span>
+                    </div>
+                    <input
+                      id="sim-steering-deg"
+                      type="range"
+                      min={-450}
+                      max={450}
+                      step={15}
+                      value={simState.steeringAngleDeg}
+                      onChange={(e) => handleSetSteeringAngle(Number(e.target.value))}
+                      className="w-full accent-red-500 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </section>
+
               <ProtocolInspectorPanel
                 locale={locale}
+                serverBaseUrl={simState.serverBaseUrl}
                 bleLogs={bleLogs}
                 serverLogs={serverLogs}
                 telemetryPayload={telemetry}

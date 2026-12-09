@@ -22,11 +22,12 @@ import { AppLocale, STRINGS } from '../lib/i18n';
 import {
   isLowBatteryWarning,
   LatLngPoint,
+  QuickControlId,
   TESLA_MODELS,
   TESLA_PAINTS,
   VehicleTelemetryPayload,
 } from '../lib/teslaProtocol';
-import { TeslaMediaLogo } from './TeslaMediaLogo';
+import { S3xyDriveWordmark, TeslaMediaLogo } from './TeslaMediaLogo';
 import { VehicleOverviewTab } from './simulator/VehicleOverviewTab';
 import { ClimateTab } from './simulator/ClimateTab';
 import { ChargingTab } from './simulator/ChargingTab';
@@ -94,6 +95,13 @@ export interface AndroidPhoneSimulatorProps {
   onToggleWindows: () => void;
   onToggleHazards: () => void;
   onFlashLights: () => void;
+  onToggleFogLights: () => void;
+  onToggleMirrors: () => void;
+  onReorderQuickControls: (nextOrder: QuickControlId[]) => void;
+  onSaveServerBaseUrl: (url: string) => void;
+  onSignInGoogle: () => void;
+  onSignOutGoogle: () => void;
+  authBusy?: boolean;
   onWakeVehicle: () => void;
   onHonkHorn: () => void;
   onToggleSentry: () => void;
@@ -151,6 +159,13 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
   onToggleWindows,
   onToggleHazards,
   onFlashLights,
+  onToggleFogLights,
+  onToggleMirrors,
+  onReorderQuickControls,
+  onSaveServerBaseUrl,
+  onSignInGoogle,
+  onSignOutGoogle,
+  authBusy = false,
   onWakeVehicle,
   onHonkHorn,
   onToggleSentry,
@@ -287,10 +302,10 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
             <Menu className="w-4 h-4" />
           </button>
 
-          <TeslaMediaLogo className="w-7 h-7 shrink-0" />
+          <TeslaMediaLogo className="w-8 h-8 shrink-0" />
 
           <div className="min-w-0">
-            <p className="text-xs font-bold tracking-tight text-zinc-100 truncate">{t.brand}</p>
+            <S3xyDriveWordmark className="text-[13px] font-extrabold tracking-tight leading-tight" />
             <p className="text-[10px] text-zinc-400 truncate tabular-nums">
               {bleConnected ? t.bleConnectedLabel : t.bleDisconnectedLabel} · {telemetry.battery ?? 0}%
             </p>
@@ -379,11 +394,14 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
                 confirmation={confirmation}
                 onOpenCustomize={() => setAppearanceOpen(true)}
                 onNavigate={onSelectScreen}
+                onReorderQuickControls={onReorderQuickControls}
                 onToggleLock={handleToggleLock}
                 onToggleClimate={onToggleClimate}
                 onToggleWindows={onToggleWindows}
                 onToggleHazards={onToggleHazards}
                 onFlashLights={onFlashLights}
+                onToggleFogLights={onToggleFogLights}
+                onToggleMirrors={onToggleMirrors}
                 onToggleFrunk={() => handleProtectedAction('frunk')}
                 onToggleTrunk={() => handleProtectedAction('trunk')}
                 onToggleChargePort={onToggleChargePort}
@@ -444,10 +462,15 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
             {activeScreen === 'qr_pair' && (
               <QrPairTab
                 locale={locale}
+                serverBaseUrl={simState.serverBaseUrl}
                 pairStatus={simState.pairStatus}
                 pairCode={simState.pairCode}
+                googleAccount={simState.googleAccount}
+                authBusy={authBusy}
                 onPairSuccess={onPairSuccess}
                 onDisconnectPair={onDisconnectPair}
+                onSignInGoogle={onSignInGoogle}
+                onSignOutGoogle={onSignOutGoogle}
               />
             )}
 
@@ -481,7 +504,9 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
               />
             )}
 
-            {activeScreen === 'media' && <MediaTab locale={locale} />}
+            {activeScreen === 'media' && (
+              <MediaTab locale={locale} serverBaseUrl={simState.serverBaseUrl} />
+            )}
 
             {activeScreen === 'settings' && (
               <SettingsTab
@@ -490,7 +515,11 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
                 paint={paint}
                 simState={simState}
                 nowMs={nowMs}
+                authBusy={authBusy}
                 onUpdateState={onUpdateState}
+                onSaveServerBaseUrl={onSaveServerBaseUrl}
+                onSignInGoogle={onSignInGoogle}
+                onSignOutGoogle={onSignOutGoogle}
                 onOpenQrPair={() => onSelectScreen('qr_pair')}
                 onOpenCustomize={() => setAppearanceOpen(true)}
                 onSendNow={onSendNow}
@@ -536,7 +565,7 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
               <div className="flex items-center gap-2.5">
                 <TeslaMediaLogo className="w-8 h-8" />
                 <div>
-                  <p className="text-sm font-bold text-zinc-100">{t.brand}</p>
+                  <S3xyDriveWordmark className="text-sm font-extrabold" />
                   <p className="text-[10px] text-zinc-400">
                     {model.name} · {telemetry.battery ?? 0}%
                   </p>

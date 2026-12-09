@@ -28,7 +28,7 @@ import {
   VehicleTelemetryPayload,
   vinToBleLocalName,
 } from '../../lib/teslaProtocol';
-import { TeslaMediaLogo } from '../TeslaMediaLogo';
+import { S3xyDriveWordmark, TeslaMediaLogo } from '../TeslaMediaLogo';
 import { TeslaSilhouetteSvg } from '../TeslaSilhouetteSvg';
 
 /* ========================= BLE KEY TAB ========================= */
@@ -235,7 +235,7 @@ export const StatusTab: React.FC<StatusTabProps> = ({
         <div>
           <h3 className="text-sm font-bold text-zinc-100">{t.navStatus}</h3>
           <p className="text-[10px] font-mono text-zinc-500">
-            {telemetry.software ?? '2025.8.4'} · {(telemetry.odometerKm ?? 0).toLocaleString()} km
+            {telemetry.gear} · {telemetry.software ?? '2025.8.4'} · {(telemetry.odometerKm ?? 0).toLocaleString()} km
           </p>
         </div>
         <button
@@ -357,9 +357,13 @@ export const StatusTab: React.FC<StatusTabProps> = ({
 
 interface MediaTabProps {
   locale: AppLocale;
+  serverBaseUrl?: string;
 }
 
-export const MediaTab: React.FC<MediaTabProps> = ({ locale }) => {
+export const MediaTab: React.FC<MediaTabProps> = ({
+  locale,
+  serverBaseUrl = 'https://teslamedia.onrender.com',
+}) => {
   const t = STRINGS[locale];
   const [shareUrl, setShareUrl] = useState('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
   const [lastShared, setLastShared] = useState<string | null>(null);
@@ -369,9 +373,12 @@ export const MediaTab: React.FC<MediaTabProps> = ({ locale }) => {
       <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-3.5 space-y-2.5">
         <div className="flex items-center gap-2.5">
           <TeslaMediaLogo className="w-8 h-8 shrink-0" />
-          <div>
-            <p className="text-xs font-bold text-zinc-100">TeslaMedia WebShell</p>
-            <p className="text-[10px] font-mono text-zinc-400">https://teslamedia.onrender.com</p>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <S3xyDriveWordmark className="text-xs font-extrabold" />
+              <span className="text-[10px] font-mono text-zinc-400">WebShell</span>
+            </div>
+            <p className="text-[10px] font-mono text-zinc-400 truncate">{serverBaseUrl}</p>
           </div>
         </div>
         <p className="text-[11px] text-zinc-400 leading-relaxed">
@@ -394,7 +401,9 @@ export const MediaTab: React.FC<MediaTabProps> = ({ locale }) => {
         />
         <button
           type="button"
-          onClick={() => setLastShared(buildShareIntentUrl({ title: 'TeslaMedia', url: shareUrl }))}
+          onClick={() =>
+            setLastShared(buildShareIntentUrl({ title: 'S3XY Drive', url: shareUrl }, serverBaseUrl))
+          }
           className="w-full min-h-[40px] rounded-xl bg-red-600 text-xs font-semibold text-white hover:bg-red-700 flex items-center justify-center gap-1.5 transition-colors"
         >
           <Share2 className="w-3.5 h-3.5" />
@@ -551,7 +560,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({ locale, on
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <TeslaMediaLogo className="w-7 h-7" />
-          <span className="text-sm font-bold text-zinc-100">{t.brand}</span>
+          <S3xyDriveWordmark className="text-sm font-extrabold" />
         </div>
         <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
           {step + 1} / {steps.length}

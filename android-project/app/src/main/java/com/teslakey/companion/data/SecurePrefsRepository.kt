@@ -61,6 +61,8 @@ class SecurePrefsRepository(context: Context) {
     }
 
     fun saveBridgeConfig(config: BridgeConfig) {
+        val normalizedUrl = normalizeServerBaseUrl(config.serverBaseUrl)
+        val sanitizedOrder = sanitizeQuickControlsOrder(config.quickControlsOrder)
         prefs.edit()
             .putString(KEY_VEHICLE_ID, config.vehicleId.trim())
             .putString(KEY_VIN, config.vin.trim().uppercase())
@@ -76,6 +78,10 @@ class SecurePrefsRepository(context: Context) {
             .putBoolean(KEY_ONBOARDING_DONE, config.onboardingCompleted)
             .putString(KEY_VEHICLE_MODEL_ID, config.vehicleModelId)
             .putString(KEY_VEHICLE_PAINT_HEX, config.vehiclePaintHex)
+            .putString(KEY_SERVER_BASE_URL, normalizedUrl)
+            .putString(KEY_QUICK_CONTROLS_ORDER, sanitizedOrder.joinToString(","))
+            .putString(KEY_GOOGLE_EMAIL, config.googleAccountEmail.trim())
+            .putString(KEY_GOOGLE_NAME, config.googleAccountName.trim())
             .apply()
     }
 
@@ -84,6 +90,11 @@ class SecurePrefsRepository(context: Context) {
         val rawStatus = prefs.getString(KEY_PAIR_STATUS, null)
         val parsedStatus = runCatching { rawStatus?.let { PairStatus.valueOf(it) } }.getOrNull()
             ?: if (!prefs.getString(KEY_PAIR_TOKEN, "").isNullOrBlank()) PairStatus.CONNECTED else PairStatus.NOT_CONNECTED
+        val rawOrder = prefs.getString(KEY_QUICK_CONTROLS_ORDER, null)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: DEFAULT_QUICK_CONTROLS_ORDER
 
         return BridgeConfig(
             vehicleId = prefs.getString(KEY_VEHICLE_ID, "") ?: "",
@@ -100,18 +111,35 @@ class SecurePrefsRepository(context: Context) {
             lastUploadError = prefs.getString(KEY_LAST_UPLOAD_ERROR, "") ?: "",
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
             vehicleModelId = prefs.getString(KEY_VEHICLE_MODEL_ID, "") ?: "",
-            vehiclePaintHex = prefs.getString(KEY_VEHICLE_PAINT_HEX, "#E4E4E7") ?: "#E4E4E7"
+            vehiclePaintHex = prefs.getString(KEY_VEHICLE_PAINT_HEX, "#E4E4E7") ?: "#E4E4E7",
+            serverBaseUrl = normalizeServerBaseUrl(prefs.getString(KEY_SERVER_BASE_URL, DEFAULT_SERVER_BASE_URL) ?: DEFAULT_SERVER_BASE_URL),
+            quickControlsOrder = sanitizeQuickControlsOrder(rawOrder),
+            googleAccountEmail = prefs.getString(KEY_GOOGLE_EMAIL, "") ?: "",
+            googleAccountName = prefs.getString(KEY_GOOGLE_NAME, "") ?: ""
         )
     }
 
-    fun savePairing(code: String, token: String) {
-        prefs.edit()
+    fun saveQuickControlsOrder(order: List<String>) {
+        val sanitized = sanitizeQuickControlsOrder(order)
+        prefs.edit().putString(KEY_QUICK_CONTROLS_ORDER, sanitized.joinToString(",")).apply()
+    }
+
+    fun saveServerBaseUrl(rawUrl: String): String {
+        val normalized = normalizeServerBaseUrl(rawUrl)
+        prefs.edit().putString(KEY_SERVER_BASE_URL, normalized).apply()
+        return normalized
+    }
+
+    fun savePairing(code: String, token: String, googleEmail: String? = null, googleName: String? = null) {
+        val editor = prefs.edit()
             .putString(KEY_PAIR_CODE, code.trim().uppercase())
             .putString(KEY_PAIR_TOKEN, token.trim())
             .putString(KEY_PAIR_STATUS, PairStatus.CONNECTED.name)
             .putBoolean(KEY_UPLOAD_TELEMETRY, true)
             .putString(KEY_LAST_UPLOAD_ERROR, "")
-            .apply()
+        if (!googleEmail.isNullOrBlank()) editor.putString(KEY_GOOGLE_EMAIL, googleEmail.trim())
+        if (!googleName.isNullOrBlank()) editor.putString(KEY_GOOGLE_NAME, googleName.trim())
+        editor.apply()
     }
 
     fun clearPairing(expired: Boolean = false, errorMessage: String = "") {
@@ -177,6 +205,46 @@ class SecurePrefsRepository(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_SERVER_BASE_URL = "https://teslamedia.onrender.com"
+
+        val DEFAULT_QUICK_CONTROLS_ORDER: List<String> = listOf(
+            "doors",
+            "climate",
+            "frunk",
+            "trunk",
+            "port",
+            "windows",
+            "hazards",
+            "lights",
+            "fog_lights",
+            "mirrors",
+            "wake",
+            "honk",
+            "sentry"
+        )
+
+        fun sanitizeQuickControlsOrder(raw: List<String>): List<String> {
+            val allowed = DEFAULT_QUICK_CONTROLS_ORDER.toSet()
+            val deduped = raw.filter { it in allowed }.distinct()
+            val missing = DEFAULT_QUICK_CONTROLS_ORDER.filter { it !in deduped }
+            return deduped + missing
+        }
+
+        fun normalizeServerBaseUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return DEFAULT_SERVER_BASE_URL
+            val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            return if (withScheme.startsWith("https://") || withScheme.startsWith("http://localhost")) {
+                withScheme
+            } else {
+                DEFAULT_SERVER_BASE_URL
+            }
+        }
+
         private const val PREFS_NAME = "teslamedia_secure_prefs"
         private const val KEY_VEHICLE_ID = "vehicle_id"
         private const val KEY_VIN = "vehicle_vin"
@@ -193,6 +261,10 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"
         private const val KEY_VEHICLE_MODEL_ID = "vehicle_model_id"
         private const val KEY_VEHICLE_PAINT_HEX = "vehicle_paint_hex"
+        private const val KEY_SERVER_BASE_URL = "s3xy_server_base_url"
+        private const val KEY_QUICK_CONTROLS_ORDER = "s3xy_quick_controls_order"
+        private const val KEY_GOOGLE_EMAIL = "s3xy_google_email"
+        private const val KEY_GOOGLE_NAME = "s3xy_google_name"
 
         private const val LEGACY_SERVER_URL = "server_base_url"
         private const val LEGACY_FIREBASE_URL = "firebase_rtdb_url"
@@ -220,5 +292,9 @@ data class BridgeConfig(
     val lastUploadError: String = "",
     val onboardingCompleted: Boolean = false,
     val vehicleModelId: String = "",
-    val vehiclePaintHex: String = "#E4E4E7"
+    val vehiclePaintHex: String = "#E4E4E7",
+    val serverBaseUrl: String = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL,
+    val quickControlsOrder: List<String> = SecurePrefsRepository.DEFAULT_QUICK_CONTROLS_ORDER,
+    val googleAccountEmail: String = "",
+    val googleAccountName: String = ""
 )

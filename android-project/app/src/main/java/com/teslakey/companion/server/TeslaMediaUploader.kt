@@ -72,10 +72,25 @@ class TeslaMediaUploader(
                 PairJoinResult.Error("Scan the QR on the car screen")
             }
             is QrParseResult.Valid -> {
+                val cfg = prefs.loadBridgeConfig()
                 val deviceId = prefs.getOrCreateDeviceId()
-                when (val joined = client.joinPairing(parsed.code, parsed.key, deviceId)) {
+                when (
+                    val joined = client.joinPairing(
+                        code = parsed.code,
+                        key = parsed.key,
+                        deviceId = deviceId,
+                        serverBaseUrl = cfg.serverBaseUrl,
+                        accountEmail = cfg.googleAccountEmail,
+                        accountName = cfg.googleAccountName
+                    )
+                ) {
                     is PairJoinResult.Success -> {
-                        prefs.savePairing(joined.code, joined.token)
+                        prefs.savePairing(
+                            code = joined.code,
+                            token = joined.token,
+                            googleEmail = joined.syncedEmail,
+                            googleName = joined.syncedName
+                        )
                         backoffIndex = 0
                         nextAllowedAttemptMs = 0L
                         _state.update {
@@ -178,7 +193,12 @@ class TeslaMediaUploader(
                 } ?: break
 
                 _state.update { it.copy(isUploading = true) }
-                val res = client.uploadVehicleTelemetry(cfg.pairCode, cfg.pairToken, snapshot)
+                val res = client.uploadVehicleTelemetry(
+                    code = cfg.pairCode,
+                    token = cfg.pairToken,
+                    payload = snapshot,
+                    serverBaseUrl = cfg.serverBaseUrl
+                )
                 _state.update { it.copy(isUploading = false) }
 
                 when (res) {

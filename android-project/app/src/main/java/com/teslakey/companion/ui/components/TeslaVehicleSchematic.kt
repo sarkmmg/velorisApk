@@ -3,6 +3,7 @@ package com.teslakey.companion.ui.components
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -102,6 +103,32 @@ fun TeslaHeroVehicleCard(
     val rangeKm = telemetry?.rangeKm
     val isCharging = snapshot.isCharging == true ||
         telemetry?.charging?.state.equals("Charging", ignoreCase = true)
+    val gear = telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P"
+    val headlightsActive = headlightsLit || telemetry?.headlightsOn == true
+    val fogLightsActive = telemetry?.fogLightsOn == true
+    val taillightsActive = telemetry?.taillightsOn == true || headlightsActive
+    val brakeActive = telemetry?.brakePressed == true
+    val hazardsActive = telemetry?.hazardsOn == true
+    val frunkOpen = snapshot.isFrunkOpen == true || telemetry?.frunkOpen == true
+    val trunkOpen = snapshot.isTrunkOpen == true || telemetry?.trunkOpen == true
+    val mirrorsFolded = telemetry?.mirrorsFolded == true
+    val windowPct = (telemetry?.windowPositionPct ?: if (snapshot.areWindowsOpen == true) 25 else 0).coerceIn(0, 100)
+
+    val animatedWindowFrac by animateFloatAsState(
+        targetValue = windowPct / 100f,
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "windowDrop"
+    )
+    val animatedFrunkLift by animateFloatAsState(
+        targetValue = if (frunkOpen) 1f else 0f,
+        animationSpec = tween(460, easing = FastOutSlowInEasing),
+        label = "frunkLift"
+    )
+    val animatedTrunkLift by animateFloatAsState(
+        targetValue = if (trunkOpen) 1f else 0f,
+        animationSpec = tween(460, easing = FastOutSlowInEasing),
+        label = "trunkLift"
+    )
 
     val infiniteTransition = rememberInfiniteTransition(label = "chargingHalo")
     val pulse by infiniteTransition.animateFloat(
@@ -112,6 +139,15 @@ fun TeslaHeroVehicleCard(
             repeatMode = RepeatMode.Reverse
         ),
         label = "haloPulse"
+    )
+    val hazardPulse by infiniteTransition.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(460, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "hazardPulse"
     )
 
     Surface(
@@ -211,6 +247,26 @@ fun TeslaHeroVehicleCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val gearColor = when (gear) {
+                            "D" -> S3xyCyan
+                            "R" -> TeslaCrimson
+                            "N" -> AmberWarning
+                            else -> TextSecondary
+                        }
+                        Surface(
+                            color = gearColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.75.dp, gearColor.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = gear,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.sp,
+                                color = gearColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         val lockColor = if (locked) TextSecondary else TeslaCrimson
                         Surface(
                             color = lockColor.copy(alpha = 0.14f),
@@ -335,21 +391,195 @@ fun TeslaHeroVehicleCard(
                         )
                     }
 
-                    // Headlight volumetric beam cones when flashed / lit
-                    if (headlightsLit) {
+                    // Volumetric dual-projector headlights + road reflection wash
+                    if (headlightsActive) {
                         val leftBeam = Path().apply {
-                            moveTo(w * 0.29f, h * 0.52f)
-                            lineTo(0f, h * 0.30f)
-                            lineTo(0f, h * 0.74f)
+                            moveTo(w * 0.28f, h * 0.50f)
+                            lineTo(0f, h * 0.24f)
+                            lineTo(0f, h * 0.78f)
                             close()
                         }
                         drawPath(
                             path = leftBeam,
                             brush = Brush.horizontalGradient(
-                                colors = listOf(Color.White.copy(alpha = 0.62f), Color.Transparent),
-                                startX = w * 0.29f,
+                                colors = listOf(Color(0xFFF0F9FF).copy(alpha = 0.72f), Color(0xFFBAE6FD).copy(alpha = 0.24f), Color.Transparent),
+                                startX = w * 0.28f,
                                 endX = 0f
                             )
+                        )
+                        val rightBeam = Path().apply {
+                            moveTo(w * 0.36f, h * 0.54f)
+                            lineTo(w * 0.04f, h * 0.42f)
+                            lineTo(w * 0.04f, h * 0.88f)
+                            close()
+                        }
+                        drawPath(
+                            path = rightBeam,
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.White.copy(alpha = 0.54f), Color.Transparent),
+                                startX = w * 0.36f,
+                                endX = w * 0.04f
+                            )
+                        )
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFFE0F2FE).copy(alpha = 0.28f), Color.Transparent),
+                                center = Offset(w * 0.15f, h * 0.84f),
+                                radius = w * 0.26f
+                            ),
+                            topLeft = Offset(0f, h * 0.70f),
+                            size = Size(w * 0.42f, h * 0.24f)
+                        )
+                        drawCircle(Color.White.copy(alpha = 0.95f), radius = 6.5f, center = Offset(w * 0.28f, h * 0.50f))
+                        drawCircle(Color.White.copy(alpha = 0.85f), radius = 5.5f, center = Offset(w * 0.36f, h * 0.54f))
+                    }
+
+                    // Wide front fog lights
+                    if (fogLightsActive) {
+                        val fogCone = Path().apply {
+                            moveTo(w * 0.26f, h * 0.62f)
+                            lineTo(0f, h * 0.58f)
+                            lineTo(0f, h * 0.94f)
+                            lineTo(w * 0.34f, h * 0.90f)
+                            close()
+                        }
+                        drawPath(
+                            path = fogCone,
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color(0xFFFDE68A).copy(alpha = 0.46f), Color.Transparent),
+                                startX = w * 0.32f,
+                                endX = 0f
+                            )
+                        )
+                        drawCircle(Color(0xFFFEF08A), radius = 4.5f, center = Offset(w * 0.26f, h * 0.62f))
+                        drawCircle(Color(0xFFFEF08A), radius = 4.5f, center = Offset(w * 0.35f, h * 0.65f))
+                    }
+
+                    // Taillight crimson LED blades & high-intensity brake lights + CHMSL + ground spill
+                    if (taillightsActive || brakeActive) {
+                        val tailAlpha = if (brakeActive) 0.96f else 0.58f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(TeslaCrimson.copy(alpha = tailAlpha), Color.Transparent),
+                                center = Offset(w * 0.86f, h * 0.48f),
+                                radius = if (brakeActive) 34f else 20f
+                            ),
+                            radius = if (brakeActive) 34f else 20f,
+                            center = Offset(w * 0.86f, h * 0.48f)
+                        )
+                        if (brakeActive) {
+                            // High-mount CHMSL center stop bar
+                            drawLine(
+                                color = Color(0xFFFF3B3F),
+                                start = Offset(w * 0.68f, h * 0.33f),
+                                end = Offset(w * 0.78f, h * 0.35f),
+                                strokeWidth = 5.5f,
+                                cap = StrokeCap.Round
+                            )
+                            // Red brake ground spill behind rear bumper
+                            drawOval(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(TeslaCrimson.copy(alpha = 0.42f), Color.Transparent),
+                                    center = Offset(w * 0.86f, h * 0.80f),
+                                    radius = w * 0.22f
+                                ),
+                                topLeft = Offset(w * 0.66f, h * 0.68f),
+                                size = Size(w * 0.32f, h * 0.22f)
+                            )
+                        }
+                    }
+
+                    // Pulsing amber hazards
+                    if (hazardsActive) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(AmberWarning.copy(alpha = 0.92f * hazardPulse), Color.Transparent),
+                                center = Offset(w * 0.27f, h * 0.52f),
+                                radius = 24f
+                            ),
+                            radius = 24f,
+                            center = Offset(w * 0.27f, h * 0.52f)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(AmberWarning.copy(alpha = 0.92f * hazardPulse), Color.Transparent),
+                                center = Offset(w * 0.85f, h * 0.49f),
+                                radius = 22f
+                            ),
+                            radius = 22f,
+                            center = Offset(w * 0.85f, h * 0.49f)
+                        )
+                    }
+
+                    // Animated window glass lowering strip + subtle cyan glass edge
+                    if (animatedWindowFrac > 0.02f) {
+                        val dropH = h * 0.14f * animatedWindowFrac
+                        drawRoundRect(
+                            color = S3xyCyan.copy(alpha = 0.24f),
+                            topLeft = Offset(w * 0.45f, h * 0.34f),
+                            size = Size(w * 0.24f, dropH),
+                            cornerRadius = CornerRadius(6f, 6f)
+                        )
+                        drawLine(
+                            color = S3xyCyan.copy(alpha = 0.85f),
+                            start = Offset(w * 0.45f, h * 0.34f + dropH),
+                            end = Offset(w * 0.69f, h * 0.34f + dropH),
+                            strokeWidth = 2.4f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    // Frunk & Trunk hinged lift glow
+                    if (animatedFrunkLift > 0.02f) {
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(AmberWarning.copy(alpha = 0.44f * animatedFrunkLift), Color.Transparent),
+                                center = Offset(w * 0.31f, h * 0.45f),
+                                radius = w * 0.16f
+                            ),
+                            topLeft = Offset(w * 0.16f, h * 0.36f - (8f * animatedFrunkLift)),
+                            size = Size(w * 0.30f, h * 0.16f)
+                        )
+                    }
+                    if (animatedTrunkLift > 0.02f) {
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(TeslaCrimson.copy(alpha = 0.48f * animatedTrunkLift), Color.Transparent),
+                                center = Offset(w * 0.82f, h * 0.40f),
+                                radius = w * 0.16f
+                            ),
+                            topLeft = Offset(w * 0.68f, h * 0.30f - (10f * animatedTrunkLift)),
+                            size = Size(w * 0.28f, h * 0.18f)
+                        )
+                    }
+
+                    // Folded side mirror visual cue
+                    if (mirrorsFolded) {
+                        drawCircle(
+                            color = S3xyCyan.copy(alpha = 0.78f),
+                            radius = 5f,
+                            center = Offset(w * 0.43f, h * 0.44f)
+                        )
+                    }
+                }
+
+                // Window drop % badge when lowered
+                if (windowPct > 0) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = "${stringResource(R.string.windows_label)} $windowPct%",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = S3xyCyan,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -379,7 +609,12 @@ fun TeslaHeroVehicleCard(
             if (isCharging) {
                 val kw = telemetry?.charging?.powerKw ?: 0.0
                 val etaMins = telemetry?.charging?.minutesToFull ?: 0
-                val etaStr = if (etaMins >= 60) "${etaMins / 60}h ${etaMins % 60}m" else if (etaMins > 0) "${etaMins}m" else ""
+                val etaStr = when {
+                    etaMins >= 60 && etaMins % 60 > 0 -> stringResource(R.string.eta_hours_minutes, etaMins / 60, etaMins % 60)
+                    etaMins >= 60 -> stringResource(R.string.eta_hours_only, etaMins / 60)
+                    etaMins > 0 -> stringResource(R.string.eta_minutes_only, etaMins)
+                    else -> ""
+                }
                 Surface(
                     color = EmeraldNominal.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(18.dp),
@@ -611,6 +846,59 @@ fun TeslaVehicleSchematicCard(
                         }
                         if (passRearDoorOpen) {
                             drawLine(TeslaCrimson, Offset(bodyLeft + bodyW, h * 0.52f), Offset(bodyLeft + bodyW + w * 0.12f, h * 0.63f), 4.5f, cap = StrokeCap.Round)
+                        }
+
+                        // Overhead headlights, brake strip, hazards & window drop strips
+                        if (telemetry?.headlightsOn == true) {
+                            val coneL = Path().apply {
+                                moveTo(w * 0.30f, h * 0.10f)
+                                lineTo(w * 0.14f, 0f)
+                                lineTo(w * 0.44f, 0f)
+                                close()
+                            }
+                            val coneR = Path().apply {
+                                moveTo(w * 0.70f, h * 0.10f)
+                                lineTo(w * 0.56f, 0f)
+                                lineTo(w * 0.86f, 0f)
+                                close()
+                            }
+                            val beamBrush = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.52f)),
+                                startY = 0f,
+                                endY = h * 0.11f
+                            )
+                            drawPath(coneL, beamBrush)
+                            drawPath(coneR, beamBrush)
+                        }
+                        if (telemetry?.brakePressed == true || telemetry?.taillightsOn == true) {
+                            val alpha = if (telemetry.brakePressed == true) 0.92f else 0.50f
+                            drawLine(
+                                color = TeslaCrimson.copy(alpha = alpha),
+                                start = Offset(w * 0.28f, h * 0.92f),
+                                end = Offset(w * 0.72f, h * 0.92f),
+                                strokeWidth = if (telemetry.brakePressed == true) 6f else 3.5f,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        if (telemetry?.hazardsOn == true) {
+                            listOf(
+                                Offset(w * 0.25f, h * 0.10f),
+                                Offset(w * 0.75f, h * 0.10f),
+                                Offset(w * 0.25f, h * 0.91f),
+                                Offset(w * 0.75f, h * 0.91f)
+                            ).forEach { pt ->
+                                drawCircle(AmberWarning.copy(alpha = 0.9f), radius = 5f, center = pt)
+                            }
+                        }
+                        if ((telemetry?.windowPositionPct ?: 0) > 0) {
+                            drawLine(S3xyCyan.copy(alpha = 0.82f), Offset(bodyLeft, h * 0.34f), Offset(bodyLeft, h * 0.64f), 3f, cap = StrokeCap.Round)
+                            drawLine(S3xyCyan.copy(alpha = 0.82f), Offset(bodyLeft + bodyW, h * 0.34f), Offset(bodyLeft + bodyW, h * 0.64f), 3f, cap = StrokeCap.Round)
+                        }
+                        val steerDeg = telemetry?.steeringAngleDeg ?: 0.0
+                        if (kotlin.math.abs(steerDeg) > 2.0) {
+                            val dx = (steerDeg.toFloat().coerceIn(-35f, 35f) / 35f) * 9f
+                            drawLine(S3xyCyan, Offset(bodyLeft - 3f - dx, h * 0.22f), Offset(bodyLeft - 3f + dx, h * 0.30f), 3.5f, cap = StrokeCap.Round)
+                            drawLine(S3xyCyan, Offset(bodyLeft + bodyW + 3f - dx, h * 0.22f), Offset(bodyLeft + bodyW + 3f + dx, h * 0.30f), 3.5f, cap = StrokeCap.Round)
                         }
                     }
 

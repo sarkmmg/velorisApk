@@ -1,17 +1,24 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   BatteryCharging,
   Bell,
   CarFront,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Cloud,
+  CloudFog,
   Compass,
   Eye,
   Fan,
   Flashlight,
+  FlipHorizontal2,
+  GripVertical,
   Lock,
   MapPin,
   Pencil,
@@ -25,10 +32,14 @@ import {
 } from 'lucide-react';
 import { AppLocale, STRINGS } from '../../lib/i18n';
 import {
+  formatChargeEta,
   formatDistanceLabel,
   formatRelativeSeconds,
+  getDriveSafetyWarnings,
   haversineDistanceKm,
   isLowBatteryWarning,
+  QuickControlId,
+  reorderQuickControls,
   TeslaModelPreset,
   TeslaPaintPreset,
   VehicleTelemetryPayload,
@@ -48,11 +59,14 @@ interface VehicleOverviewTabProps {
   confirmation: CommandConfirmationState | null;
   onOpenCustomize: () => void;
   onNavigate: (screen: PhoneScreen) => void;
+  onReorderQuickControls: (nextOrder: QuickControlId[]) => void;
   onToggleLock: () => void;
   onToggleClimate: () => void;
   onToggleWindows: () => void;
   onToggleHazards: () => void;
   onFlashLights: () => void;
+  onToggleFogLights: () => void;
+  onToggleMirrors: () => void;
   onToggleFrunk: () => void;
   onToggleTrunk: () => void;
   onToggleChargePort: () => void;
@@ -60,6 +74,15 @@ interface VehicleOverviewTabProps {
   onHonkHorn: () => void;
   onToggleSentry: () => void;
   onTogglePassiveKey: (enabled: boolean) => void;
+}
+
+interface QuickActionDef {
+  id: QuickControlId;
+  label: string;
+  icon: (large: boolean) => React.ReactNode;
+  active: boolean;
+  activeTone?: 'red' | 'cyan' | 'amber' | 'emerald';
+  onClick: () => void;
 }
 
 export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
@@ -73,11 +96,14 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
   confirmation,
   onOpenCustomize,
   onNavigate,
+  onReorderQuickControls,
   onToggleLock,
   onToggleClimate,
   onToggleWindows,
   onToggleHazards,
   onFlashLights,
+  onToggleFogLights,
+  onToggleMirrors,
   onToggleFrunk,
   onToggleTrunk,
   onToggleChargePort,
@@ -88,6 +114,17 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
 }) => {
   const t = STRINGS[locale];
   const [expanded, setExpanded] = useState(false);
+  const [reorderMode, setReorderMode] = useState(false);
+  const [draggingId, setDraggingId] = useState<QuickControlId | null>(null);
+  const [dragOverId, setDragOverId] = useState<QuickControlId | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    };
+  }, []);
 
   const isCharging = telemetry.charging.state === 'Charging';
   const locked = telemetry.locked ?? true;
@@ -97,96 +134,184 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
   const rangeKm = telemetry.rangeKm ?? 0;
   const lowBattery = isLowBatteryWarning(telemetry.battery);
   const userCarDistKm = haversineDistanceKm(simState.userLocation, simState.vehicleLocation);
+  const chargeEtaText = formatChargeEta(telemetry.charging.minutesToFull, locale);
+  const driveWarnings = getDriveSafetyWarnings(telemetry);
 
-  const primaryActions = [
-    {
+  const actionMap: Record<QuickControlId, QuickActionDef> = {
+    doors: {
       id: 'doors',
       label: t.doors,
-      icon: locked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />,
+      icon: (lg) =>
+        locked ? (
+          <Lock className={lg ? 'w-5 h-5' : 'w-4 h-4'} />
+        ) : (
+          <Unlock className={lg ? 'w-5 h-5' : 'w-4 h-4'} />
+        ),
       active: !locked,
+      activeTone: 'red',
       onClick: onToggleLock,
     },
-    {
+    climate: {
       id: 'climate',
       label: t.climate,
-      icon: <Snowflake className="w-4 h-4" />,
+      icon: (lg) => <Snowflake className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
       active: simState.climateOn,
+      activeTone: 'cyan',
       onClick: onToggleClimate,
     },
-    {
-      id: 'windows',
-      label: t.windows,
-      icon: <Wind className="w-4 h-4" />,
-      active: simState.windowsVented,
-      onClick: onToggleWindows,
-    },
-    {
-      id: 'hazards',
-      label: t.hazards,
-      icon: <ShieldAlert className="w-4 h-4" />,
-      active: simState.hazardsOn,
-      onClick: onToggleHazards,
-    },
-  ];
-
-  const extraActions = [
-    {
+    frunk: {
       id: 'frunk',
       label: t.frunk,
-      icon: <CarFront className="w-4 h-4" />,
+      icon: (lg) => <CarFront className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
       active: frunkOpen,
+      activeTone: 'red',
       onClick: onToggleFrunk,
     },
-    {
+    trunk: {
       id: 'trunk',
       label: t.trunk,
-      icon: <CarFront className="w-4 h-4" />,
+      icon: (lg) => <CarFront className={lg ? 'w-5 h-5 rotate-180' : 'w-4 h-4 rotate-180'} />,
       active: trunkOpen,
+      activeTone: 'red',
       onClick: onToggleTrunk,
     },
-    {
+    port: {
       id: 'port',
       label: t.chargePort,
-      icon: <Zap className="w-4 h-4" />,
+      icon: (lg) => <Zap className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
       active: simState.chargePortOpen,
+      activeTone: 'emerald',
       onClick: onToggleChargePort,
     },
-    {
-      id: 'wake',
-      label: t.wake,
-      icon: <Sun className="w-4 h-4" />,
-      active: !telemetry.asleep,
-      onClick: onWakeVehicle,
+    windows: {
+      id: 'windows',
+      label: t.windows,
+      icon: (lg) => <Wind className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
+      active: simState.windowPositionPct > 0 || simState.windowsVented,
+      activeTone: 'cyan',
+      onClick: onToggleWindows,
     },
-    {
+    hazards: {
+      id: 'hazards',
+      label: t.hazards,
+      icon: (lg) => <ShieldAlert className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
+      active: simState.hazardsOn,
+      activeTone: 'amber',
+      onClick: onToggleHazards,
+    },
+    lights: {
       id: 'lights',
       label: t.lights,
-      icon: <Flashlight className="w-4 h-4" />,
-      active: simState.lightsFlashing,
+      icon: (lg) => <Flashlight className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
+      active: simState.headlightsOn || simState.lightsFlashing,
+      activeTone: 'cyan',
       onClick: onFlashLights,
     },
-    {
+    fog_lights: {
+      id: 'fog_lights',
+      label: t.fogLights,
+      icon: (lg) => <CloudFog className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
+      active: simState.fogLightsOn,
+      activeTone: 'amber',
+      onClick: onToggleFogLights,
+    },
+    mirrors: {
+      id: 'mirrors',
+      label: t.mirrors,
+      icon: (lg) => <FlipHorizontal2 className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
+      active: simState.mirrorsFolded,
+      activeTone: 'amber',
+      onClick: onToggleMirrors,
+    },
+    wake: {
+      id: 'wake',
+      label: t.wake,
+      icon: (lg) => <Sun className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
+      active: !telemetry.asleep,
+      activeTone: 'emerald',
+      onClick: onWakeVehicle,
+    },
+    honk: {
       id: 'honk',
       label: t.honk,
-      icon: <Bell className="w-4 h-4" />,
+      icon: (lg) => <Bell className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
       active: false,
+      activeTone: 'amber',
       onClick: onHonkHorn,
     },
-    {
+    sentry: {
       id: 'sentry',
       label: t.sentry,
-      icon: <Eye className="w-4 h-4" />,
+      icon: (lg) => <Eye className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
       active: simState.sentryOn,
+      activeTone: 'red',
       onClick: onToggleSentry,
     },
-    {
+    ble: {
       id: 'ble',
       label: t.navBleKey.split(' ')[0],
-      icon: <Power className="w-4 h-4" />,
+      icon: (lg) => <Power className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
       active: bleConnected,
+      activeTone: 'emerald',
       onClick: () => onNavigate('ble_key'),
     },
-  ];
+  };
+
+  const orderedActions = simState.quickControlsOrder
+    .map((id) => actionMap[id])
+    .filter((item): item is QuickActionDef => Boolean(item));
+
+  const collapsedFive = orderedActions.slice(0, 5);
+
+  const getActiveClasses = (act: QuickActionDef) => {
+    if (!act.active) {
+      return 'border-zinc-800 bg-[#141418] text-zinc-200 hover:border-zinc-600';
+    }
+    switch (act.activeTone) {
+      case 'cyan':
+        return 'border-cyan-400/60 bg-cyan-950/35 text-cyan-200 shadow-[0_0_12px_rgba(0,209,255,0.16)]';
+      case 'emerald':
+        return 'border-emerald-500/65 bg-emerald-950/35 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.16)]';
+      case 'amber':
+        return 'border-amber-500/65 bg-amber-950/35 text-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.16)]';
+      default:
+        return 'border-red-500/70 bg-red-950/40 text-red-200 shadow-[0_0_12px_rgba(232,33,39,0.18)]';
+    }
+  };
+
+  const startLongPress = () => {
+    longPressTriggeredRef.current = false;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(22);
+        } catch {
+          // Ignore unsupported vibrate
+        }
+      }
+      setReorderMode(true);
+    }, 380);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handleMoveItem = (fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return;
+    const nextOrder = reorderQuickControls(simState.quickControlsOrder, fromIndex, toIndex);
+    onReorderQuickControls(nextOrder);
+  };
+
+  const formatWarningNames = () =>
+    driveWarnings
+      .map((w) => (w === 'frunk' ? t.frunk : w === 'trunk' ? t.trunk : t.chargePort))
+      .join(' · ');
 
   return (
     <div className="space-y-3.5">
@@ -226,7 +351,7 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
         </button>
       </div>
 
-      {/* 3/4 Painted Hero Vehicle Stage */}
+      {/* 3/4 Painted Hero Vehicle Stage with Live Optical & Mechanical Animations */}
       <div className="relative rounded-2xl border border-zinc-800/80 bg-[#09090b] px-1 pt-1 pb-3 overflow-hidden">
         <TeslaHeroVehicleSvg
           model={model}
@@ -234,7 +359,16 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
           isCharging={isCharging}
           chargePortOpen={simState.chargePortOpen}
           lightsFlashing={simState.lightsFlashing}
+          headlightsOn={simState.headlightsOn}
+          fogLightsOn={simState.fogLightsOn}
+          taillightsOn={simState.taillightsOn}
+          brakePressed={simState.brakePressed}
           hazardsOn={simState.hazardsOn}
+          frunkOpen={frunkOpen}
+          trunkOpen={trunkOpen}
+          windowPositionPct={simState.windowPositionPct}
+          mirrorsFolded={simState.mirrorsFolded}
+          gear={simState.gear}
           asleep={telemetry.asleep}
         />
 
@@ -248,8 +382,7 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
             >
               <Zap className="w-3 h-3 text-emerald-400" />
               <span>
-                {battery}% · {telemetry.charging.powerKw ?? 0} kW ·{' '}
-                {telemetry.charging.minutesToFull ?? 0}m
+                {battery}% · {telemetry.charging.powerKw ?? 0} kW · {chargeEtaText}
               </span>
             </button>
           )}
@@ -265,6 +398,19 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Drive / Reverse Open-Closure Safety Warning (driven by `gear` telemetry) */}
+      {driveWarnings.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-500/75 bg-red-950/65 px-3 py-2 flex items-center gap-2 text-xs text-red-100 shadow-[0_0_16px_rgba(232,33,39,0.28)]"
+        >
+          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 animate-pulse" />
+          <p className="leading-snug font-medium">
+            {t.driveSafetyAlert}: <span className="font-bold text-white">{formatWarningNames()}</span>
+          </p>
+        </div>
+      )}
 
       {/* Automatic Low Battery (<= 20%) Charger Suggestion Alert */}
       {lowBattery && (
@@ -316,53 +462,184 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
         )}
       </div>
 
-      {/* Expandable 4-Column Quick Controls Grid */}
-      <div className="space-y-2">
-        <div className="grid grid-cols-4 gap-1.5">
-          {primaryActions.map((act) => (
-            <button
-              key={act.id}
-              type="button"
-              onClick={act.onClick}
-              className={`min-h-[60px] rounded-xl border px-1 py-2 flex flex-col items-center justify-center gap-1.5 transition-colors ${
-                act.active
-                  ? 'border-red-500/70 bg-red-950/40 text-red-200'
-                  : 'border-zinc-800 bg-[#141418] text-zinc-200 hover:border-zinc-600'
-              }`}
-            >
-              {act.icon}
-              <span className="text-[10px] font-medium leading-none truncate max-w-full px-0.5">
-                {act.label}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        {expanded && (
-          <div className="grid grid-cols-4 gap-1.5">
-            {extraActions.map((act) => (
+      {/* Official Tesla-Style Quick Controls Bar (5 Pure Icons Collapsed + Unclipped Drag & Drop Expanded) */}
+      <div className="space-y-2" data-testid="quick-controls-section">
+        {!expanded ? (
+          /* Collapsed State: 5 Clean Pure Icons in a single horizontal row (Zero Text Labels) */
+          <div
+            data-testid="quick-controls-collapsed"
+            className="grid grid-cols-5 gap-1.5"
+          >
+            {collapsedFive.map((act) => (
               <button
                 key={act.id}
                 type="button"
                 onClick={act.onClick}
-                className={`min-h-[58px] rounded-xl border px-1 py-2 flex flex-col items-center justify-center gap-1.5 transition-colors ${
-                  act.active
-                    ? 'border-red-500/60 bg-red-950/35 text-red-200'
-                    : 'border-zinc-800 bg-[#121216] text-zinc-300 hover:border-zinc-600'
-                }`}
+                aria-label={act.label}
+                title={act.label}
+                className={`min-h-[54px] rounded-2xl border flex items-center justify-center transition-all active:scale-95 ${getActiveClasses(
+                  act
+                )}`}
               >
-                {act.icon}
-                <span className="text-[10px] font-medium leading-none truncate max-w-full px-0.5">
-                  {act.label}
-                </span>
+                {act.icon(true)}
               </button>
             ))}
+          </div>
+        ) : (
+          /* Expanded State: All commands with icons + full unclipped labels + Long-Press Drag & Drop */
+          <div className="space-y-2" data-testid="quick-controls-expanded">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-[10px] text-zinc-400 leading-tight">
+                {reorderMode ? t.reorderActiveBanner : t.reorderHint}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#121216] px-1.5 py-0.5 text-[9px] text-zinc-400">
+                  <Cloud
+                    className={`w-2.5 h-2.5 ${
+                      simState.googleAccount ? 'text-cyan-400' : 'text-zinc-500'
+                    }`}
+                  />
+                  <span>{simState.googleAccount ? t.cloudSyncedBadge : t.localCacheBadge}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReorderMode((r) => !r)}
+                  aria-label={reorderMode ? t.reorderDone : 'Reorder controls'}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                    reorderMode
+                      ? 'border-cyan-400/70 bg-cyan-950/50 text-cyan-200'
+                      : 'border-zinc-700 bg-[#141418] text-zinc-300 hover:border-zinc-500'
+                  }`}
+                >
+                  {reorderMode ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      <span>{t.reorderDone}</span>
+                    </>
+                  ) : (
+                    <GripVertical className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* 3-Column Grid ensures ZERO ellipsis clipping on Georgian labels (ავარიული, საბარგული, გაღვიძება, ნისლის ფარი) */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {orderedActions.map((act, idx) => {
+                const isPinnedTop5 = idx < 5;
+                const isDragging = draggingId === act.id;
+                const isDragOver = dragOverId === act.id && draggingId !== act.id;
+
+                return (
+                  <div
+                    key={act.id}
+                    draggable={reorderMode}
+                    onDragStart={(e) => {
+                      if (!reorderMode) return;
+                      setDraggingId(act.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', act.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!reorderMode) return;
+                      e.preventDefault();
+                      setDragOverId(act.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverId === act.id) setDragOverId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (!reorderMode || !draggingId) return;
+                      const fromIndex = simState.quickControlsOrder.indexOf(draggingId);
+                      const toIndex = simState.quickControlsOrder.indexOf(act.id);
+                      handleMoveItem(fromIndex, toIndex);
+                      setDraggingId(null);
+                      setDragOverId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingId(null);
+                      setDragOverId(null);
+                    }}
+                    className={`relative rounded-xl border transition-all ${getActiveClasses(act)} ${
+                      reorderMode ? 'ring-1 ring-cyan-400/40 cursor-grab active:cursor-grabbing' : ''
+                    } ${isDragging ? 'opacity-45 scale-95' : ''} ${
+                      isDragOver ? 'ring-2 ring-cyan-400 scale-[1.03]' : ''
+                    }`}
+                  >
+                    {/* Top-5 Slot Indicator Badge */}
+                    {isPinnedTop5 && (
+                      <span
+                        className={`pointer-events-none absolute top-1 left-1.5 text-[8.5px] font-mono font-bold ${
+                          reorderMode ? 'text-cyan-300' : 'text-zinc-500'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      onPointerDown={startLongPress}
+                      onPointerUp={cancelLongPress}
+                      onPointerLeave={cancelLongPress}
+                      onPointerCancel={cancelLongPress}
+                      onClick={() => {
+                        if (longPressTriggeredRef.current) {
+                          longPressTriggeredRef.current = false;
+                          return;
+                        }
+                        if (!reorderMode) {
+                          act.onClick();
+                        }
+                      }}
+                      className="w-full min-h-[60px] px-1.5 py-2 flex flex-col items-center justify-center gap-1.5"
+                    >
+                      {act.icon(false)}
+                      <span className="text-[10.5px] font-medium leading-tight text-center whitespace-nowrap">
+                        {act.label}
+                      </span>
+                    </button>
+
+                    {/* Accessible quick left/right swap controls in Reorder Mode (touch & keyboard friendly) */}
+                    {reorderMode && (
+                      <div className="flex items-center justify-between border-t border-white/10 px-1 py-0.5 bg-black/40 rounded-b-xl">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          aria-label={`Move ${act.label} earlier`}
+                          onClick={() => handleMoveItem(idx, idx - 1)}
+                          className="h-5 w-6 rounded flex items-center justify-center text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-25"
+                        >
+                          <ArrowLeft className="w-3 h-3" />
+                        </button>
+                        <GripVertical className="w-3 h-3 text-zinc-500" />
+                        <button
+                          type="button"
+                          disabled={idx === orderedActions.length - 1}
+                          aria-label={`Move ${act.label} later`}
+                          onClick={() => handleMoveItem(idx, idx + 1)}
+                          className="h-5 w-6 rounded flex items-center justify-center text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-25"
+                        >
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
         <button
           type="button"
-          onClick={() => setExpanded((e) => !e)}
+          onClick={() => {
+            setExpanded((e) => {
+              if (e) setReorderMode(false);
+              return !e;
+            });
+          }}
           className="w-full py-1 flex items-center justify-center gap-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
         >
           <span>{expanded ? t.lessControls : t.moreControls}</span>
@@ -405,7 +682,7 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
           </p>
           <p className="text-[10px] text-zinc-400 truncate">
             {isCharging
-              ? `${telemetry.charging.powerKw ?? 0} kW · ${telemetry.charging.minutesToFull ?? 0}m`
+              ? `${telemetry.charging.powerKw ?? 0} kW · ${chargeEtaText}`
               : telemetry.charging.state ?? 'Stopped'}
           </p>
         </button>
@@ -458,6 +735,14 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
           trunkOpen={trunkOpen}
           chargePortOpen={simState.chargePortOpen}
           isCharging={isCharging}
+          mirrorsFolded={simState.mirrorsFolded}
+          windowPositionPct={simState.windowPositionPct}
+          steeringAngleDeg={simState.steeringAngleDeg}
+          headlightsOn={simState.headlightsOn || simState.lightsFlashing}
+          fogLightsOn={simState.fogLightsOn}
+          taillightsOn={simState.taillightsOn}
+          brakePressed={simState.brakePressed}
+          hazardsOn={simState.hazardsOn}
           paintHex={paint.hex}
           paintId={paint.id}
           tires={telemetry.tires}

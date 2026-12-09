@@ -1,5 +1,7 @@
 package com.teslakey.companion.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +62,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -146,11 +150,18 @@ fun ClimateScreen(
         ?: telemetry?.outsideTemp?.let { String.format(Locale.US, "%.1f°C", it) }
         ?: "—"
 
+    val animatedSteeringDeg by animateFloatAsState(
+        targetValue = (telemetry?.steeringAngleDeg ?: 0.0).toFloat(),
+        animationSpec = tween(320),
+        label = "steeringWheelAngle"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .navigationBarsPadding()
+            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Cabin & Outside Temperatures + updated timestamp
@@ -471,7 +482,9 @@ fun ClimateScreen(
                                         imageVector = Icons.Rounded.Whatshot,
                                         contentDescription = stringResource(R.string.wheel_heater),
                                         tint = if (wheelHeatOn) Color(0xFFFCA5A5) else TextPrimary,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .graphicsLayer { rotationZ = animatedSteeringDeg }
                                     )
                                 }
                             }

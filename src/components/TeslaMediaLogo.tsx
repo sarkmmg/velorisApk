@@ -1,29 +1,44 @@
 import React from 'react';
 
+export const S3XY_DRIVE_LOGO_URL = '/assets/aistudio/1796853694038_49166326.jpg';
+
 interface TeslaMediaLogoProps {
   className?: string;
 }
 
 export const TeslaMediaLogo: React.FC<TeslaMediaLogoProps> = ({ className = 'w-8 h-8' }) => {
   return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 512 512"
-      className={className}
-      aria-hidden="true"
+    <span
+      className={`inline-flex items-center justify-center overflow-hidden rounded-[22%] bg-[#07090D] ring-1 ring-white/15 shadow-sm shrink-0 ${className}`}
     >
-      <defs>
-        <linearGradient id="teslamedia_brand_g" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#dc2626" />
-          <stop offset="100%" stopColor="#be123c" />
-        </linearGradient>
-      </defs>
-      <rect width="512" height="512" rx="112" fill="#09090b" />
-      <rect x="96" y="96" width="320" height="320" rx="80" fill="url(#teslamedia_brand_g)" />
-      <path
-        d="M170 192h172c10 0 15 11 9 19L265 340c-5 8-17 8-22 0L161 211c-6-8-1-19 9-19z"
-        fill="#ffffff"
+      <img
+        src={S3XY_DRIVE_LOGO_URL}
+        alt="S3XY Drive logo"
+        draggable={false}
+        className="h-full w-full object-cover scale-[1.12]"
       />
-    </svg>
+    </span>
+  );
+};
+
+interface S3xyDriveWordmarkProps {
+  className?: string;
+}
+
+/**
+ * Official S3XY Drive tri-tone wordmark:
+ * "S3" in Tesla Crimson (#E82127), "XY" in Electric Cyan (#00D1FF), "Drive" in Ice White (#F4F6FA).
+ */
+export const S3xyDriveWordmark: React.FC<S3xyDriveWordmarkProps> = ({
+  className = 'text-sm font-extrabold tracking-tight',
+}) => {
+  return (
+    <span className={`inline-flex items-baseline whitespace-nowrap ${className}`}>
+      <span style={{ color: '#E82127' }}>S3</span>
+      <span style={{ color: '#00D1FF' }}>XY</span>
+      <span className="ml-1" style={{ color: '#F4F6FA' }}>
+        Drive
+      </span>
+    </span>
   );
 };

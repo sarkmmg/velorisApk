@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   buildShareIntentUrl,
+  DEFAULT_QUICK_CONTROLS_ORDER,
   detectGeorgianEvNetwork,
   encodeBleFrame,
+  formatChargeEta,
   formatConnectorShortLabel,
   formatDistanceLabel,
   formatRelativeSeconds,
   fragmentForMtu,
   GEORGIA_CHARGER_REGIONS,
+  getDriveSafetyWarnings,
   haversineDistanceKm,
   isLowBatteryWarning,
   isTeslaBleName,
@@ -17,7 +20,10 @@ import {
   mapTeslemetryToFirebase,
   matchesEvChargerFilter,
   normalizeGoogleEvConnector,
+  normalizeServerBaseUrl,
   parsePairingQrUrl,
+  reorderQuickControls,
+  sanitizeQuickControlsOrder,
   vinToBleLocalName,
 } from './teslaProtocol';
 import { shadeAutomotivePaintPixel } from './vehiclePaintEngine';
@@ -309,4 +315,57 @@ test('shadeAutomotivePaintPixel repaints metallic body panels only and protects 
   );
   assert.deepEqual([cableR, cableG, cableB], [30, 220, 130]);
 });
+
+test('formatChargeEta converts minutes to human-readable Georgian and English hours+minutes', () => {
+  assert.equal(formatChargeEta(465, 'ka'), '7სთ 45წთ');
+  assert.equal(formatChargeEta(465, 'en'), '7h 45m');
+  assert.equal(formatChargeEta(120, 'ka'), '2სთ');
+  assert.equal(formatChargeEta(120, 'en'), '2h');
+  assert.equal(formatChargeEta(35, 'ka'), '35წთ');
+  assert.equal(formatChargeEta(35, 'en'), '35m');
+  assert.equal(formatChargeEta(0, 'ka'), '—');
+  assert.equal(formatChargeEta(null, 'en'), '—');
+});
+
+test('sanitizeQuickControlsOrder & reorderQuickControls preserve all controls without duplicates', () => {
+  const sanitized = sanitizeQuickControlsOrder(['lights', 'doors', 'unknown_cmd', 'lights']);
+  assert.equal(sanitized.length, DEFAULT_QUICK_CONTROLS_ORDER.length);
+  assert.equal(sanitized[0], 'lights');
+  assert.equal(sanitized[1], 'doors');
+  assert.equal(new Set(sanitized).size, DEFAULT_QUICK_CONTROLS_ORDER.length);
+
+  const hazardsIndex = DEFAULT_QUICK_CONTROLS_ORDER.indexOf('hazards');
+  const moved = reorderQuickControls(DEFAULT_QUICK_CONTROLS_ORDER, hazardsIndex, 0);
+  assert.equal(moved[0], 'hazards');
+  assert.equal(moved[1], 'doors');
+  assert.equal(moved.length, DEFAULT_QUICK_CONTROLS_ORDER.length);
+});
+
+test('normalizeServerBaseUrl validates HTTPS/localhost and falls back to default', () => {
+  assert.equal(normalizeServerBaseUrl(''), 'https://teslamedia.onrender.com');
+  assert.equal(normalizeServerBaseUrl('https://my-drive.example.com/'), 'https://my-drive.example.com');
+  assert.equal(normalizeServerBaseUrl('my-drive.example.com'), 'https://my-drive.example.com');
+  assert.equal(normalizeServerBaseUrl('http://localhost:8080/'), 'http://localhost:8080');
+  assert.equal(normalizeServerBaseUrl('javascript:alert(1)'), 'https://teslamedia.onrender.com');
+});
+
+test('getDriveSafetyWarnings flags open closures only in Drive or Reverse', () => {
+  assert.deepEqual(
+    getDriveSafetyWarnings({ gear: 'P', frunkOpen: true, trunkOpen: true, chargePortOpen: true }),
+    []
+  );
+  assert.deepEqual(
+    getDriveSafetyWarnings({ gear: 'N', frunkOpen: true, trunkOpen: false, chargePortOpen: false }),
+    []
+  );
+  assert.deepEqual(
+    getDriveSafetyWarnings({ gear: 'D', frunkOpen: true, trunkOpen: false, chargePortOpen: true }),
+    ['frunk', 'chargePort']
+  );
+  assert.deepEqual(
+    getDriveSafetyWarnings({ gear: 'R', frunkOpen: false, trunkOpen: true, chargePortOpen: false }),
+    ['trunk']
+  );
+});
+
 

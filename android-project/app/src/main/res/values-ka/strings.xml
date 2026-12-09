@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TeslaMedia</string>
+    <string name="app_name">S3XY Drive</string>
+    <string name="app_description">Smart BLE Telemetry, Remote Control &amp; Infotainment Companion for Tesla.</string>
 
     <!-- ნავიგაცია და გვერდითა მენიუ -->
     <string name="nav_key">მანქანა</string>
@@ -9,10 +10,10 @@
     <string name="nav_telemetry">სტატუსი</string>
     <string name="nav_webshell">მედია</string>
     <string name="nav_connection">BLE გასაღები</string>
-    <string name="nav_qr_pair">TeslaMedia QR</string>
+    <string name="nav_qr_pair">S3XY QR</string>
     <string name="nav_settings">პარამ.</string>
     <string name="drawer_section_vehicle">ავტომობილი</string>
-    <string name="drawer_section_services">TESLAMEDIA</string>
+    <string name="drawer_section_services">S3XY DRIVE</string>
     <string name="drawer_section_system">სისტემა</string>
     <string name="ble_connected_short">BLE აქტიურია</string>
     <string name="ble_connecting_short">უკავშირდება…</string>
@@ -25,18 +26,18 @@
     <string name="short_lock">ჩაკეტვა</string>
     <string name="short_unlock">გაღება</string>
     <string name="short_frunk">კაპოტი</string>
-    <string name="short_trunk">საბარგ.</string>
+    <string name="short_trunk">საბარგული</string>
     <string name="short_trunk_close">დაკეტვა</string>
     <string name="short_port">პორტი</string>
     <string name="short_vent">შუშები</string>
     <string name="short_win_close">დახურვა</string>
-    <string name="short_wake">გაღვიძ.</string>
+    <string name="short_wake">გაღვიძება</string>
     <string name="short_flash">ფარები</string>
-    <string name="short_honk">სიგნ.</string>
+    <string name="short_honk">სიგნალი</string>
     <string name="short_sentry">Sentry</string>
     <string name="short_climate">კლიმატი</string>
     <string name="short_charge">დამტენი</string>
-    <string name="short_hazard">ავარიულ.</string>
+    <string name="short_hazard">ავარიული</string>
     <string name="short_heating">გათბობა</string>
     <string name="charge_port_open_banner">დამტენის პორტი ღიაა</string>
     <string name="charging_stats_voltage">ძაბვა</string>
@@ -60,7 +61,7 @@
     <string name="confirming_command">მოწმდება…</string>
 
     <!-- გასაღები და BLE -->
-    <string name="key_title">TeslaMedia</string>
+    <string name="key_title">S3XY Drive</string>
     <string name="vin_label">ავტომობილის VIN (17 სიმბოლო)</string>
     <string name="vin_hint">მაგ. 5YJ3E1EA1NF000001</string>
     <string name="ble_expected_name">მოსალოდნელი BLE: %1$s</string>
@@ -138,14 +139,14 @@
     <string name="biometric_unlock_title">დაადასტურეთ ბრძანება</string>
     <string name="biometric_unlock_subtitle">საჭიროა ბიომეტრიული ან მოწყობილობის პაროლით დადასტურება</string>
 
-    <!-- TeslaMedia QR დაკავშირება და სერვერი -->
-    <string name="connect_teslamedia_title">TeslaMedia-სთან დაკავშირება</string>
-    <string name="connect_teslamedia_subtitle">მიმართეთ კამერა მანქანის ბრაუზერზე გამოჩენილ QR კოდს ტელემეტრიის დასაკავშირებლად.</string>
+    <!-- S3XY Drive QR დაკავშირება და სერვერი -->
+    <string name="connect_teslamedia_title">S3XY Drive-თან დაკავშირება</string>
+    <string name="connect_teslamedia_subtitle">მიმართეთ კამერა მანქანის ბრაუზერზე გამოჩენილ QR კოდს ტელემეტრიისა და ანგარიშის დასაკავშირებლად.</string>
     <string name="scan_qr_car_screen">დაასკანერეთ QR კოდი მანქანის ეკრანზე</string>
-    <string name="pairing_joining">მიმდინარეობს TeslaMedia-სთან დაკავშირება…</string>
-    <string name="pairing_success">დაკავშირებულია TeslaMedia-სთან (%1$s)</string>
+    <string name="pairing_joining">მიმდინარეობს S3XY Drive-თან დაკავშირება…</string>
+    <string name="pairing_success">დაკავშირებულია S3XY Drive-თან (%1$s)</string>
     <string name="pairing_expired_notice">დაკავშირების ვადა ამოიწურა — ხელახლა დაასკანერეთ QR</string>
-    <string name="pairing_manual_hint">ან ჩასვით ბმული მანქანის ეკრანიდან</string>
+    <string name="pairing_manual_hint">ან ჩასვით კოდი / ბმული მანქანის ეკრანიდან</string>
     <string name="pairing_manual_connect">კოდის მიბმა</string>
     <string name="scan_qr_again">QR-ის სკანირება</string>
     <string name="status_connected">დაკავშირებულია</string>
@@ -156,8 +157,8 @@
     <string name="last_upload_never">ჯერ არ ატვირთულა</string>
     <string name="send_now">ახლავე გაგზავნა</string>
     <string name="disconnect_server">კავშირის გაწყვეტა</string>
-    <string name="upload_telemetry_toggle">ტელემეტრიის ატვირთვა TeslaMedia-ზე</string>
-    <string name="upload_telemetry_desc">აგზავნის მანქანის ცოცხალ მონაცემებს HTTPS-ით ფონური სერვისიდან.</string>
+    <string name="upload_telemetry_toggle">ტელემეტრიის ატვირთვა S3XY Drive-ზე</string>
+    <string name="upload_telemetry_desc">აგზავნის ცოცხალ მონაცემებს (მათ შორის სიჩქარეს P/R/N/D) HTTPS-ით ფონური სერვისიდან.</string>
     <string name="camera_permission_needed_qr">QR კოდის დასასკანერებლად საჭიროა კამერის ნებართვა.</string>
 
     <!-- ნებართვების ნაბიჯ-ნაბიჯ გაშვება -->
@@ -225,7 +226,7 @@
     <string name="wake_and_sync">გაღვიძება და BLE წაკითხვა</string>
 
     <!-- პარამეტრები, შესახებ და WebShell -->
-    <string name="settings_title">TeslaMedia პარამეტრები</string>
+    <string name="settings_title">S3XY Drive პარამეტრები</string>
     <string name="language_label">აპლიკაციის ენა</string>
     <string name="clear_cache_button">WebView ქეშის გასუფთავება</string>
     <string name="cache_cleared_notice">ქეში გასუფთავდა.</string>
@@ -233,14 +234,14 @@
     <string name="public_key_copied">Public Key დაკოპირდა.</string>
     <string name="reset_ble_key">BLE გასაღების ხელახლა გენერაცია</string>
     <string name="app_version_label">აპის ვერსია: %1$s</string>
-    <string name="about_section_title">აპლიკაციის შესახებ</string>
+    <string name="about_section_title">S3XY Drive-ის შესახებ</string>
     <string name="about_disclaimer">Unofficial app. Not affiliated with, endorsed by or sponsored by Tesla, Inc.</string>
     <string name="save_settings">პარამეტრების შენახვა</string>
     <string name="settings_saved_banner">შენახულია.</string>
     <string name="sign_out">მონაცემების გასუფთავება</string>
-    <string name="service_notification_title">TeslaMedia BLE სერვისი აქტიურია</string>
+    <string name="service_notification_title">S3XY Drive BLE სერვისი აქტიურია</string>
     <string name="service_notification_text">BLE გასაღები და ტელემეტრიის მონიტორი</string>
-    <string name="webshell_loading">TeslaMedia იტვირთება…</string>
+    <string name="webshell_loading">S3XY Drive იტვირთება…</string>
     <string name="webshell_offline_title">კავშირი ვერ დამყარდა</string>
     <string name="webshell_offline_desc">შეამოწმეთ ინტერნეტი და სცადეთ ხელახლა.</string>
     <string name="webshell_retry">ხელახლა ცდა</string>
@@ -278,4 +279,21 @@
     <string name="filter_all_networks">ყველა ქსელი</string>
     <string name="filter_fast">სწრაფი 50kW+</string>
     <string name="filter_ultra">ულტრა 100kW+</string>
+
+    <!-- S3XY Drive სწრაფი მართვა, სერვერი, Google სინქრონიზაცია და ETA -->
+    <string name="short_mirrors">სარკეები</string>
+    <string name="short_fog_lights">ნისლის ფარი</string>
+    <string name="more_commands">მეტი ბრძანება</string>
+    <string name="hide_commands">შეკეცვა</string>
+    <string name="reorder_hint">დააჭირეთ ხანგრძლივად თანმიმდევრობის შესაცვლელად. პირველი 5 გამოჩნდება სწრაფ ხაზზე.</string>
+    <string name="reorder_done">დასრულება</string>
+    <string name="server_base_url_label">სერვერის მისამართი (Server Base URL)</string>
+    <string name="server_base_url_hint">https://teslamedia.onrender.com</string>
+    <string name="server_base_url_reset">ნაგულისხმევი</string>
+    <string name="google_sync_title">Google ანგარიშის ორმხრივი სინქრონიზაცია</string>
+    <string name="google_sync_desc">ინახავს სწრაფი ღილაკების წყობას და ანგარიშს მანქანასა და ტელეფონს შორის.</string>
+    <string name="drive_safety_alert">უსაფრთხოება (%1$s): ღიაა (%2$s)</string>
+    <string name="eta_hours_minutes">%1$dსთ %2$dწთ</string>
+    <string name="eta_hours_only">%1$dსთ</string>
+    <string name="eta_minutes_only">%1$dწთ</string>
 </resources>

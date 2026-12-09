@@ -26,7 +26,12 @@ sealed class QrParseResult {
 }
 
 sealed class PairJoinResult {
-    data class Success(val code: String, val token: String) : PairJoinResult()
+    data class Success(
+        val code: String,
+        val token: String,
+        val syncedEmail: String? = null,
+        val syncedName: String? = null
+    ) : PairJoinResult()
     data class Error(val message: String) : PairJoinResult()
 }
 
@@ -41,7 +46,9 @@ sealed class VehicleUploadResult {
 private data class PairJoinBody(
     val code: String,
     val key: String,
-    val deviceId: String
+    val deviceId: String,
+    val accountEmail: String? = null,
+    val accountName: String? = null
 )
 
 class TeslaMediaServerClient(
@@ -53,14 +60,28 @@ class TeslaMediaServerClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun joinPairing(code: String, key: String, deviceId: String): PairJoinResult =
+    suspend fun joinPairing(
+        code: String,
+        key: String,
+        deviceId: String,
+        serverBaseUrl: String = SERVER_BASE,
+        accountEmail: String? = null,
+        accountName: String? = null
+    ): PairJoinResult =
         withContext(Dispatchers.IO) {
+            val base = serverBaseUrl.trim().trimEnd('/').ifEmpty { SERVER_BASE }
             val payloadJson = json.encodeToString(
                 PairJoinBody.serializer(),
-                PairJoinBody(code = code, key = key, deviceId = deviceId)
+                PairJoinBody(
+                    code = code,
+                    key = key,
+                    deviceId = deviceId,
+                    accountEmail = accountEmail?.takeIf { it.isNotBlank() },
+                    accountName = accountName?.takeIf { it.isNotBlank() }
+                )
             )
             val request = Request.Builder()
-                .url("$SERVER_BASE/api/pair/join")
+                .url("$base/api/pair/join")
                 .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
@@ -73,8 +94,16 @@ class TeslaMediaServerClient(
                     if (response.isSuccessful) {
                         val ok = parsed?.get("ok")?.jsonPrimitive?.booleanOrNull == true
                         val token = parsed?.get("token")?.jsonPrimitive?.content?.trim().orEmpty()
+                        val accountObj = runCatching { parsed?.get("account")?.jsonObject }.getOrNull()
+                        val syncedEmail = accountObj?.get("email")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                        val syncedName = accountObj?.get("displayName")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                         if (ok && token.isNotEmpty()) {
-                            PairJoinResult.Success(code = code, token = token)
+                            PairJoinResult.Success(
+                                code = code,
+                                token = token,
+                                syncedEmail = syncedEmail,
+                                syncedName = syncedName
+                            )
                         } else {
                             val err = extractServerMessage(rawBody) ?: "Invalid pairing response"
                             PairJoinResult.Error(err)
@@ -92,11 +121,13 @@ class TeslaMediaServerClient(
     suspend fun uploadVehicleTelemetry(
         code: String,
         token: String,
-        payload: VehicleTelemetryPayload
+        payload: VehicleTelemetryPayload,
+        serverBaseUrl: String = SERVER_BASE
     ): VehicleUploadResult = withContext(Dispatchers.IO) {
+        val base = serverBaseUrl.trim().trimEnd('/').ifEmpty { SERVER_BASE }
         val bodyJson = TelemetryMapper.encodePayloadJson(payload)
         val request = Request.Builder()
-            .url("$SERVER_BASE/api/pair/vehicle")
+            .url("$base/api/pair/vehicle")
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")

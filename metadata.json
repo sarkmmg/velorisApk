@@ -1,6 +1,6 @@
 {
   "name": "TeslaKey Companion",
-  "description": "Native Android (Kotlin / Jetpack Compose) companion app for Tesla BLE Phone-Key, StrongBox Keystore, Teslemetry-to-Firebase RTDB telemetry bridge, and TeslaMedia WebShell.",
+  "description": "Smart BLE Telemetry, Remote Control & Infotainment Companion for Tesla.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

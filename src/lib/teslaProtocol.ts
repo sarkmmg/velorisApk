@@ -14,6 +14,134 @@ const PSI_TO_BAR = 0.0689476;
 
 export type TeslaModelId = 'model_y' | 'model_3' | 'model_s' | 'model_x' | 'cybertruck' | 'roadster';
 
+export type VehicleGear = 'P' | 'R' | 'N' | 'D';
+
+export type QuickControlId =
+  | 'doors'
+  | 'climate'
+  | 'frunk'
+  | 'trunk'
+  | 'port'
+  | 'windows'
+  | 'hazards'
+  | 'lights'
+  | 'fog_lights'
+  | 'mirrors'
+  | 'wake'
+  | 'honk'
+  | 'sentry'
+  | 'ble';
+
+export const DEFAULT_QUICK_CONTROLS_ORDER: QuickControlId[] = [
+  'doors',
+  'climate',
+  'frunk',
+  'trunk',
+  'port',
+  'windows',
+  'hazards',
+  'lights',
+  'fog_lights',
+  'mirrors',
+  'wake',
+  'honk',
+  'sentry',
+  'ble',
+];
+
+const QUICK_CONTROL_ID_SET = new Set<string>(DEFAULT_QUICK_CONTROLS_ORDER);
+
+/**
+ * Formats charging remaining minutes into human-readable hours + minutes
+ * (e.g., 465 -> "7სთ 45წთ" in KA, "7h 45m" in EN).
+ */
+export function formatChargeEta(
+  minutes: number | null | undefined,
+  locale: 'ka' | 'en'
+): string {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0) {
+    return '—';
+  }
+  const total = Math.round(minutes);
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hours <= 0) {
+    return locale === 'ka' ? `${mins}წთ` : `${mins}m`;
+  }
+  if (mins === 0) {
+    return locale === 'ka' ? `${hours}სთ` : `${hours}h`;
+  }
+  return locale === 'ka' ? `${hours}სთ ${mins}წთ` : `${hours}h ${mins}m`;
+}
+
+/**
+ * Reorders quick control IDs cleanly for drag-and-drop.
+ */
+export function reorderQuickControls(
+  order: readonly QuickControlId[],
+  fromIndex: number,
+  toIndex: number
+): QuickControlId[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= order.length ||
+    toIndex >= order.length
+  ) {
+    return [...order];
+  }
+  const next = [...order];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+/**
+ * Sanitizes any persisted/cloud quickControlsOrder so every known command appears exactly once.
+ */
+export function sanitizeQuickControlsOrder(raw: unknown): QuickControlId[] {
+  const seen = new Set<QuickControlId>();
+  const result: QuickControlId[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && QUICK_CONTROL_ID_SET.has(item)) {
+        const id = item as QuickControlId;
+        if (!seen.has(id)) {
+          seen.add(id);
+          result.push(id);
+        }
+      }
+    }
+  }
+  for (const fallback of DEFAULT_QUICK_CONTROLS_ORDER) {
+    if (!seen.has(fallback)) {
+      seen.add(fallback);
+      result.push(fallback);
+    }
+  }
+  return result;
+}
+
+/**
+ * Validates and normalizes the configurable companion server base URL.
+ */
+export function normalizeServerBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return TESLAMEDIA_BASE_URL;
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  const candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return TESLAMEDIA_BASE_URL;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return TESLAMEDIA_BASE_URL;
+  }
+}
+
 export interface TeslaModelPreset {
   id: TeslaModelId;
   name: string;
@@ -380,6 +508,7 @@ export interface PairingQrParams {
 
 export interface VehicleTelemetryPayload {
   vin: string | null;
+  gear: VehicleGear;
   battery: number | null;
   rangeKm: number | null;
   odometerKm: number | null;
@@ -402,6 +531,21 @@ export interface VehicleTelemetryPayload {
   trunkOpen: boolean | null;
   chargePortOpen: boolean | null;
   windowsOpen: boolean | null;
+  windowPositionPct?: number;
+  mirrorsFolded?: boolean;
+  steeringAngleDeg?: number;
+  lighting?: {
+    headlights: boolean;
+    fogLights: boolean;
+    taillights: boolean;
+    brakeLights: boolean;
+    hazards: boolean;
+  };
+  account?: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+  } | null;
   asleep: boolean;
   tires: {
     fl: number | null;
@@ -411,6 +555,17 @@ export interface VehicleTelemetryPayload {
   };
   software: string | null;
   updatedAt: number;
+}
+
+export function getDriveSafetyWarnings(
+  telemetry: Pick<VehicleTelemetryPayload, 'gear' | 'frunkOpen' | 'trunkOpen' | 'chargePortOpen'>
+): ('frunk' | 'trunk' | 'chargePort')[] {
+  if (telemetry.gear !== 'D' && telemetry.gear !== 'R') return [];
+  const warnings: ('frunk' | 'trunk' | 'chargePort')[] = [];
+  if (telemetry.frunkOpen) warnings.push('frunk');
+  if (telemetry.trunkOpen) warnings.push('trunk');
+  if (telemetry.chargePortOpen) warnings.push('chargePort');
+  return warnings;
 }
 
 export interface FirebaseTelemetryPayload {
@@ -612,12 +767,15 @@ export function toHexString(bytes: Uint8Array): string {
     .join(' ');
 }
 
-export function buildShareIntentUrl(params: {
-  title?: string;
-  text?: string;
-  url?: string;
-}): string {
-  const target = new URL(TESLAMEDIA_BASE_URL);
+export function buildShareIntentUrl(
+  params: {
+    title?: string;
+    text?: string;
+    url?: string;
+  },
+  baseUrl: string = TESLAMEDIA_BASE_URL
+): string {
+  const target = new URL(normalizeServerBaseUrl(baseUrl));
   if (params.title?.trim()) target.searchParams.set('title', params.title.trim());
   if (params.text?.trim()) target.searchParams.set('text', params.text.trim());
   if (params.url?.trim()) target.searchParams.set('url', params.url.trim());

@@ -2,7 +2,9 @@ package com.teslakey.companion.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EvStation
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
@@ -46,9 +53,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,6 +90,11 @@ import io.github.teslablecontrol.core.Stage
 import io.github.teslablecontrol.core.VehicleSnapshot
 import java.util.Locale
 
+import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.ui.components.S3xyCyan
+import com.teslakey.companion.ui.theme.AmberWarning
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VehicleOverviewScreen(
     vin: String,
@@ -95,10 +111,12 @@ fun VehicleOverviewScreen(
     confirmationState: CommandConfirmationState?,
     headlightsLit: Boolean,
     passivePhoneKeyEnabled: Boolean,
+    quickControlsOrder: List<String> = SecurePrefsRepository.DEFAULT_QUICK_CONTROLS_ORDER,
     lastError: String?,
     currentRssi: Int?,
     proximityStatus: String?,
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
+    onUpdateQuickControlsOrder: (List<String>) -> Unit = {},
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit,
@@ -114,6 +132,7 @@ fun VehicleOverviewScreen(
     onOpenCharging: () -> Unit,
     onOpenLocationChargers: () -> Unit = {}
 ) {
+    val haptic = LocalHapticFeedback.current
     val isLocked = closureState.locked
     val batteryPct = vehicleSnapshot.batteryLevel ?: telemetry?.battery
     val lowBattery = batteryPct != null && batteryPct <= 20
@@ -121,6 +140,13 @@ fun VehicleOverviewScreen(
     val isCharging = vehicleSnapshot.isCharging == true ||
         telemetry?.charging?.state.equals("Charging", ignoreCase = true)
     val sentryOn = vehicleSnapshot.isSentryOn ?: telemetry?.sentry ?: false
+    val gear = telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P"
+    val openClosures = buildList {
+        if (closureState.frunkOpen || telemetry?.frunkOpen == true) add(stringResource(R.string.short_frunk))
+        if (closureState.trunkOpen || telemetry?.trunkOpen == true) add(stringResource(R.string.short_trunk))
+        if (closureState.chargePortOpen || telemetry?.chargePortOpen == true) add(stringResource(R.string.short_port))
+    }
+    val showDriveSafetyAlert = (gear == "D" || gear == "R") && openClosures.isNotEmpty()
     val charge = vehicleSnapshot.charge
     val liveAmps = when {
         charge != null && charge.hasChargingAmps() && charge.chargingAmps > 0 -> charge.chargingAmps
@@ -131,6 +157,8 @@ fun VehicleOverviewScreen(
     val modelPreset = VehicleModelPreset.resolve(modelId, vin)
     var showCustomizeSheet by rememberSaveable { mutableStateOf(false) }
     var quickControlsExpanded by rememberSaveable { mutableStateOf(false) }
+    var isReorderMode by rememberSaveable { mutableStateOf(false) }
+    val orderedControlIds = SecurePrefsRepository.sanitizeQuickControlsOrder(quickControlsOrder)
 
     if (showCustomizeSheet) {
         VehicleAppearanceSheet(
@@ -240,192 +268,336 @@ fun VehicleOverviewScreen(
             }
         }
 
-        // Expandable 4-column Quick Actions Grid (no clipped or overlapping labels)
+        // Drive/Reverse Safety Alert when a closure is left open
+        if (showDriveSafetyAlert) {
+            Surface(
+                color = AmberWarning.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = AmberWarning,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.drive_safety_alert, gear, openClosures.joinToString(", ")),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                }
+            }
+        }
+
+        // Tesla-Style Quick Controls: 5 pure icons collapsed; unclipped 3-column grid expanded; long-press reorder
+        fun swapControl(fromIdx: Int, toIdx: Int) {
+            if (fromIdx !in orderedControlIds.indices || toIdx !in orderedControlIds.indices) return
+            val mutable = orderedControlIds.toMutableList()
+            val item = mutable.removeAt(fromIdx)
+            mutable.add(toIdx, item)
+            onUpdateQuickControlsOrder(mutable)
+        }
+
+        @Composable
+        fun QuickControlIconContent(id: String, tint: Color, sizeDp: Int) {
+            val iconSize = sizeDp.dp
+            when (id) {
+                "doors" -> Icon(if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, null, tint = tint, modifier = Modifier.size(iconSize))
+                "climate" -> Icon(Icons.Rounded.AcUnit, null, tint = tint, modifier = Modifier.size(iconSize))
+                "frunk" -> FrunkIcon(tint = tint, modifier = Modifier.size(iconSize))
+                "trunk" -> TrunkIcon(tint = tint, closedMode = false, modifier = Modifier.size(iconSize))
+                "port" -> ChargePortIcon(tint = tint, modifier = Modifier.size(iconSize))
+                "windows" -> WindowIcon(tint = tint, vented = vehicleSnapshot.areWindowsOpen == true, modifier = Modifier.size(iconSize))
+                "mirrors" -> Icon(Icons.Rounded.Flip, null, tint = tint, modifier = Modifier.size(iconSize))
+                "lights" -> Icon(Icons.Rounded.LightMode, null, tint = tint, modifier = Modifier.size(iconSize))
+                "fog_lights" -> Icon(Icons.Rounded.Flare, null, tint = tint, modifier = Modifier.size(iconSize))
+                "hazards" -> Icon(Icons.Rounded.WarningAmber, null, tint = tint, modifier = Modifier.size(iconSize))
+                "sentry" -> Icon(Icons.Rounded.Shield, null, tint = tint, modifier = Modifier.size(iconSize))
+                "honk" -> Icon(Icons.Rounded.VolumeUp, null, tint = tint, modifier = Modifier.size(iconSize))
+                else -> Icon(Icons.Rounded.PowerSettingsNew, null, tint = tint, modifier = Modifier.size(iconSize))
+            }
+        }
+
+        @Composable
+        fun quickControlLabel(id: String): String = when (id) {
+            "doors" -> stringResource(R.string.short_doors)
+            "climate" -> stringResource(R.string.short_climate)
+            "frunk" -> stringResource(R.string.short_frunk)
+            "trunk" -> stringResource(R.string.short_trunk)
+            "port" -> stringResource(R.string.short_port)
+            "windows" -> stringResource(R.string.short_vent)
+            "mirrors" -> stringResource(R.string.short_mirrors)
+            "lights" -> stringResource(R.string.short_flash)
+            "fog_lights" -> stringResource(R.string.short_fog_lights)
+            "hazards" -> stringResource(R.string.short_hazard)
+            "sentry" -> stringResource(R.string.short_sentry)
+            "honk" -> stringResource(R.string.short_honk)
+            else -> stringResource(R.string.short_wake)
+        }
+
+        fun isControlActive(id: String): Boolean = when (id) {
+            "doors" -> !isLocked
+            "climate" -> isClimateOn
+            "frunk" -> closureState.frunkOpen || telemetry?.frunkOpen == true
+            "trunk" -> closureState.trunkOpen || telemetry?.trunkOpen == true
+            "port" -> closureState.chargePortOpen || isCharging
+            "windows" -> vehicleSnapshot.areWindowsOpen == true || (telemetry?.windowPositionPct ?: 0) > 0
+            "mirrors" -> telemetry?.mirrorsFolded == true
+            "lights" -> headlightsLit || telemetry?.headlightsOn == true
+            "fog_lights" -> telemetry?.fogLightsOn == true
+            "hazards" -> telemetry?.hazardsOn == true
+            "sentry" -> sentryOn
+            "wake" -> closureState.isAwake
+            else -> false
+        }
+
+        fun activeAccent(id: String): Color = when (id) {
+            "climate", "wake" -> EmeraldNominal
+            "port" -> if (isCharging) EmeraldNominal else TeslaCrimson
+            "mirrors" -> S3xyCyan
+            "hazards", "fog_lights" -> AmberWarning
+            else -> TeslaCrimson
+        }
+
+        fun triggerControl(id: String) {
+            if (activityStage != null) return
+            when (id) {
+                "doors" -> if (isLocked) onUnlockWithBiometric() else onLock()
+                "climate" -> onExecuteBleCommand(if (isClimateOn) "climate-off" else "climate-on", emptyMap())
+                "frunk" -> onFrunkWithBiometric()
+                "trunk" -> if (closureState.trunkOpen) onExecuteBleCommand("trunk-close", emptyMap()) else onTrunkWithBiometric()
+                "port" -> onExecuteBleCommand(if (closureState.chargePortOpen) "charge-port-close" else "charge-port-open", emptyMap())
+                "windows" -> onExecuteBleCommand(if (vehicleSnapshot.areWindowsOpen == true) "windows-close" else "windows-vent", emptyMap())
+                "mirrors" -> onExecuteBleCommand(if (telemetry?.mirrorsFolded == true) "mirrors-unfold" else "mirrors-fold", emptyMap())
+                "lights" -> onExecuteBleCommand("flash-lights", emptyMap())
+                "fog_lights" -> onExecuteBleCommand("fog-lights-toggle", emptyMap())
+                "hazards" -> onExecuteBleCommand("hazards-toggle", emptyMap())
+                "sentry" -> onExecuteBleCommand("sentry-mode", mapOf("STATE" to if (sentryOn) "off" else "on"))
+                "honk" -> onExecuteBleCommand("honk", emptyMap())
+                "wake" -> onWakeVehicle()
+            }
+        }
+
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, HairlineBorder)
+            border = BorderStroke(1.dp, if (isReorderMode) S3xyCyan.copy(alpha = 0.6f) else HairlineBorder)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Primary row (always visible)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TeslaGridIconTile(
-                        label = stringResource(R.string.short_doors),
-                        active = !isLocked,
-                        enabled = activityStage == null,
-                        activeColor = TeslaCrimson,
-                        onClick = { if (isLocked) onUnlockWithBiometric() else onLock() },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(
-                            imageVector = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(22.dp)
+                if (isReorderMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reorder_hint),
+                            fontSize = 11.sp,
+                            color = S3xyCyan,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
-                    }
-                    TeslaGridIconTile(
-                        label = stringResource(R.string.short_climate),
-                        active = isClimateOn,
-                        enabled = activityStage == null,
-                        activeColor = EmeraldNominal,
-                        onClick = {
-                            onExecuteBleCommand(if (isClimateOn) "climate-off" else "climate-on", emptyMap())
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(Icons.Rounded.AcUnit, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-                    }
-                    TeslaGridIconTile(
-                        label = stringResource(R.string.short_vent),
-                        active = vehicleSnapshot.areWindowsOpen == true,
-                        enabled = activityStage == null,
-                        activeColor = TeslaCrimson,
-                        onClick = {
-                            val cmd = if (vehicleSnapshot.areWindowsOpen == true) "windows-close" else "windows-vent"
-                            onExecuteBleCommand(cmd, emptyMap())
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        WindowIcon(tint = tint, vented = vehicleSnapshot.areWindowsOpen == true, modifier = Modifier.size(22.dp))
-                    }
-                    TeslaGridIconTile(
-                        label = stringResource(R.string.short_flash),
-                        active = headlightsLit,
-                        enabled = activityStage == null,
-                        activeColor = TeslaCrimson,
-                        onClick = { onExecuteBleCommand("flash-lights", emptyMap()) },
-                        modifier = Modifier.weight(1f)
-                    ) { tint ->
-                        Icon(Icons.Rounded.LightMode, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                        Surface(
+                            color = S3xyCyan.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { isReorderMode = false }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Check, null, tint = S3xyCyan, modifier = Modifier.size(14.dp))
+                                Text(stringResource(R.string.reorder_done), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = S3xyCyan)
+                            }
+                        }
                     }
                 }
 
-                // Expanded rows (Frunk, Trunk, Port, Wake / Windows Close, Honk, Sentry, Heating)
-                AnimatedVisibility(visible = quickControlsExpanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_frunk),
-                                active = closureState.frunkOpen,
-                                enabled = activityStage == null,
-                                activeColor = TeslaCrimson,
-                                onClick = onFrunkWithBiometric,
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                FrunkIcon(tint = tint, modifier = Modifier.size(23.dp))
-                            }
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_trunk),
-                                active = closureState.trunkOpen,
-                                enabled = activityStage == null,
-                                activeColor = TeslaCrimson,
-                                onClick = {
-                                    if (closureState.trunkOpen) {
-                                        onExecuteBleCommand("trunk-close", emptyMap())
-                                    } else {
-                                        onTrunkWithBiometric()
+                // Collapsed Mode: 5 Pure Icons in a single horizontal row (ZERO text labels)
+                if (!quickControlsExpanded) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        orderedControlIds.take(5).forEachIndexed { idx, id ->
+                            val active = isControlActive(id)
+                            val accent = activeAccent(id)
+                            Surface(
+                                color = if (active) accent.copy(alpha = 0.18f) else SurfaceElevated,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = when {
+                                        isReorderMode -> S3xyCyan.copy(alpha = 0.55f)
+                                        active -> accent.copy(alpha = 0.65f)
+                                        else -> HairlineBorder
                                     }
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                TrunkIcon(tint = tint, closedMode = false, modifier = Modifier.size(23.dp))
-                            }
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_port),
-                                active = closureState.chargePortOpen || isCharging,
-                                enabled = activityStage == null,
-                                activeColor = if (isCharging) EmeraldNominal else TeslaCrimson,
-                                onClick = {
-                                    val cmd = if (closureState.chargePortOpen) "charge-port-close" else "charge-port-open"
-                                    onExecuteBleCommand(cmd, emptyMap())
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                ChargePortIcon(tint = tint, modifier = Modifier.size(22.dp))
-                            }
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_wake),
-                                active = closureState.isAwake,
-                                enabled = activityStage == null,
-                                activeColor = EmeraldNominal,
-                                onClick = onWakeVehicle,
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_win_close),
-                                active = false,
-                                enabled = activityStage == null,
-                                onClick = { onExecuteBleCommand("windows-close", emptyMap()) },
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                WindowIcon(tint = tint, vented = false, modifier = Modifier.size(22.dp))
-                            }
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_honk),
-                                active = false,
-                                enabled = activityStage == null,
-                                onClick = { onExecuteBleCommand("honk", emptyMap()) },
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-                            }
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_sentry),
-                                active = sentryOn,
-                                enabled = activityStage == null,
-                                activeColor = TeslaCrimson,
-                                onClick = {
-                                    onExecuteBleCommand("sentry-mode", mapOf("STATE" to if (sentryOn) "off" else "on"))
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-                            }
-                            TeslaGridIconTile(
-                                label = stringResource(R.string.short_hazard),
-                                active = false,
-                                enabled = activityStage == null,
-                                onClick = { onExecuteBleCommand("flash-lights", emptyMap()) },
-                                modifier = Modifier.weight(1f)
-                            ) { tint ->
-                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isReorderMode) {
+                                                swapControl(idx, (idx + 1) % orderedControlIds.size)
+                                            } else {
+                                                triggerControl(id)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            quickControlsExpanded = true
+                                            isReorderMode = true
+                                        }
+                                    )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    QuickControlIconContent(
+                                        id = id,
+                                        tint = if (active) accent else TextPrimary,
+                                        sizeDp = 24
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // Expand/Collapse handle
+                // Expanded Mode: 3-column grid with icons + FULL unclipped Georgian/English labels + reorder controls
+                AnimatedVisibility(visible = quickControlsExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        orderedControlIds.chunked(3).forEachIndexed { rowIdx, rowIds ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowIds.forEachIndexed { colIdx, id ->
+                                    val globalIdx = rowIdx * 3 + colIdx
+                                    val active = isControlActive(id)
+                                    val accent = activeAccent(id)
+                                    val inPrimaryFive = globalIdx < 5
+                                    Surface(
+                                        color = if (active) accent.copy(alpha = 0.16f) else SurfaceElevated,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = when {
+                                                isReorderMode && inPrimaryFive -> S3xyCyan.copy(alpha = 0.65f)
+                                                isReorderMode -> HairlineBorder
+                                                active -> accent.copy(alpha = 0.65f)
+                                                else -> HairlineBorder
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    if (!isReorderMode) triggerControl(id)
+                                                },
+                                                onLongClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    isReorderMode = !isReorderMode
+                                                }
+                                            )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            QuickControlIconContent(
+                                                id = id,
+                                                tint = if (active) accent else TextPrimary,
+                                                sizeDp = 22
+                                            )
+                                            Text(
+                                                text = quickControlLabel(id),
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (active) accent else TextPrimary,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 2
+                                            )
+                                            if (isReorderMode) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    IconButton(
+                                                        onClick = { swapControl(globalIdx, globalIdx - 1) },
+                                                        enabled = globalIdx > 0,
+                                                        modifier = Modifier.size(24.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.ArrowBack, null, tint = if (globalIdx > 0) S3xyCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(14.dp))
+                                                    }
+                                                    Text(
+                                                        text = "${globalIdx + 1}",
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 10.sp,
+                                                        color = if (inPrimaryFive) S3xyCyan else TextSecondary
+                                                    )
+                                                    IconButton(
+                                                        onClick = { swapControl(globalIdx, globalIdx + 1) },
+                                                        enabled = globalIdx < orderedControlIds.lastIndex,
+                                                        modifier = Modifier.size(24.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.ArrowForward, null, tint = if (globalIdx < orderedControlIds.lastIndex) S3xyCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(14.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                repeat(3 - rowIds.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Expand / Collapse Handle
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { quickControlsExpanded = !quickControlsExpanded }
-                        .padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.Center
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            quickControlsExpanded = !quickControlsExpanded
+                            if (!quickControlsExpanded) isReorderMode = false
+                        }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(
+                        text = stringResource(if (quickControlsExpanded) R.string.hide_commands else R.string.more_commands),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
                     Icon(
                         imageVector = if (quickControlsExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
                         tint = TextSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

@@ -19,6 +19,7 @@ export interface BleFrameLogEntry {
 
 interface ProtocolInspectorPanelProps {
   locale: AppLocale;
+  serverBaseUrl?: string;
   bleLogs: BleFrameLogEntry[];
   serverLogs: ServerUploadLogEntry[];
   telemetryPayload: VehicleTelemetryPayload;
@@ -32,6 +33,7 @@ interface ProtocolInspectorPanelProps {
 
 export const ProtocolInspectorPanel: React.FC<ProtocolInspectorPanelProps> = ({
   locale,
+  serverBaseUrl = TESLAMEDIA_BASE_URL,
   bleLogs,
   serverLogs,
   telemetryPayload,
@@ -43,7 +45,7 @@ export const ProtocolInspectorPanel: React.FC<ProtocolInspectorPanelProps> = ({
   enrolledKeyFingerprint,
 }) => {
   const t = STRINGS[locale];
-  const uploadEndpoint = `${TESLAMEDIA_BASE_URL}/api/pair/vehicle`;
+  const uploadEndpoint = `${serverBaseUrl.replace(/\/+$/, '')}/api/pair/vehicle`;
   const maskedToken = pairToken
     ? `${pairToken.slice(0, 6)}••••${pairToken.slice(-4)}`
     : '—';

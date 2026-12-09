@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TeslaMedia</string>
+    <string name="app_name">S3XY Drive</string>
+    <string name="app_description">Smart BLE Telemetry, Remote Control &amp; Infotainment Companion for Tesla.</string>
 
     <!-- Navigation & Drawer -->
     <string name="nav_key">Vehicle</string>
@@ -9,10 +10,10 @@
     <string name="nav_telemetry">Status</string>
     <string name="nav_webshell">Media</string>
     <string name="nav_connection">BLE Key</string>
-    <string name="nav_qr_pair">TeslaMedia QR</string>
+    <string name="nav_qr_pair">S3XY QR</string>
     <string name="nav_settings">Settings</string>
     <string name="drawer_section_vehicle">VEHICLE</string>
-    <string name="drawer_section_services">TESLAMEDIA</string>
+    <string name="drawer_section_services">S3XY DRIVE</string>
     <string name="drawer_section_system">SYSTEM</string>
     <string name="ble_connected_short">BLE Online</string>
     <string name="ble_connecting_short">Connecting…</string>
@@ -60,7 +61,7 @@
     <string name="confirming_command">confirming…</string>
 
     <!-- Key & BLE -->
-    <string name="key_title">TeslaMedia</string>
+    <string name="key_title">S3XY Drive</string>
     <string name="vin_label">Vehicle VIN (17 chars)</string>
     <string name="vin_hint">e.g. 5YJ3E1EA1NF000001</string>
     <string name="ble_expected_name">Expected BLE name: %1$s</string>
@@ -138,14 +139,14 @@
     <string name="biometric_unlock_title">Confirm Vehicle Command</string>
     <string name="biometric_unlock_subtitle">Biometric or device credential verification required</string>
 
-    <!-- TeslaMedia QR Pairing & Server Upload -->
-    <string name="connect_teslamedia_title">Connect to TeslaMedia</string>
-    <string name="connect_teslamedia_subtitle">Point your camera at the QR code shown on your car browser screen to link live telemetry.</string>
+    <!-- S3XY Drive QR Pairing & Server Upload -->
+    <string name="connect_teslamedia_title">Connect to S3XY Drive</string>
+    <string name="connect_teslamedia_subtitle">Point your camera at the QR code shown on your car browser screen to link live telemetry and bi-directional account sync.</string>
     <string name="scan_qr_car_screen">Scan the QR on the car screen</string>
-    <string name="pairing_joining">Linking device with TeslaMedia…</string>
-    <string name="pairing_success">Connected to TeslaMedia (%1$s)</string>
+    <string name="pairing_joining">Linking device with S3XY Drive…</string>
+    <string name="pairing_success">Connected to S3XY Drive (%1$s)</string>
     <string name="pairing_expired_notice">Pairing expired - scan the QR again</string>
-    <string name="pairing_manual_hint">Or paste pairing URL from car screen</string>
+    <string name="pairing_manual_hint">Or paste pairing code / URL from car screen</string>
     <string name="pairing_manual_connect">Link Code</string>
     <string name="scan_qr_again">Scan QR Code</string>
     <string name="status_connected">Connected</string>
@@ -156,8 +157,8 @@
     <string name="last_upload_never">No uploads yet</string>
     <string name="send_now">Send now</string>
     <string name="disconnect_server">Disconnect</string>
-    <string name="upload_telemetry_toggle">Upload telemetry to TeslaMedia</string>
-    <string name="upload_telemetry_desc">Syncs live vehicle metrics over HTTPS while the foreground service is active.</string>
+    <string name="upload_telemetry_toggle">Upload telemetry to S3XY Drive</string>
+    <string name="upload_telemetry_desc">Syncs live vehicle metrics (including gear P/R/N/D) over HTTPS while the foreground service is active.</string>
     <string name="camera_permission_needed_qr">Camera permission is needed to scan the QR code on the car screen.</string>
 
     <!-- Sequential Onboarding & Permissions -->
@@ -225,7 +226,7 @@
     <string name="wake_and_sync">Wake &amp; Sync BLE</string>
 
     <!-- Settings & About & WebShell -->
-    <string name="settings_title">TeslaMedia Settings</string>
+    <string name="settings_title">S3XY Drive Settings</string>
     <string name="language_label">App Language</string>
     <string name="clear_cache_button">Clear WebView Cache</string>
     <string name="cache_cleared_notice">WebView cache cleared.</string>
@@ -233,15 +234,15 @@
     <string name="public_key_copied">Public key copied to clipboard.</string>
     <string name="reset_ble_key">Regenerate BLE Phone Key</string>
     <string name="app_version_label">App Version: %1$s</string>
-    <string name="about_section_title">About TeslaMedia</string>
+    <string name="about_section_title">About S3XY Drive</string>
     <string name="about_disclaimer">Unofficial app. Not affiliated with, endorsed by or sponsored by Tesla, Inc.</string>
     <string name="save_settings">Save Preferences</string>
     <string name="settings_saved_banner">Saved cleanly.</string>
     <string name="sign_out">Wipe Data &amp; Reset</string>
-    <string name="service_notification_title">TeslaMedia BLE Service Active</string>
+    <string name="service_notification_title">S3XY Drive BLE Service Active</string>
     <string name="service_notification_text">BLE Phone Key &amp; live telemetry monitor</string>
-    <string name="webshell_loading">Loading TeslaMedia…</string>
-    <string name="webshell_offline_title">Unable to reach TeslaMedia</string>
+    <string name="webshell_loading">Loading S3XY Drive…</string>
+    <string name="webshell_offline_title">Unable to reach S3XY Drive</string>
     <string name="webshell_offline_desc">Check your internet connection and try again.</string>
     <string name="webshell_retry">Retry</string>
 
@@ -278,4 +279,21 @@
     <string name="filter_all_networks">All Networks</string>
     <string name="filter_fast">Fast 50kW+</string>
     <string name="filter_ultra">Ultra 100kW+</string>
+
+    <!-- S3XY Drive Quick Controls, Reorder, Server Base URL, Google Sync & ETA -->
+    <string name="short_mirrors">Mirrors</string>
+    <string name="short_fog_lights">Fog Lights</string>
+    <string name="more_commands">More Commands</string>
+    <string name="hide_commands">Collapse</string>
+    <string name="reorder_hint">Long-press any control to reorder. First 5 appear on the quick bar.</string>
+    <string name="reorder_done">Done</string>
+    <string name="server_base_url_label">Server Base URL</string>
+    <string name="server_base_url_hint">https://teslamedia.onrender.com</string>
+    <string name="server_base_url_reset">Default</string>
+    <string name="google_sync_title">Google Account Bi-Directional Sync</string>
+    <string name="google_sync_desc">Keeps quick controls order &amp; identity synced between car browser and phone.</string>
+    <string name="drive_safety_alert">Safety Warning (%1$s): Open closure detected (%2$s)</string>
+    <string name="eta_hours_minutes">%1$dh %2$dm</string>
+    <string name="eta_hours_only">%1$dh</string>
+    <string name="eta_minutes_only">%1$dm</string>
 </resources>

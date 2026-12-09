@@ -1,4 +1,4 @@
-import { LatLngPoint, TeslaModelId } from '../../lib/teslaProtocol';
+import { LatLngPoint, QuickControlId, TeslaModelId, VehicleGear } from '../../lib/teslaProtocol';
 
 export type PhoneScreen =
   | 'vehicle'
@@ -28,10 +28,20 @@ export interface SeatHeaterState {
   rr: number;
 }
 
+export interface SyncedGoogleAccount {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL?: string | null;
+}
+
 export interface SimulatorState {
   modelId: TeslaModelId;
   paintId: string;
   vin: string;
+  serverBaseUrl: string;
+  quickControlsOrder: QuickControlId[];
+  googleAccount: SyncedGoogleAccount | null;
   passivePhoneKey: boolean;
   requireBiometrics: boolean;
   pairStatus: PairStatus;
@@ -52,9 +62,17 @@ export interface SimulatorState {
   scheduledChargeEnabled: boolean;
   scheduledChargeTime: string;
   windowsVented: boolean;
+  windowPositionPct: number;
+  mirrorsFolded: boolean;
+  steeringAngleDeg: number;
+  gear: VehicleGear;
   chargePortOpen: boolean;
   chargePortHeaterOn: boolean;
   sentryOn: boolean;
+  headlightsOn: boolean;
+  fogLightsOn: boolean;
+  taillightsOn: boolean;
+  brakePressed: boolean;
   hazardsOn: boolean;
   lightsFlashing: boolean;
   vehicleLocation: LatLngPoint;

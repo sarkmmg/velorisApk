@@ -69,10 +69,19 @@ const HeatWavesIcon: React.FC<{ active: boolean; level?: number }> = ({
   );
 };
 
-const SteeringHeatIcon: React.FC<{ active: boolean }> = ({ active }) => {
+const SteeringHeatIcon: React.FC<{ active: boolean; angleDeg?: number }> = ({
+  active,
+  angleDeg = 0,
+}) => {
   const strokeColor = active ? '#fca5a5' : '#e4e4e7';
   return (
-    <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" aria-hidden="true">
+    <svg
+      viewBox="0 0 24 24"
+      className="w-3.5 h-3.5 transition-transform duration-300 ease-out"
+      style={{ transform: `rotate(${angleDeg}deg)` }}
+      fill="none"
+      aria-hidden="true"
+    >
       <circle cx="12" cy="12" r="7.5" stroke={strokeColor} strokeWidth="2" />
       <circle cx="12" cy="12" r="2" fill={strokeColor} />
       <path d="M5 12h5M14 12h5M12 14v5" stroke={strokeColor} strokeWidth="1.9" strokeLinecap="round" />
@@ -151,7 +160,7 @@ export const ClimateTab: React.FC<ClimateTabProps> = ({
   const paintGlowHex = paint.id === 'quicksilver' ? '#94a3b8' : paint.hex;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 pb-6">
       {/* Photorealistic Top-Down Cabin Cutaway Stage */}
       <div className="relative overflow-hidden rounded-[26px] border border-zinc-800/90 bg-black shadow-2xl">
         {/* Top live Interior / Exterior floating telemetry pills */}
@@ -264,7 +273,10 @@ export const ClimateTab: React.FC<ClimateTabProps> = ({
                     : 'border-white/25 bg-black/60 hover:border-white/55'
                 }`}
               >
-                <SteeringHeatIcon active={simState.steeringWheelHeat} />
+                <SteeringHeatIcon
+                  active={simState.steeringWheelHeat}
+                  angleDeg={simState.steeringAngleDeg}
+                />
               </span>
             </button>
 
@@ -318,7 +330,7 @@ export const ClimateTab: React.FC<ClimateTabProps> = ({
         </div>
 
         {/* Sleek Glass Control Dock directly attached below cabin cutaway */}
-        <div className="relative z-20 -mt-2 rounded-t-[24px] border-t border-zinc-800/90 bg-[#121216]/95 px-3 pt-2.5 pb-4 space-y-3.5">
+        <div className="relative z-20 -mt-2 rounded-t-[24px] border-t border-zinc-800/90 bg-[#121216]/95 px-3 pt-2.5 pb-7 space-y-3.5">
           {/* Drag handle pill */}
           <div className="mx-auto h-1 w-10 rounded-full bg-zinc-700/80" />
 

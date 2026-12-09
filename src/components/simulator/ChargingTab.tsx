@@ -20,6 +20,7 @@ import chargingRoadsterImg from '../../assets/images/tesla_charging_roadster_179
 import { PaintedVehicleCanvas } from '../PaintedVehicleCanvas';
 import { AppLocale, STRINGS } from '../../lib/i18n';
 import {
+  formatChargeEta,
   isLowBatteryWarning,
   TeslaModelId,
   TeslaModelPreset,
@@ -375,8 +376,8 @@ export const ChargingTab: React.FC<ChargingTabProps> = ({
             </div>
             <div className="rounded-xl bg-[#141419] border border-zinc-800/90 p-2 text-center">
               <p className="text-[9px] text-zinc-500 truncate">{t.remaining}</p>
-              <p className="text-xs font-mono font-bold text-zinc-100 tabular-nums mt-0.5">
-                {telemetry.charging.minutesToFull ?? 0}m
+              <p className="text-[11px] font-mono font-bold text-zinc-100 tabular-nums mt-0.5 whitespace-nowrap">
+                {formatChargeEta(telemetry.charging.minutesToFull, locale)}
               </p>
             </div>
           </div>

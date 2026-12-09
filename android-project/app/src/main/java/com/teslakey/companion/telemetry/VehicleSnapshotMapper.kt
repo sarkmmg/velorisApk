@@ -123,6 +123,23 @@ object VehicleSnapshotMapper {
         val swVersion = software?.takeIf { it.hasVersion() }?.version?.substringBefore(" ")?.trim()
             ?.takeIf { it.isNotEmpty() } ?: fallback?.software
 
+        val shiftGear = drive?.takeIf { it.hasShiftState() }?.shiftState?.typeCase?.let { type ->
+            when (type) {
+                Vehicle.ShiftState.TypeCase.P -> "P"
+                Vehicle.ShiftState.TypeCase.R -> "R"
+                Vehicle.ShiftState.TypeCase.N -> "N"
+                Vehicle.ShiftState.TypeCase.D -> "D"
+                else -> null
+            }
+        } ?: fallback?.gear ?: "P"
+
+        val windowsOpenVal = snapshot.areWindowsOpen ?: fallback?.windowsOpen
+        val windowPctVal = when (windowsOpenVal) {
+            true -> fallback?.windowPositionPct?.takeIf { it > 0 } ?: 25
+            false -> 0
+            null -> fallback?.windowPositionPct
+        }
+
         val latestAt = listOfNotNull(
             snapshot.bodyUpdatedAtMillis,
             snapshot.categories.values.maxOfOrNull { it.atMillis }
@@ -130,6 +147,7 @@ object VehicleSnapshotMapper {
 
         return VehicleTelemetryPayload(
             vin = vin?.takeIf { it.isNotBlank() } ?: fallback?.vin,
+            gear = shiftGear,
             battery = battery,
             rangeKm = rangeKm,
             odometerKm = odometerKm,
@@ -143,7 +161,15 @@ object VehicleSnapshotMapper {
             frunkOpen = snapshot.isFrunkOpen ?: fallback?.frunkOpen,
             trunkOpen = snapshot.isTrunkOpen ?: fallback?.trunkOpen,
             chargePortOpen = snapshot.isChargePortOpen ?: fallback?.chargePortOpen,
-            windowsOpen = snapshot.areWindowsOpen ?: fallback?.windowsOpen,
+            windowsOpen = windowsOpenVal,
+            windowPositionPct = windowPctVal,
+            mirrorsFolded = fallback?.mirrorsFolded,
+            steeringAngleDeg = fallback?.steeringAngleDeg,
+            headlightsOn = fallback?.headlightsOn,
+            fogLightsOn = fallback?.fogLightsOn,
+            taillightsOn = fallback?.taillightsOn,
+            brakePressed = fallback?.brakePressed,
+            hazardsOn = fallback?.hazardsOn,
             asleep = snapshot.isAsleep ?: fallback?.asleep,
             tires = mergedTires,
             software = swVersion,
