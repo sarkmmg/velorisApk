@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -31,9 +34,27 @@ jobs:
             gradle assembleDebug --no-daemon --stacktrace
           fi
 
-      - name: Upload S3XY Drive APK
+      - name: Prepare APK file
+        run: |
+          APK_PATH=$(find android-project -path "*/outputs/apk/*.apk" -o -path "*/outputs/apk/*/*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "APK file not found!"
+            exit 1
+          fi
+          cp "$APK_PATH" S3XY-Drive.apk
+
+      - name: Upload S3XY Drive APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: S3XY-Drive-APK
-          path: android-project/**/build/outputs/apk/**/*.apk
+          path: S3XY-Drive.apk
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: S3XY Drive APK (Latest)
+          body: ავტომატურად აწყობილი S3XY Drive Android APK. დააჭირე ქვემოთ S3XY-Drive.apk-ს ჩამოსატვირთად.
+          files: S3XY-Drive.apk
+          make_latest: true
