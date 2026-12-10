@@ -100,6 +100,12 @@ class TeslaBleEngine(private val context: Context) {
     private val _discoveredCars = MutableStateFlow<List<DiscoveredTesla>>(emptyList())
     val discoveredCars: StateFlow<List<DiscoveredTesla>> = _discoveredCars.asStateFlow()
 
+    private val _nearbyBleCount = MutableStateFlow(0)
+    val nearbyBleCount: StateFlow<Int> = _nearbyBleCount.asStateFlow()
+
+    private val _showAllBleDevices = MutableStateFlow(false)
+    val showAllBleDevices: StateFlow<Boolean> = _showAllBleDevices.asStateFlow()
+
     private val _enrollmentState = MutableStateFlow(EnrollmentState.NOT_ENROLLED)
     val enrollmentState: StateFlow<EnrollmentState> = _enrollmentState.asStateFlow()
 
@@ -176,6 +182,14 @@ class TeslaBleEngine(private val context: Context) {
         }
     }
 
+    fun setShowAllBleDevices(showAll: Boolean) {
+        if (_showAllBleDevices.value == showAll) return
+        _showAllBleDevices.value = showAll
+        if (_connectionState.value == BleConnectionState.SCANNING) {
+            startScan(activeVin)
+        }
+    }
+
     fun startScan(vin: String) {
         setActiveVin(vin)
         if (!BlePermissions.canScan(context)) {
@@ -194,14 +208,33 @@ class TeslaBleEngine(private val context: Context) {
         scanJob?.cancel()
         _lastError.value = null
         _discoveredCars.value = emptyList()
+        _nearbyBleCount.value = 0
         _connectionState.value = BleConnectionState.SCANNING
 
         val expected = expectedLocalName(activeVin)
-        diagnosticsLog.info("Scanning for Tesla BLE devices${expected?.let { " (target $it)" } ?: ""}")
+        val includeAll = _showAllBleDevices.value
+        val seenRawAddresses = java.util.Collections.synchronizedSet(HashSet<String>())
+        diagnosticsLog.info("Scanning for Tesla BLE devices${expected?.let { " (target $it)" } ?: ""}${if (includeAll) " [ALL BLE]" else ""}")
 
         scanJob = scope.launch {
             try {
-                scanner.sightings(null).collect { sighting ->
+                val rememberedAddresses = buildSet {
+                    if (activeVin.isNotBlank()) {
+                        profileStore.find(activeVin)?.bleAddress?.let { add(it) }
+                    }
+                    profileStore.profiles.value.orEmpty().mapNotNull { it.bleAddress }.forEach { add(it) }
+                }
+
+                scanner.sightings(
+                    name = expected,
+                    includeAllNearby = includeAll,
+                    rememberedAddresses = rememberedAddresses,
+                    onRawPacket = { addr ->
+                        if (seenRawAddresses.add(addr.uppercase(Locale.US))) {
+                            _nearbyBleCount.value = seenRawAddresses.size
+                        }
+                    }
+                ).collect { sighting ->
                     val isMatch = expected != null && sighting.name.equals(expected, ignoreCase = true)
                     val entry = DiscoveredTesla(
                         device = sighting.device,
@@ -209,15 +242,37 @@ class TeslaBleEngine(private val context: Context) {
                         address = sighting.device.address,
                         rssi = sighting.rssi,
                         isExpectedVinMatch = isMatch,
-                        isConnectable = sighting.connectable
+                        isConnectable = sighting.connectable,
+                        isTeslaMatch = sighting.isTeslaMatch,
+                        alreadyConnected = sighting.alreadyConnected
                     )
                     if (isMatch) {
                         _currentRssi.value = sighting.rssi
                     }
                     _discoveredCars.update { list ->
-                        val updated = list.filterNot { it.address.equals(entry.address, ignoreCase = true) } + entry
+                        val existing = list.firstOrNull { it.address.equals(entry.address, ignoreCase = true) }
+                        val merged = if (existing != null) {
+                            val bestName = when {
+                                TeslaBle.isVehicleLocalName(entry.localName) -> entry.localName
+                                TeslaBle.isVehicleLocalName(existing.localName) -> existing.localName
+                                !entry.localName.startsWith("Tesla BLE (") && !entry.localName.startsWith("BLE ") -> entry.localName
+                                else -> existing.localName
+                            }
+                            val bestVinMatch = expected != null && bestName.equals(expected, ignoreCase = true)
+                            entry.copy(
+                                localName = bestName,
+                                isExpectedVinMatch = bestVinMatch || existing.isExpectedVinMatch,
+                                isTeslaMatch = existing.isTeslaMatch || entry.isTeslaMatch,
+                                alreadyConnected = existing.alreadyConnected || entry.alreadyConnected
+                            )
+                        } else {
+                            entry
+                        }
+                        val updated = list.filterNot { it.address.equals(entry.address, ignoreCase = true) } + merged
                         updated.sortedWith(
                             compareByDescending<DiscoveredTesla> { it.isExpectedVinMatch }
+                                .thenByDescending { it.isTeslaMatch }
+                                .thenByDescending { it.alreadyConnected }
                                 .thenByDescending { it.rssi }
                         )
                     }
@@ -244,6 +299,7 @@ class TeslaBleEngine(private val context: Context) {
         stopScan()
         _lastError.value = null
         scope.launch {
+            delay(150L)
             rememberVehicleAddress(targetVin, car.address)
             val ctrl = ensureController(targetVin)
             if (autoEnroll) {

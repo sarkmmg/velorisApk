@@ -121,11 +121,20 @@ internal class GattClient(
             if (operation(10.seconds) { g.discoverServices() } != BluetoothGatt.GATT_SUCCESS) {
                 throw LinkException(LinkFailure.CONNECTION_FAILED, "service discovery failed")
             }
-            val service = g.getService(SERVICE)
+            var service = g.getService(SERVICE)
+            if (service == null) {
+                log.warn("Tesla service 0x0211 not in initial GATT cache; refreshing cache and retrying discovery")
+                refreshGattCache(g)
+                kotlinx.coroutines.delay(300L)
+                if (operation(10.seconds) { g.discoverServices() } == BluetoothGatt.GATT_SUCCESS) {
+                    service = g.getService(SERVICE)
+                }
+            }
+            val resolvedService = service
                 ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "this device is not a Tesla vehicle")
-            toVehicle = service.getCharacteristic(TO_VEHICLE)
+            toVehicle = resolvedService.getCharacteristic(TO_VEHICLE)
                 ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "vehicle write characteristic missing")
-            val fromVehicle = service.getCharacteristic(FROM_VEHICLE)
+            val fromVehicle = resolvedService.getCharacteristic(FROM_VEHICLE)
                 ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "vehicle read characteristic missing")
             subscribe(g, fromVehicle)
             g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
@@ -215,6 +224,13 @@ internal class GattClient(
             runCatching { g.close() }
         }
         markClosed()
+    }
+
+    private fun refreshGattCache(g: BluetoothGatt) {
+        runCatching {
+            val method = g.javaClass.getMethod("refresh")
+            method.invoke(g)
+        }
     }
 
     private fun markClosed() {

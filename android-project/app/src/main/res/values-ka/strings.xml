@@ -68,6 +68,10 @@
     <string name="scan_vehicles">ძებნა</string>
     <string name="stop_scan">გაჩერება</string>
     <string name="scanning_status">მიმდინარეობს Tesla BLE მოწყობილობების ძებნა… დარწმუნდით, რომ ავტომობილი ახლოსაა და გაღვიძებულია.</string>
+    <string name="scanning_nearby_count">BLE აქტიურია · ნანახია %1$d მოწყობილობა, ვეძებთ Tesla-ს…</string>
+    <string name="scanning_tip_tesla_app">რჩევა: თუ მანქანას სძინავს ან Tesla-ს აპი გახსნილია, გააღეთ კარი/გააღვიძეთ მანქანა ან ჩართეთ «ყველა BLE მოწყობილობა».</string>
+    <string name="show_all_ble_devices">ყველა BLE მოწყობილობის ჩვენება</string>
+    <string name="ble_already_connected_phone">დაკავშირებულია ტელეფონთან</string>
     <string name="mac_address_label">ან დაუკავშირდით BLE MAC-ით</string>
     <string name="mac_address_hint">მაგ. 04:EE:03:EF:95:2C</string>
     <string name="toggle_mac_connect">MAC-ით დაკავშირება</string>

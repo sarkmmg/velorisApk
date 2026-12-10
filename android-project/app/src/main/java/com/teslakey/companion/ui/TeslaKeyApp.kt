@@ -144,6 +144,9 @@ fun TeslaKeyApp(
     isLocationRequiredAndOff: Boolean,
     connectionState: BleConnectionState,
     discoveredCars: List<DiscoveredTesla>,
+    nearbyBleCount: Int = 0,
+    showAllBleDevices: Boolean = false,
+    onToggleShowAllBle: (Boolean) -> Unit = {},
     enrollmentState: EnrollmentState,
     closureState: VehicleClosureState,
     activityStage: Stage?,
@@ -815,7 +818,10 @@ fun TeslaKeyApp(
                                 onConnectByMac = onConnectByMac,
                                 onDisconnect = onDisconnect,
                                 onRefreshSession = onRefreshSession,
-                                onEnrollKey = onEnrollKey
+                                onEnrollKey = onEnrollKey,
+                                nearbyBleCount = nearbyBleCount,
+                                showAllBleDevices = showAllBleDevices,
+                                onToggleShowAllBle = onToggleShowAllBle
                             )
                             TeslaKeyDestination.SETTINGS -> SettingsScreen(
                                 config = config,

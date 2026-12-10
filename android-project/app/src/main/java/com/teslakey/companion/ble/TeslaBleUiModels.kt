@@ -21,7 +21,9 @@ data class DiscoveredTesla(
     val address: String,
     val rssi: Int,
     val isExpectedVinMatch: Boolean,
-    val isConnectable: Boolean = true
+    val isConnectable: Boolean = true,
+    val isTeslaMatch: Boolean = true,
+    val alreadyConnected: Boolean = false
 )
 
 data class VehicleClosureState(

@@ -68,6 +68,10 @@
     <string name="scan_vehicles">Scan</string>
     <string name="stop_scan">Stop</string>
     <string name="scanning_status">Scanning for nearby Tesla BLE devices… Make sure your car is awake and within range.</string>
+    <string name="scanning_nearby_count">BLE active · %1$d nearby devices detected, looking for Tesla…</string>
+    <string name="scanning_tip_tesla_app">Tip: If the official Tesla app is running or the car is asleep, open a door/wake the car, or toggle "Show all BLE devices" below.</string>
+    <string name="show_all_ble_devices">Show all nearby BLE devices</string>
+    <string name="ble_already_connected_phone">Connected on phone</string>
     <string name="mac_address_label">Or connect directly by BLE MAC</string>
     <string name="mac_address_hint">e.g. 04:EE:03:EF:95:2C</string>
     <string name="toggle_mac_connect">Connect by MAC</string>

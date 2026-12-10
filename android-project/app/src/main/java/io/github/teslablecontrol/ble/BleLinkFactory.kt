@@ -48,9 +48,17 @@ class BleLinkFactory(
         val sighting = scanner.find(vin, 16.seconds)
             ?: throw LinkException(LinkFailure.NOT_FOUND, "the car wasn't found nearby")
         if (!sighting.connectable) {
-            throw LinkException(LinkFailure.TOO_MANY_CONNECTIONS, "the car already has the maximum number of Bluetooth connections")
+            log.warn("Advertisement reported non-connectable; still attempting GATT link in case this phone is already connected")
         }
-        val transport = connectWithRetry(sighting.device)
+        delay(150.milliseconds)
+        val transport = try {
+            connectWithRetry(sighting.device)
+        } catch (e: LinkException) {
+            if (!sighting.connectable) {
+                throw LinkException(LinkFailure.TOO_MANY_CONNECTIONS, "the car already has the maximum number of Bluetooth connections", e)
+            }
+            throw e
+        }
         rememberAddress(vin, sighting.device.address)
         return transport
     }

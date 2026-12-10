@@ -28,6 +28,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,7 +83,10 @@ fun ConnectionScreen(
     onConnectByMac: (String) -> Unit,
     onDisconnect: () -> Unit,
     onRefreshSession: () -> Unit,
-    onEnrollKey: () -> Unit
+    onEnrollKey: () -> Unit,
+    nearbyBleCount: Int = 0,
+    showAllBleDevices: Boolean = false,
+    onToggleShowAllBle: (Boolean) -> Unit = {}
 ) {
     val vinInfo = VinUtils.parseVinInfo(vin)
     val isBleSupported = vinInfo?.isBlePhoneKeySupported != false
@@ -292,6 +297,23 @@ fun ConnectionScreen(
                     }
                 }
                 if (connectionState != BleConnectionState.CONNECTED) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.show_all_ble_devices),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        Switch(
+                            checked = showAllBleDevices,
+                            onCheckedChange = onToggleShowAllBle,
+                            colors = SwitchDefaults.colors(checkedTrackColor = TeslaCrimson)
+                        )
+                    }
                     if (!showMacConnect && macInput.isEmpty()) {
                         TextButton(
                             onClick = { showMacConnect = true },
@@ -338,21 +360,35 @@ fun ConnectionScreen(
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.4f))
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                        color = TeslaCrimson
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = TeslaCrimson
+                        )
+                        Text(
+                            text = if (nearbyBleCount > 0) {
+                                stringResource(R.string.scanning_nearby_count, nearbyBleCount)
+                            } else {
+                                stringResource(R.string.scanning_status)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary
+                        )
+                    }
                     Text(
-                        text = stringResource(R.string.scanning_status),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = stringResource(R.string.scanning_tip_tesla_app),
+                        style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
                 }
@@ -420,11 +456,16 @@ fun ConnectionScreen(
                                     }
                                 }
                             }
+                            val connectedOnPhoneLabel = stringResource(R.string.ble_already_connected_phone)
                             Text(
-                                text = "${car.address} · ${car.rssi} dBm",
+                                text = if (car.alreadyConnected) {
+                                    "${car.address} · ${car.rssi} dBm · $connectedOnPhoneLabel"
+                                } else {
+                                    "${car.address} · ${car.rssi} dBm"
+                                },
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
-                                color = if (highlighted) TextPrimary else TextSecondary
+                                color = if (highlighted || car.alreadyConnected) TextPrimary else TextSecondary
                             )
                             Button(
                                 onClick = {
