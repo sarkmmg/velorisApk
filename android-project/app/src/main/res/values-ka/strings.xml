@@ -163,7 +163,7 @@
     <string name="disconnect_server">გათიშვა</string>
     <string name="upload_telemetry_toggle">ტელემეტრიის სინქრონიზაცია Firebase RTDB-ზე</string>
     <string name="upload_telemetry_desc">ინახავს ცოცხალ მონაცემებს თითოეული VIN-ისთვის (/vehicles/{VIN}/telemetry) ფონურ რეჟიმში.</string>
-    <string name="camera_permission_needed_qr">?pairPin QR კოდის დასასკანერებლად საჭიროა კამერის ნებართვა.</string>
+    <string name="camera_permission_needed_qr">QR კოდის დასასკანერებლად საჭიროა კამერის ნებართვა.</string>
 
     <!-- ნებართვების ნაბიჯ-ნაბიჯ გაშვება -->
     <string name="onboarding_title">ნებართვების დაყენება</string>
