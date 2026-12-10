@@ -1,7 +1,9 @@
 package com.teslakey.companion.server
 
-import com.teslakey.companion.data.PairStatus
+import com.teslakey.companion.data.ActivePairingPin
+import com.teslakey.companion.data.MediaHistoryRecord
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.data.TrustedDeviceRecord
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -15,8 +17,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 data class TeslaMediaUploadState(
-    val pairStatus: PairStatus = PairStatus.NOT_CONNECTED,
-    val pairCode: String = "",
+    val userKey: String = "",
+    val activeVin: String = "",
+    val isTrusted: Boolean = true,
+    val trustedDevices: List<TrustedDeviceRecord> = emptyList(),
+    val activePairingPin: ActivePairingPin? = null,
+    val globalDefaultTheme: String = SecurePrefsRepository.THEME_S3XY,
     val uploadEnabled: Boolean = true,
     val isUploading: Boolean = false,
     val lastSuccessEpochMs: Long = 0L,
@@ -24,10 +30,11 @@ data class TeslaMediaUploadState(
 )
 
 /**
- * Conflated latest-snapshot uploader for TeslaMedia.
- * - Retains only the most recent vehicle snapshot on transient failures.
- * - Uses exponential backoff capped at 5 minutes on network errors.
- * - Stops immediately on HTTP 401 and prompts re-pairing ("Pairing expired - scan the QR again").
+ * Conflated latest-snapshot Firebase RTDB uploader & permanent account sync manager.
+ * - Writes telemetry to /teslamedia/{userKey}/vehicles/{VIN}/telemetry.json
+ * - Registers this phone permanently in /teslamedia/{userKey}/devices/{deviceId}.json
+ * - Manages 4-digit one-time PIN creation & redemption via /teslamedia/_pairingPins/{pin}.json
+ * - Reads/writes /teslamedia/_globalConfig/defaultTheme (write restricted to sarkmmg)
  */
 class TeslaMediaUploader(
     private val prefs: SecurePrefsRepository,
@@ -37,8 +44,10 @@ class TeslaMediaUploader(
     private val initialConfig = prefs.loadBridgeConfig()
     private val _state = MutableStateFlow(
         TeslaMediaUploadState(
-            pairStatus = initialConfig.pairStatus,
-            pairCode = initialConfig.pairCode,
+            userKey = initialConfig.userKey,
+            activeVin = initialConfig.vin,
+            isTrusted = true,
+            globalDefaultTheme = initialConfig.globalDefaultTheme,
             uploadEnabled = initialConfig.uploadTelemetryEnabled,
             lastSuccessEpochMs = initialConfig.lastUploadEpochMs,
             lastError = initialConfig.lastUploadError.takeIf { it.isNotBlank() }
@@ -53,12 +62,19 @@ class TeslaMediaUploader(
     private var nextAllowedAttemptMs = 0L
     private var workerJob: Job? = null
 
+    init {
+        scope.launch {
+            bootstrapPermanentSession()
+        }
+    }
+
     fun refreshFromPrefs() {
         val cfg = prefs.loadBridgeConfig()
         _state.update {
             it.copy(
-                pairStatus = cfg.pairStatus,
-                pairCode = cfg.pairCode,
+                userKey = cfg.userKey,
+                activeVin = cfg.vin,
+                globalDefaultTheme = cfg.globalDefaultTheme,
                 uploadEnabled = cfg.uploadTelemetryEnabled,
                 lastSuccessEpochMs = cfg.lastUploadEpochMs,
                 lastError = cfg.lastUploadError.takeIf { e -> e.isNotBlank() }
@@ -66,50 +82,164 @@ class TeslaMediaUploader(
         }
     }
 
-    suspend fun pairWithQrUrl(rawQr: String): PairJoinResult {
-        return when (val parsed = TeslaMediaServerClient.parsePairingQrUrl(rawQr)) {
-            is QrParseResult.MissingKey, is QrParseResult.Invalid -> {
-                PairJoinResult.Error("Scan the QR on the car screen")
+    suspend fun bootstrapPermanentSession() {
+        val cfg = prefs.loadBridgeConfig()
+        val deviceRecord = TrustedDeviceRecord(
+            deviceId = cfg.deviceId,
+            label = prefs.defaultDeviceLabel(),
+            trusted = true,
+            lastSeen = System.currentTimeMillis()
+        )
+        client.registerTrustedDevice(cfg.userKey, deviceRecord)
+        if (cfg.googleAccountEmail.isNotBlank()) {
+            client.syncProfile(cfg.userKey, cfg.googleAccountEmail)
+        }
+        val remoteDevices = client.fetchTrustedDevices(cfg.userKey)
+        val remoteTheme = client.fetchGlobalDefaultTheme()
+        if (remoteTheme != null) {
+            prefs.saveGlobalDefaultTheme(remoteTheme)
+        }
+        _state.update {
+            it.copy(
+                userKey = cfg.userKey,
+                activeVin = cfg.vin,
+                trustedDevices = if (remoteDevices.isNotEmpty()) remoteDevices else listOf(deviceRecord),
+                globalDefaultTheme = remoteTheme ?: cfg.globalDefaultTheme
+            )
+        }
+    }
+
+    suspend fun generatePairingPin(): Pair<ActivePairingPin?, String?> {
+        val cfg = prefs.loadBridgeConfig()
+        val (pinObj, err) = client.createPairingPin(cfg.userKey, cfg.serverBaseUrl)
+        if (pinObj != null) {
+            _state.update { it.copy(activePairingPin = pinObj, lastError = null) }
+        } else if (!err.isNullOrBlank()) {
+            _state.update { it.copy(lastError = err) }
+        }
+        return pinObj to err
+    }
+
+    suspend fun redeemPinOrQr(rawInput: String): PinRedeemResult {
+        val res = client.redeemPairingPin(rawInput)
+        if (res is PinRedeemResult.Success) {
+            val updatedCfg = prefs.saveLinkedUserKey(res.userKey)
+            val deviceRecord = TrustedDeviceRecord(
+                deviceId = updatedCfg.deviceId,
+                label = prefs.defaultDeviceLabel(),
+                trusted = true,
+                lastSeen = System.currentTimeMillis()
+            )
+            client.registerTrustedDevice(res.userKey, deviceRecord)
+            val devices = client.fetchTrustedDevices(res.userKey)
+            _state.update {
+                it.copy(
+                    userKey = updatedCfg.userKey,
+                    isTrusted = true,
+                    trustedDevices = if (devices.isNotEmpty()) devices else listOf(deviceRecord),
+                    lastError = null
+                )
             }
-            is QrParseResult.Valid -> {
-                val cfg = prefs.loadBridgeConfig()
-                val deviceId = prefs.getOrCreateDeviceId()
-                when (
-                    val joined = client.joinPairing(
-                        code = parsed.code,
-                        key = parsed.key,
-                        deviceId = deviceId,
-                        serverBaseUrl = cfg.serverBaseUrl,
-                        accountEmail = cfg.googleAccountEmail,
-                        accountName = cfg.googleAccountName
-                    )
-                ) {
-                    is PairJoinResult.Success -> {
-                        prefs.savePairing(
-                            code = joined.code,
-                            token = joined.token,
-                            googleEmail = joined.syncedEmail,
-                            googleName = joined.syncedName
-                        )
-                        backoffIndex = 0
-                        nextAllowedAttemptMs = 0L
-                        _state.update {
-                            it.copy(
-                                pairStatus = PairStatus.CONNECTED,
-                                pairCode = joined.code,
-                                uploadEnabled = true,
-                                lastError = null
-                            )
-                        }
-                        if (latestPending != null) {
-                            triggerUploadLoop(immediate = true)
-                        }
-                        joined
-                    }
-                    is PairJoinResult.Error -> joined
-                }
+            if (latestPending != null) {
+                triggerUploadLoop(immediate = true)
             }
         }
+        return res
+    }
+
+    suspend fun refreshTrustedDevices() {
+        val cfg = prefs.loadBridgeConfig()
+        val devices = client.fetchTrustedDevices(cfg.userKey)
+        _state.update { it.copy(userKey = cfg.userKey, trustedDevices = devices) }
+    }
+
+    suspend fun disconnectTrustedDevice(targetDeviceId: String): RtdbWriteResult {
+        val cfg = prefs.loadBridgeConfig()
+        val res = client.removeTrustedDevice(cfg.userKey, targetDeviceId)
+        val remaining = _state.value.trustedDevices.filterNot { it.deviceId == targetDeviceId }
+        if (targetDeviceId == cfg.deviceId) {
+            val fallbackCfg = prefs.signOutAccount()
+            _state.update {
+                it.copy(
+                    userKey = fallbackCfg.userKey,
+                    trustedDevices = remaining,
+                    activePairingPin = null
+                )
+            }
+        } else {
+            _state.update { it.copy(trustedDevices = remaining) }
+        }
+        return res
+    }
+
+    fun syncAccountAndSettings(language: String) {
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            client.syncProfile(cfg.userKey, cfg.googleAccountEmail)
+            client.syncUserSettings(
+                userKey = cfg.userKey,
+                theme = cfg.effectiveTheme,
+                language = language,
+                quickControlsOrder = cfg.quickControlsOrder
+            )
+            val deviceRecord = TrustedDeviceRecord(
+                deviceId = cfg.deviceId,
+                label = prefs.defaultDeviceLabel(),
+                trusted = true,
+                lastSeen = System.currentTimeMillis()
+            )
+            client.registerTrustedDevice(cfg.userKey, deviceRecord)
+            val devices = client.fetchTrustedDevices(cfg.userKey)
+            _state.update {
+                it.copy(
+                    userKey = cfg.userKey,
+                    activeVin = cfg.vin,
+                    trustedDevices = if (devices.isNotEmpty()) devices else listOf(deviceRecord)
+                )
+            }
+        }
+    }
+
+    fun syncActiveVehicleSettings() {
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            if (cfg.vin.isBlank()) return@launch
+            client.syncVehicleSettings(
+                userKey = cfg.userKey,
+                vin = cfg.vin,
+                model = cfg.vehicleModelId.ifBlank { "model_y" },
+                paintColor = cfg.vehiclePaintHex,
+                tpmsMinBar = cfg.tpmsMinBar
+            )
+        }
+    }
+
+    fun logRemoteCommand(command: String) {
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            if (cfg.vin.isBlank()) return@launch
+            client.pushVehicleCommand(cfg.userKey, cfg.vin, command, cfg.deviceId)
+        }
+    }
+
+    fun syncMediaHistory(items: List<MediaHistoryRecord>) {
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            client.syncHistory(cfg.userKey, items)
+        }
+    }
+
+    suspend fun updateGlobalDefaultTheme(theme: String): RtdbWriteResult {
+        val cfg = prefs.loadBridgeConfig()
+        val res = client.writeGlobalDefaultTheme(cfg.userKey, theme)
+        if (res is RtdbWriteResult.Success) {
+            val normalized = SecurePrefsRepository.normalizeThemeMode(theme)
+            prefs.saveGlobalDefaultTheme(normalized)
+            _state.update { it.copy(globalDefaultTheme = normalized, lastError = null) }
+        } else if (res is RtdbWriteResult.Error) {
+            _state.update { it.copy(lastError = res.message) }
+        }
+        return res
     }
 
     fun setUploadEnabled(enabled: Boolean) {
@@ -120,30 +250,10 @@ class TeslaMediaUploader(
         }
     }
 
-    fun disconnect() {
-        workerJob?.cancel()
-        workerJob = null
-        latestPending = null
-        backoffIndex = 0
-        nextAllowedAttemptMs = 0L
-        prefs.clearPairing(expired = false, errorMessage = "")
-        _state.update {
-            it.copy(
-                pairStatus = PairStatus.NOT_CONNECTED,
-                pairCode = "",
-                isUploading = false,
-                lastSuccessEpochMs = 0L,
-                lastError = null
-            )
-        }
-    }
-
     fun submitSnapshot(payload: VehicleTelemetryPayload, immediate: Boolean = false) {
         latestPending = payload
         val cfg = prefs.loadBridgeConfig()
-        if (cfg.pairStatus != PairStatus.CONNECTED || cfg.pairToken.isBlank() || !cfg.uploadTelemetryEnabled) {
-            return
-        }
+        if (!cfg.uploadTelemetryEnabled) return
         triggerUploadLoop(immediate = immediate)
     }
 
@@ -153,10 +263,6 @@ class TeslaMediaUploader(
         }
         backoffIndex = 0
         nextAllowedAttemptMs = 0L
-        val cfg = prefs.loadBridgeConfig()
-        if (cfg.pairStatus != PairStatus.CONNECTED || cfg.pairToken.isBlank()) {
-            return
-        }
         if (latestPending == null) return
         triggerUploadLoop(immediate = true)
     }
@@ -175,12 +281,7 @@ class TeslaMediaUploader(
         workerJob = scope.launch {
             while (true) {
                 val cfg = prefs.loadBridgeConfig()
-                if (cfg.pairStatus != PairStatus.CONNECTED ||
-                    cfg.pairToken.isBlank() ||
-                    !cfg.uploadTelemetryEnabled
-                ) {
-                    break
-                }
+                if (!cfg.uploadTelemetryEnabled) break
 
                 val now = System.currentTimeMillis()
                 if (now < nextAllowedAttemptMs) {
@@ -192,47 +293,31 @@ class TeslaMediaUploader(
                     latestPending.also { latestPending = null }
                 } ?: break
 
-                _state.update { it.copy(isUploading = true) }
+                val targetVin = SecurePrefsRepository.sanitizeVinKey(snapshot.vin ?: cfg.vin)
+                    .ifEmpty { "DEFAULT_VEHICLE" }
+
+                _state.update { it.copy(isUploading = true, userKey = cfg.userKey, activeVin = targetVin) }
                 val res = client.uploadVehicleTelemetry(
-                    code = cfg.pairCode,
-                    token = cfg.pairToken,
-                    payload = snapshot,
-                    serverBaseUrl = cfg.serverBaseUrl
+                    userKey = cfg.userKey,
+                    vin = targetVin,
+                    payload = snapshot
                 )
                 _state.update { it.copy(isUploading = false) }
 
                 when (res) {
-                    is VehicleUploadResult.Success -> {
+                    is RtdbWriteResult.Success -> {
                         val okAt = System.currentTimeMillis()
                         backoffIndex = 0
                         nextAllowedAttemptMs = 0L
                         prefs.recordUploadSuccess(okAt)
                         _state.update {
                             it.copy(
-                                pairStatus = PairStatus.CONNECTED,
                                 lastSuccessEpochMs = okAt,
                                 lastError = null
                             )
                         }
                     }
-                    is VehicleUploadResult.Unauthorized -> {
-                        // Stop uploading immediately on 401 until re-paired
-                        queueLock.withLock { latestPending = null }
-                        prefs.recordUploadError(res.message, expired = true)
-                        _state.update {
-                            it.copy(
-                                pairStatus = PairStatus.EXPIRED,
-                                lastError = res.message
-                            )
-                        }
-                        break
-                    }
-                    is VehicleUploadResult.BadRequest -> {
-                        prefs.recordUploadError(res.message, expired = false)
-                        _state.update { it.copy(lastError = res.message) }
-                    }
-                    is VehicleUploadResult.NetworkError -> {
-                        // Keep only the latest snapshot (if a newer arrived during upload, keep it; else restore this one)
+                    is RtdbWriteResult.Error -> {
                         queueLock.withLock {
                             if (latestPending == null) {
                                 latestPending = snapshot
@@ -241,7 +326,7 @@ class TeslaMediaUploader(
                         val delayMs = BACKOFF_STEPS_MS[backoffIndex.coerceAtMost(BACKOFF_STEPS_MS.lastIndex)]
                         backoffIndex = (backoffIndex + 1).coerceAtMost(BACKOFF_STEPS_MS.lastIndex)
                         nextAllowedAttemptMs = System.currentTimeMillis() + delayMs
-                        prefs.recordUploadError(res.message, expired = false)
+                        prefs.recordUploadError(res.message)
                         _state.update { it.copy(lastError = res.message) }
                     }
                 }
@@ -256,7 +341,7 @@ class TeslaMediaUploader(
             30_000L,
             60_000L,
             120_000L,
-            300_000L // max 5 minutes
+            300_000L
         )
         private const val MAX_BACKOFF_MS = 300_000L
     }

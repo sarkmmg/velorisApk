@@ -29,6 +29,7 @@ data class TirePressuresBar(
 data class VehicleTelemetryPayload(
     val vin: String? = null,
     val gear: String = "P",
+    val speed: Double = 0.0,
     val battery: Int? = null,
     val rangeKm: Int? = null,
     val odometerKm: Int? = null,

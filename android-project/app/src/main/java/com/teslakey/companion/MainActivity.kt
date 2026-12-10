@@ -5,7 +5,6 @@ import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.webkit.CookieManager
@@ -29,9 +28,8 @@ import com.teslakey.companion.ble.TeslaBleForegroundService
 import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
-import com.teslakey.companion.data.PairStatus
 import com.teslakey.companion.data.SecurePrefsRepository
-import com.teslakey.companion.server.QrParseResult
+import com.teslakey.companion.server.PinParseResult
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
 import com.teslakey.companion.ui.TeslaKeyApp
@@ -156,6 +154,12 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            LaunchedEffect(uploadState.globalDefaultTheme) {
+                if (uploadState.globalDefaultTheme != bridgeConfig.globalDefaultTheme) {
+                    bridgeConfig = bridgeConfig.copy(globalDefaultTheme = uploadState.globalDefaultTheme)
+                }
+            }
+
             LaunchedEffect(hasPermissions, isBluetoothEnabled, bridgeConfig.isKeyEnrolled, bridgeConfig.vin) {
                 if (hasPermissions && isBluetoothEnabled && bridgeConfig.isKeyEnrolled && VinUtils.isValidVin(bridgeConfig.vin)) {
                     bleEngine.autoConnectIfRemembered(bridgeConfig.vin)
@@ -168,7 +172,7 @@ class MainActivity : FragmentActivity() {
                 else -> OnboardingPermissionStep.ALL_SET
             }
 
-            TeslaMediaTheme {
+            TeslaMediaTheme(themeMode = bridgeConfig.effectiveTheme) {
                 TeslaKeyApp(
                     showSplash = showSplash,
                     onboardingStep = currentOnboardingStep,
@@ -214,6 +218,7 @@ class MainActivity : FragmentActivity() {
                         if (lang != currentLanguage) {
                             LocaleHelper.setLanguage(this, lang)
                             currentLanguage = lang
+                            uploader.syncAccountAndSettings(lang)
                             recreate()
                         }
                     },
@@ -221,21 +226,64 @@ class MainActivity : FragmentActivity() {
                     isSyncingTelemetry = isSyncing,
                     telemetryError = telemetryError,
                     onVinChange = { updatedVin ->
-                        bridgeConfig = bridgeConfig.copy(vin = updatedVin)
-                        bleEngine.setActiveVin(updatedVin)
-                        prefsRepository.saveBridgeConfig(bridgeConfig)
+                        val next = bridgeConfig.copy(vin = updatedVin.trim().uppercase())
+                        prefsRepository.saveBridgeConfig(next)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.refreshFromPrefs()
+                        uploader.syncActiveVehicleSettings()
+                    },
+                    onSelectVehicle = { targetVin ->
+                        bridgeConfig = prefsRepository.selectActiveVehicle(targetVin)
+                        bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.refreshFromPrefs()
+                    },
+                    onAddVehicle = { entry ->
+                        bridgeConfig = prefsRepository.upsertVehicle(entry, makeActive = true)
+                        bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.refreshFromPrefs()
+                        uploader.syncActiveVehicleSettings()
                     },
                     onSelectAppearance = { modelId, paintHex ->
-                        bridgeConfig = bridgeConfig.copy(
-                            vehicleModelId = modelId,
-                            vehiclePaintHex = paintHex
-                        )
-                        prefsRepository.saveVehicleAppearance(modelId, paintHex)
+                        bridgeConfig = prefsRepository.saveVehicleAppearance(modelId, paintHex)
+                        uploader.syncActiveVehicleSettings()
+                    },
+                    onUpdateTpmsMinBar = { minBar ->
+                        bridgeConfig = prefsRepository.updateActiveVehicleTpmsMinBar(minBar)
+                        uploader.syncActiveVehicleSettings()
+                    },
+                    onChangePersonalTheme = { theme ->
+                        bridgeConfig = prefsRepository.savePersonalTheme(theme)
+                        uploader.syncAccountAndSettings(currentLanguage)
+                    },
+                    onSignInGoogleEmail = { email ->
+                        bridgeConfig = prefsRepository.saveGoogleAccount(email)
+                        uploader.refreshFromPrefs()
+                        uploader.syncAccountAndSettings(currentLanguage)
+                        uploader.syncActiveVehicleSettings()
+                    },
+                    onSignOutAccount = {
+                        bridgeConfig = prefsRepository.signOutAccount()
+                        uploader.refreshFromPrefs()
+                    },
+                    onRefreshTrustedDevices = {
+                        uploader.refreshTrustedDevices()
+                    },
+                    onDisconnectTrustedDevice = { targetDeviceId ->
+                        val res = uploader.disconnectTrustedDevice(targetDeviceId)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        res
+                    },
+                    onAdminWriteGlobalTheme = { theme ->
+                        val res = uploader.updateGlobalDefaultTheme(theme)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        res
                     },
                     onUpdateQuickControlsOrder = { newOrder ->
                         val sanitized = SecurePrefsRepository.sanitizeQuickControlsOrder(newOrder)
                         bridgeConfig = bridgeConfig.copy(quickControlsOrder = sanitized)
                         prefsRepository.saveQuickControlsOrder(sanitized)
+                        uploader.syncAccountAndSettings(currentLanguage)
                     },
                     onRequestPermissions = {
                         runCatching {
@@ -268,18 +316,36 @@ class MainActivity : FragmentActivity() {
                     onDisconnect = { bleEngine.disconnect() },
                     onRefreshSession = { bleEngine.refreshSession() },
                     onEnrollKey = { bleEngine.sendAddKeyToWhitelist() },
-                    onLock = { bleEngine.executeCommand("lock") },
+                    onLock = {
+                        bleEngine.executeCommand("lock")
+                        uploader.logRemoteCommand("lock")
+                    },
                     onUnlockWithBiometric = {
-                        executeProtectedCommand { bleEngine.executeCommand("unlock") }
+                        executeProtectedCommand {
+                            bleEngine.executeCommand("unlock")
+                            uploader.logRemoteCommand("unlock")
+                        }
                     },
                     onTrunkWithBiometric = {
-                        executeProtectedCommand { bleEngine.executeCommand("trunk-open") }
+                        executeProtectedCommand {
+                            bleEngine.executeCommand("trunk-open")
+                            uploader.logRemoteCommand("trunk-open")
+                        }
                     },
                     onFrunkWithBiometric = {
-                        executeProtectedCommand { bleEngine.executeCommand("frunk-open") }
+                        executeProtectedCommand {
+                            bleEngine.executeCommand("frunk-open")
+                            uploader.logRemoteCommand("frunk-open")
+                        }
                     },
-                    onWakeVehicle = { bleEngine.executeCommand("wake") },
-                    onExecuteBleCommand = { cmd, args -> bleEngine.executeCommand(cmd, args) },
+                    onWakeVehicle = {
+                        bleEngine.executeCommand("wake")
+                        uploader.logRemoteCommand("wake")
+                    },
+                    onExecuteBleCommand = { cmd, args ->
+                        bleEngine.executeCommand(cmd, args)
+                        uploader.logRemoteCommand(cmd)
+                    },
                     onTogglePassivePhoneKey = { enabled ->
                         bridgeConfig = bridgeConfig.copy(passivePhoneKeyEnabled = enabled)
                         prefsRepository.setPassivePhoneKey(enabled)
@@ -289,8 +355,11 @@ class MainActivity : FragmentActivity() {
                         }
                     },
                     onSyncTelemetryNow = { wake -> syncTelemetryOnce(wake) },
-                    onJoinQrUrl = { rawUrl ->
-                        val res = uploader.pairWithQrUrl(rawUrl)
+                    onGeneratePairingPin = {
+                        uploader.generatePairingPin()
+                    },
+                    onRedeemPinOrQr = { rawInput ->
+                        val res = uploader.redeemPinOrQr(rawInput)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                         if (hasPermissions) {
                             startConnectedDeviceServiceSafely()
@@ -304,15 +373,14 @@ class MainActivity : FragmentActivity() {
                     onSendNow = {
                         uploader.sendNow(bleEngine.bleTelemetry.value)
                     },
-                    onDisconnectServer = {
-                        uploader.disconnect()
-                        bridgeConfig = prefsRepository.loadBridgeConfig()
-                    },
                     onSaveConfig = { updated ->
-                        bridgeConfig = updated
-                        webShellUrl = updated.serverBaseUrl
-                        bleEngine.setActiveVin(updated.vin)
                         prefsRepository.saveBridgeConfig(updated)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        webShellUrl = bridgeConfig.serverBaseUrl
+                        bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.refreshFromPrefs()
+                        uploader.syncAccountAndSettings(currentLanguage)
+                        uploader.syncActiveVehicleSettings()
                     },
                     onClearWebCache = { clearWebShellCache() },
                     onResetBleKey = {
@@ -323,11 +391,11 @@ class MainActivity : FragmentActivity() {
                     },
                     onResetAll = {
                         bleEngine.resetKeyAndClearSessions()
-                        uploader.disconnect()
                         runCatching { stopService(Intent(this, TeslaBleForegroundService::class.java)) }
                         prefsRepository.clearAll()
                         clearWebShellCache()
                         bridgeConfig = prefsRepository.loadBridgeConfig()
+                        uploader.refreshFromPrefs()
                         telemetryError = null
                         isAsleep = false
                         activeDestination = TeslaKeyDestination.CONNECTION
@@ -341,16 +409,14 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         refreshSystemFlags()
         uploader.refreshFromPrefs()
-        if (hasPermissions && (bridgeConfig.passivePhoneKeyEnabled || uploader.state.value.pairStatus == PairStatus.CONNECTED)) {
+        if (hasPermissions && (bridgeConfig.passivePhoneKeyEnabled || bridgeConfig.uploadTelemetryEnabled)) {
             startConnectedDeviceServiceSafely()
         }
-        // Check if current onboarding step was granted while returning from Settings
         val activeStep = onboardingQueue.getOrNull(onboardingIndex)
         if (!bridgeConfig.onboardingCompleted && activeStep != null && isStepSatisfied(activeStep)) {
             onboardingStepDenied = false
             advanceOnboardingStep()
         }
-        // Trigger immediate live refresh if vehicle already paired
         if (hasPermissions && isBluetoothEnabled && VinUtils.isValidVin(bridgeConfig.vin)) {
             lifecycleScope.launch {
                 bleEngine.pollSilentlyIfConnected()
@@ -383,7 +449,6 @@ class MainActivity : FragmentActivity() {
         if (!BlePermissions.isIgnoringBatteryOptimizations(this)) missingSteps += OnboardingPermissionStep.BATTERY
 
         if (missingSteps.isEmpty()) {
-            // Never re-prompt granted permissions on launch
             bridgeConfig = bridgeConfig.copy(onboardingCompleted = true)
             prefsRepository.setOnboardingCompleted(true)
             onboardingQueue = emptyList()
@@ -464,9 +529,9 @@ class MainActivity : FragmentActivity() {
         if (intent.action == Intent.ACTION_VIEW) {
             val dataUri = intent.data ?: return
             val urlString = dataUri.toString()
-            if (TeslaMediaServerClient.parsePairingQrUrl(urlString) is QrParseResult.Valid) {
+            if (TeslaMediaServerClient.parsePairPinInput(urlString) is PinParseResult.Valid) {
                 lifecycleScope.launch {
-                    uploader.pairWithQrUrl(urlString)
+                    uploader.redeemPinOrQr(urlString)
                     bridgeConfig = prefsRepository.loadBridgeConfig()
                     activeDestination = TeslaKeyDestination.QR_PAIR
                 }

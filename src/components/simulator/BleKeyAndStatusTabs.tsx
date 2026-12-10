@@ -204,6 +204,7 @@ interface StatusTabProps {
   locale: AppLocale;
   paintId?: string;
   paintHex?: string;
+  tpmsMinBar?: number;
   telemetry: VehicleTelemetryPayload;
   onToggleSleep: () => void;
 }
@@ -212,6 +213,7 @@ export const StatusTab: React.FC<StatusTabProps> = ({
   locale,
   paintId = 'quicksilver',
   paintHex = '#A7B0BA',
+  tpmsMinBar = 2.6,
   telemetry,
   onToggleSleep,
 }) => {
@@ -322,6 +324,7 @@ export const StatusTab: React.FC<StatusTabProps> = ({
           paintId={paintId}
           paintHex={paintHex}
           tires={telemetry.tires}
+          tpmsMinBar={tpmsMinBar}
         />
       </div>
 
@@ -358,13 +361,20 @@ export const StatusTab: React.FC<StatusTabProps> = ({
 interface MediaTabProps {
   locale: AppLocale;
   serverBaseUrl?: string;
+  userKey?: string;
+  history?: { id: string; title: string; url: string; playedAt: number }[];
+  onAddHistory?: (title: string, url: string) => void;
 }
 
 export const MediaTab: React.FC<MediaTabProps> = ({
   locale,
   serverBaseUrl = 'https://teslamedia.onrender.com',
+  userKey = 'guest',
+  history = [],
+  onAddHistory,
 }) => {
   const t = STRINGS[locale];
+  const [shareTitle, setShareTitle] = useState('YouTube Live Session');
   const [shareUrl, setShareUrl] = useState('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
   const [lastShared, setLastShared] = useState<string | null>(null);
 
@@ -378,13 +388,15 @@ export const MediaTab: React.FC<MediaTabProps> = ({
               <S3xyDriveWordmark className="text-xs font-extrabold" />
               <span className="text-[10px] font-mono text-zinc-400">WebShell</span>
             </div>
-            <p className="text-[10px] font-mono text-zinc-400 truncate">{serverBaseUrl}</p>
+            <p className="text-[10px] font-mono text-cyan-300 truncate">
+              /teslamedia/{userKey}/history
+            </p>
           </div>
         </div>
         <p className="text-[11px] text-zinc-400 leading-relaxed">
           {locale === 'ka'
-            ? 'გაგზავნეთ YouTube, რუკის ან ვებ ბმული პირდაპირ ავტომობილის ეკრანზე ACTION_SEND-ის საშუალებით.'
-            : 'Send YouTube, maps, or web URLs straight to the Tesla browser via Android ACTION_SEND.'}
+            ? 'გაგზავნეთ YouTube, რუკის ან ვებ ბმული პირდაპირ ავტომობილის ეკრანზე — ისტორია ინახება /teslamedia/{userKey}/history-ში.'
+            : 'Send YouTube, maps, or web URLs straight to the Tesla browser — history syncs permanently to /teslamedia/{userKey}/history.'}
         </p>
       </div>
 
@@ -392,6 +404,14 @@ export const MediaTab: React.FC<MediaTabProps> = ({
         <label htmlFor="sim-media-url" className="block text-[11px] font-medium text-zinc-400">
           {t.shareTester}
         </label>
+        <input
+          type="text"
+          value={shareTitle}
+          onChange={(e) => setShareTitle(e.target.value)}
+          placeholder="Title"
+          aria-label="Media title"
+          className="w-full rounded-lg border border-zinc-700 bg-[#09090b] px-2.5 py-2 text-xs text-zinc-100 focus:border-red-500 focus:outline-none"
+        />
         <input
           id="sim-media-url"
           type="text"
@@ -401,9 +421,14 @@ export const MediaTab: React.FC<MediaTabProps> = ({
         />
         <button
           type="button"
-          onClick={() =>
-            setLastShared(buildShareIntentUrl({ title: 'S3XY Drive', url: shareUrl }, serverBaseUrl))
-          }
+          onClick={() => {
+            const built = buildShareIntentUrl(
+              { title: shareTitle.trim() || 'S3XY Drive', url: shareUrl },
+              serverBaseUrl
+            );
+            setLastShared(built);
+            onAddHistory?.(shareTitle.trim() || 'Media Link', shareUrl.trim());
+          }}
           className="w-full min-h-[40px] rounded-xl bg-red-600 text-xs font-semibold text-white hover:bg-red-700 flex items-center justify-center gap-1.5 transition-colors"
         >
           <Share2 className="w-3.5 h-3.5" />
@@ -416,6 +441,25 @@ export const MediaTab: React.FC<MediaTabProps> = ({
           </div>
         )}
       </div>
+
+      {history.length > 0 && (
+        <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-3.5 space-y-2">
+          <p className="text-[11px] font-semibold text-zinc-200">
+            {locale === 'ka' ? 'მედია ისტორია (RTDB)' : 'Media History (RTDB)'}
+          </p>
+          <div className="space-y-1.5">
+            {history.slice(0, 6).map((item) => (
+              <div
+                key={item.id}
+                className="rounded-lg border border-zinc-800/80 bg-[#09090b] px-2.5 py-1.5"
+              >
+                <p className="text-[11px] font-medium text-zinc-200 truncate">{item.title}</p>
+                <p className="text-[9.5px] font-mono text-zinc-500 truncate">{item.url}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

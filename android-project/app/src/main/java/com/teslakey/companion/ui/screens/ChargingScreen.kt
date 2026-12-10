@@ -77,7 +77,6 @@ import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.ChargePortIcon
 import com.teslakey.companion.ui.components.CommandConfirmationBadge
 import com.teslakey.companion.ui.components.TeslaCircleIconButton
-import com.teslakey.companion.ui.components.UpdatedAgoText
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.components.VehiclePaintViewProfile
 import com.teslakey.companion.ui.components.rememberPaintedVehicleBitmap
@@ -344,7 +343,6 @@ fun ChargingScreen(
                                 fontFamily = FontFamily.Monospace,
                                 color = TextSecondary
                             )
-                            UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
                         }
                     }
 

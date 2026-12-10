@@ -1,0 +1,318 @@
+import {
+  AppThemeMode,
+  buildRtdbPaths,
+  DEFAULT_TPMS_MIN_BAR,
+  PAIRING_PIN_TTL_MS,
+  RTDB_BASE_URL,
+  TeslaModelId,
+  VehicleTelemetryPayload,
+} from './teslaProtocol';
+
+export interface RtdbUserProfile {
+  email: string | null;
+  userKey: string;
+  updatedAt: number;
+}
+
+export interface RtdbUserSettings {
+  theme: AppThemeMode;
+  language: 'ka' | 'en';
+  quickControlsOrder: string[];
+  updatedAt: number;
+}
+
+export interface RtdbTrustedDevice {
+  deviceId: string;
+  label: string;
+  trusted: boolean;
+  lastSeen: number;
+}
+
+export interface RtdbVehicleSettings {
+  model: TeslaModelId;
+  paintColor: string;
+  tpmsMinBar: number;
+  updatedAt: number;
+}
+
+export interface RtdbVehicleCommand {
+  id: string;
+  command: string;
+  payload?: Record<string, unknown>;
+  createdAt: number;
+  deviceId: string;
+}
+
+export interface RtdbMediaHistoryEntry {
+  id: string;
+  title: string;
+  url: string;
+  playedAt: number;
+}
+
+export interface RtdbPairingPinRecord {
+  pin: string;
+  userKey: string;
+  expiresAt: number;
+  createdAt: number;
+}
+
+export interface RtdbRequestResult<T = unknown> {
+  ok: boolean;
+  status: number;
+  method: 'GET' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  data: T | null;
+  note?: string;
+}
+
+// Local mirror for pairing PINs so instant 1-tap verification works even if RTDB rules or offline mode intervene
+const localPinFallback = new Map<string, RtdbPairingPinRecord>();
+
+function toJsonUrl(relativePath: string): string {
+  const clean = relativePath.replace(/^\/+/, '');
+  return `${RTDB_BASE_URL}/${clean}.json`;
+}
+
+async function rtdbRequest<T = unknown>(
+  method: 'GET' | 'PUT' | 'PATCH' | 'DELETE',
+  relativePath: string,
+  body?: unknown
+): Promise<RtdbRequestResult<T>> {
+  const url = toJsonUrl(relativePath);
+  const fullDisplayPath = `/teslamedia/${relativePath.replace(/^\/+/, '')}`;
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    let parsed: T | null = null;
+    if (res.ok && method !== 'DELETE') {
+      try {
+        parsed = (await res.json()) as T;
+      } catch {
+        parsed = null;
+      }
+    }
+    return {
+      ok: res.ok,
+      status: res.status,
+      method,
+      path: fullDisplayPath,
+      data: parsed,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      method,
+      path: fullDisplayPath,
+      data: null,
+      note: err instanceof Error ? err.message : 'Network unavailable (cached locally)',
+    };
+  }
+}
+
+export async function syncRtdbProfile(
+  userKey: string,
+  email: string | null
+): Promise<RtdbRequestResult<RtdbUserProfile>> {
+  const paths = buildRtdbPaths(userKey);
+  const payload: RtdbUserProfile = {
+    email,
+    userKey,
+    updatedAt: Date.now(),
+  };
+  return rtdbRequest<RtdbUserProfile>('PUT', paths.relative.profile, payload);
+}
+
+export async function syncRtdbUserSettings(
+  userKey: string,
+  settings: Omit<RtdbUserSettings, 'updatedAt'>
+): Promise<RtdbRequestResult<RtdbUserSettings>> {
+  const paths = buildRtdbPaths(userKey);
+  const payload: RtdbUserSettings = {
+    ...settings,
+    updatedAt: Date.now(),
+  };
+  return rtdbRequest<RtdbUserSettings>('PATCH', paths.relative.settings, payload);
+}
+
+export async function fetchRtdbUserSettings(
+  userKey: string
+): Promise<RtdbRequestResult<Partial<RtdbUserSettings>>> {
+  const paths = buildRtdbPaths(userKey);
+  return rtdbRequest<Partial<RtdbUserSettings>>('GET', paths.relative.settings);
+}
+
+export async function syncRtdbMediaHistory(
+  userKey: string,
+  history: RtdbMediaHistoryEntry[]
+): Promise<RtdbRequestResult<RtdbMediaHistoryEntry[]>> {
+  const paths = buildRtdbPaths(userKey);
+  return rtdbRequest<RtdbMediaHistoryEntry[]>('PUT', paths.relative.history, history);
+}
+
+export async function registerRtdbTrustedDevice(
+  userKey: string,
+  device: RtdbTrustedDevice
+): Promise<RtdbRequestResult<RtdbTrustedDevice>> {
+  const paths = buildRtdbPaths(userKey, undefined, device.deviceId);
+  return rtdbRequest<RtdbTrustedDevice>('PUT', paths.relative.device, device);
+}
+
+export async function fetchRtdbTrustedDevices(
+  userKey: string
+): Promise<RtdbRequestResult<Record<string, RtdbTrustedDevice>>> {
+  const paths = buildRtdbPaths(userKey);
+  return rtdbRequest<Record<string, RtdbTrustedDevice>>('GET', paths.relative.devices);
+}
+
+export async function removeRtdbTrustedDevice(
+  userKey: string,
+  deviceId: string
+): Promise<RtdbRequestResult<null>> {
+  const paths = buildRtdbPaths(userKey, undefined, deviceId);
+  return rtdbRequest<null>('DELETE', paths.relative.device);
+}
+
+export async function syncRtdbVehicleTelemetry(
+  userKey: string,
+  vin: string,
+  telemetry: VehicleTelemetryPayload
+): Promise<RtdbRequestResult<Record<string, unknown>>> {
+  const paths = buildRtdbPaths(userKey, vin);
+  const payload = {
+    vin: telemetry.vin,
+    battery: telemetry.battery,
+    range: telemetry.rangeKm,
+    rangeKm: telemetry.rangeKm,
+    speed: telemetry.speed,
+    gear: telemetry.gear,
+    lights: telemetry.lighting ?? {
+      headlights: false,
+      fogLights: false,
+      taillights: false,
+      brakeLights: false,
+      hazards: false,
+    },
+    windows: telemetry.windowsOpen ?? false,
+    windowPositionPct: telemetry.windowPositionPct ?? 0,
+    frunkOpen: telemetry.frunkOpen ?? false,
+    trunkOpen: telemetry.trunkOpen ?? false,
+    chargePortOpen: telemetry.chargePortOpen ?? false,
+    tpms: telemetry.tires,
+    insideTemp: telemetry.insideTemp,
+    outsideTemp: telemetry.outsideTemp,
+    targetTemp: telemetry.targetTemp,
+    climateOn: telemetry.climateOn,
+    locked: telemetry.locked,
+    sentry: telemetry.sentry,
+    charging: telemetry.charging,
+    odometerKm: telemetry.odometerKm,
+    software: telemetry.software,
+    asleep: telemetry.asleep,
+    updatedAt: telemetry.updatedAt,
+  };
+  return rtdbRequest<Record<string, unknown>>('PUT', paths.relative.vehicleTelemetry, payload);
+}
+
+export async function syncRtdbVehicleSettings(
+  userKey: string,
+  vin: string,
+  settings: { model: TeslaModelId; paintColor: string; tpmsMinBar: number }
+): Promise<RtdbRequestResult<RtdbVehicleSettings>> {
+  const paths = buildRtdbPaths(userKey, vin);
+  const payload: RtdbVehicleSettings = {
+    model: settings.model,
+    paintColor: settings.paintColor,
+    tpmsMinBar: Number.isFinite(settings.tpmsMinBar) ? settings.tpmsMinBar : DEFAULT_TPMS_MIN_BAR,
+    updatedAt: Date.now(),
+  };
+  return rtdbRequest<RtdbVehicleSettings>('PUT', paths.relative.vehicleSettings, payload);
+}
+
+export async function pushRtdbVehicleCommand(
+  userKey: string,
+  vin: string,
+  cmd: RtdbVehicleCommand
+): Promise<RtdbRequestResult<RtdbVehicleCommand>> {
+  const paths = buildRtdbPaths(userKey, vin);
+  return rtdbRequest<RtdbVehicleCommand>('PUT', `${paths.relative.vehicleCommands}/${cmd.id}`, cmd);
+}
+
+export async function createRtdbPairingPin(
+  pin: string,
+  userKey: string,
+  nowMs: number = Date.now()
+): Promise<{ record: RtdbPairingPinRecord; result: RtdbRequestResult<RtdbPairingPinRecord> }> {
+  const record: RtdbPairingPinRecord = {
+    pin,
+    userKey,
+    createdAt: nowMs,
+    expiresAt: nowMs + PAIRING_PIN_TTL_MS,
+  };
+  localPinFallback.set(pin, record);
+  const result = await rtdbRequest<RtdbPairingPinRecord>('PUT', `_pairingPins/${pin}`, {
+    userKey: record.userKey,
+    expiresAt: record.expiresAt,
+    createdAt: record.createdAt,
+  });
+  return { record, result };
+}
+
+export async function redeemRtdbPairingPin(
+  pin: string,
+  nowMs: number = Date.now()
+): Promise<{
+  ok: boolean;
+  userKey?: string;
+  reason?: 'invalid' | 'expired';
+  result: RtdbRequestResult<{ userKey?: string; expiresAt?: number }>;
+}> {
+  const result = await rtdbRequest<{ userKey?: string; expiresAt?: number }>(
+    'GET',
+    `_pairingPins/${pin}`
+  );
+  const remoteRecord =
+    result.ok && result.data && typeof result.data.userKey === 'string'
+      ? {
+          pin,
+          userKey: result.data.userKey,
+          expiresAt: typeof result.data.expiresAt === 'number' ? result.data.expiresAt : nowMs + 1000,
+        }
+      : null;
+
+  const fallbackRecord = localPinFallback.get(pin) ?? null;
+  const record = remoteRecord ?? fallbackRecord;
+
+  if (!record || !record.userKey) {
+    return { ok: false, reason: 'invalid', result };
+  }
+  if (record.expiresAt < nowMs) {
+    localPinFallback.delete(pin);
+    void rtdbRequest('DELETE', `_pairingPins/${pin}`);
+    return { ok: false, reason: 'expired', result };
+  }
+
+  // One-time PIN: consume after successful redemption
+  localPinFallback.delete(pin);
+  void rtdbRequest('DELETE', `_pairingPins/${pin}`);
+  return { ok: true, userKey: record.userKey, result };
+}
+
+export async function fetchRtdbGlobalDefaultTheme(): Promise<{
+  theme: AppThemeMode | null;
+  result: RtdbRequestResult<string>;
+}> {
+  const result = await rtdbRequest<string>('GET', '_globalConfig/defaultTheme');
+  const val = result.data === 's3xy' || result.data === 'classic' ? result.data : null;
+  return { theme: val, result };
+}
+
+export async function writeRtdbGlobalDefaultTheme(
+  theme: AppThemeMode
+): Promise<RtdbRequestResult<AppThemeMode>> {
+  return rtdbRequest<AppThemeMode>('PUT', '_globalConfig/defaultTheme', theme);
+}

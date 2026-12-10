@@ -5,12 +5,19 @@ export const TESLA_BLE_UUIDS = {
 } as const;
 
 export const TESLAMEDIA_BASE_URL = 'https://teslamedia.onrender.com';
+export const RTDB_BASE_URL =
+  'https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia';
+export const ADMIN_USER_KEY = 'sarkmmg';
+export const DEFAULT_TPMS_MIN_BAR = 2.6;
+export const PAIRING_PIN_TTL_MS = 5 * 60 * 1000;
 
 const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
 const BLE_NAME_REGEX = /^S[0-9a-fA-F]{16}C$/;
-const PAIR_KEY_REGEX = /^[0-9a-fA-F]{16,}$/;
+const PIN_4_DIGIT_REGEX = /^\d{4}$/;
 const MILES_TO_KM = 1.60934;
 const PSI_TO_BAR = 0.0689476;
+
+export type AppThemeMode = 's3xy' | 'classic';
 
 export type TeslaModelId = 'model_y' | 'model_3' | 'model_s' | 'model_x' | 'cybertruck' | 'roadster';
 
@@ -501,14 +508,10 @@ export function matchesEvChargerFilter(
   return true;
 }
 
-export interface PairingQrParams {
-  code: string;
-  key: string;
-}
-
 export interface VehicleTelemetryPayload {
   vin: string | null;
   gear: VehicleGear;
+  speed: number;
   battery: number | null;
   rangeKm: number | null;
   odometerKm: number | null;
@@ -557,15 +560,167 @@ export interface VehicleTelemetryPayload {
   updatedAt: number;
 }
 
+/**
+ * Triggers Drive safety warnings ONLY when gear === 'D' OR speed >= 3 km/h
+ * and frunkOpen, trunkOpen, or chargePortOpen is true.
+ * Strictly ignores windowsOpen.
+ */
 export function getDriveSafetyWarnings(
-  telemetry: Pick<VehicleTelemetryPayload, 'gear' | 'frunkOpen' | 'trunkOpen' | 'chargePortOpen'>
+  telemetry: Pick<
+    VehicleTelemetryPayload,
+    'gear' | 'frunkOpen' | 'trunkOpen' | 'chargePortOpen'
+  > & {
+    speed?: number | null;
+    windowsOpen?: boolean | null;
+    charging?: { state?: string | null; powerKw?: number | null } | null;
+  }
 ): ('frunk' | 'trunk' | 'chargePort')[] {
-  if (telemetry.gear !== 'D' && telemetry.gear !== 'R') return [];
+  const chargingState = telemetry.charging?.state?.toLowerCase() ?? '';
+  const isActivelyCharging =
+    chargingState === 'charging' ||
+    chargingState === 'starting' ||
+    chargingState === 'complete' ||
+    (typeof telemetry.charging?.powerKw === 'number' && telemetry.charging.powerKw > 0);
+  if (isActivelyCharging) return [];
+
+  const inDriveOrMoving =
+    telemetry.gear === 'D' ||
+    (typeof telemetry.speed === 'number' && Number.isFinite(telemetry.speed) && telemetry.speed >= 3);
+  if (!inDriveOrMoving) return [];
   const warnings: ('frunk' | 'trunk' | 'chargePort')[] = [];
   if (telemetry.frunkOpen) warnings.push('frunk');
   if (telemetry.trunkOpen) warnings.push('trunk');
   if (telemetry.chargePortOpen) warnings.push('chargePort');
   return warnings;
+}
+
+export function isTirePressureLow(
+  pressureBar: number | null | undefined,
+  tpmsMinBar: number = DEFAULT_TPMS_MIN_BAR
+): boolean {
+  return (
+    typeof pressureBar === 'number' &&
+    Number.isFinite(pressureBar) &&
+    pressureBar > 0.1 &&
+    pressureBar < tpmsMinBar
+  );
+}
+
+/**
+ * Derives permanent RTDB userKey:
+ * - Authenticated Gmail/email -> username before '@', sanitized to lowercase [a-z0-9_]
+ *   Example: "sarkmmg@gmail.com" -> "sarkmmg"
+ * - Unauthenticated / guest -> "guest_{deviceId}"
+ */
+export function deriveUserKey(
+  email: string | null | undefined,
+  deviceId: string
+): string {
+  const safeDevice = deviceId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'device';
+
+  if (typeof email === 'string' && email.includes('@')) {
+    const localPart = email.split('@')[0].trim().toLowerCase();
+    const sanitized = localPart
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (sanitized.length > 0) {
+      return sanitized;
+    }
+  }
+  return `guest_${safeDevice}`;
+}
+
+export function isAdminUserKey(userKey: string | null | undefined): boolean {
+  return userKey === ADMIN_USER_KEY;
+}
+
+export function sanitizeVinKey(vin: string): string {
+  const cleaned = vin.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return cleaned || 'UNASSIGNED_VIN';
+}
+
+export function generatePairingPin(randomFn: () => number = Math.random): string {
+  const num = 1000 + Math.floor(Math.min(0.999999, Math.max(0, randomFn())) * 9000);
+  return String(num);
+}
+
+export function buildPairPinUrl(baseUrl: string, pin: string): string {
+  const cleanPin = pin.trim();
+  const normalizedBase = normalizeServerBaseUrl(baseUrl);
+  const url = new URL(normalizedBase);
+  url.searchParams.set('pairPin', cleanPin);
+  return url.toString();
+}
+
+/**
+ * Extracts a 4-digit one-time pairing PIN from either:
+ * - Direct 4-digit PIN entry (e.g. "4829")
+ * - Direct link or QR URL containing ?pairPin=4829
+ */
+export function parsePairPinInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (PIN_4_DIGIT_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const pin = parsed.searchParams.get('pairPin')?.trim() ?? '';
+    return PIN_4_DIGIT_REGEX.test(pin) ? pin : null;
+  } catch {
+    const match = trimmed.match(/[?&]pairPin=(\d{4})(?:&|$)/);
+    return match ? match[1] : null;
+  }
+}
+
+export function buildRtdbPaths(userKey: string, vin: string = 'UNASSIGNED_VIN', deviceId: string = 'device') {
+  const safeUser = userKey.trim() || 'guest_device';
+  const safeVin = sanitizeVinKey(vin);
+  const safeDevice =
+    deviceId
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '_') || 'device';
+
+  const relative = {
+    userRoot: `${safeUser}`,
+    profile: `${safeUser}/profile`,
+    settings: `${safeUser}/settings`,
+    history: `${safeUser}/history`,
+    devices: `${safeUser}/devices`,
+    device: `${safeUser}/devices/${safeDevice}`,
+    vehicles: `${safeUser}/vehicles`,
+    vehicleRoot: `${safeUser}/vehicles/${safeVin}`,
+    vehicleTelemetry: `${safeUser}/vehicles/${safeVin}/telemetry`,
+    vehicleSettings: `${safeUser}/vehicles/${safeVin}/settings`,
+    vehicleCommands: `${safeUser}/vehicles/${safeVin}/commands`,
+    globalConfig: `_globalConfig`,
+    globalDefaultTheme: `_globalConfig/defaultTheme`,
+  };
+
+  return {
+    baseUrl: RTDB_BASE_URL,
+    relative,
+    full: {
+      userRoot: `${RTDB_BASE_URL}/${relative.userRoot}`,
+      profile: `${RTDB_BASE_URL}/${relative.profile}`,
+      settings: `${RTDB_BASE_URL}/${relative.settings}`,
+      history: `${RTDB_BASE_URL}/${relative.history}`,
+      devices: `${RTDB_BASE_URL}/${relative.devices}`,
+      device: `${RTDB_BASE_URL}/${relative.device}`,
+      vehicles: `${RTDB_BASE_URL}/${relative.vehicles}`,
+      vehicleRoot: `${RTDB_BASE_URL}/${relative.vehicleRoot}`,
+      vehicleTelemetry: `${RTDB_BASE_URL}/${relative.vehicleTelemetry}`,
+      vehicleSettings: `${RTDB_BASE_URL}/${relative.vehicleSettings}`,
+      vehicleCommands: `${RTDB_BASE_URL}/${relative.vehicleCommands}`,
+      globalDefaultTheme: `${RTDB_BASE_URL}/${relative.globalDefaultTheme}`,
+    },
+    pairingPinUrl: (pin: string) => `${RTDB_BASE_URL}/_pairingPins/${pin}`,
+  };
 }
 
 export interface FirebaseTelemetryPayload {
@@ -595,27 +750,6 @@ export interface FirebaseTelemetryPayload {
 export interface MappedTelemetryResult {
   isAsleep: boolean;
   payload: FirebaseTelemetryPayload | null;
-}
-
-/**
- * Parses a TeslaMedia car-screen QR URL such as:
- * https://teslamedia.onrender.com/?pair=TM-4821&k=a1b2c3d4e5f60718293a4b5c
- * Returns null if `pair` is empty or `k` is missing/invalid hex (< 16 chars).
- */
-export function parsePairingQrUrl(raw: string): PairingQrParams | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    const code = parsed.searchParams.get('pair')?.trim() ?? '';
-    const key = parsed.searchParams.get('k')?.trim() ?? '';
-    if (!code || !PAIR_KEY_REGEX.test(key)) {
-      return null;
-    }
-    return { code, key };
-  } catch {
-    return null;
-  }
 }
 
 export function formatRelativeSeconds(

@@ -19,20 +19,20 @@ export const ProtocolArchitectureView: React.FC<ProtocolArchitectureViewProps> =
     {
       index: '02.',
       title: isKa
-        ? 'QR დაწყვილება (POST /api/pair/join) და ტელემეტრიის ატვირთვა'
-        : 'QR Server Pairing (POST /api/pair/join) & Conflated Upload',
+        ? 'მუდმივი Firebase RTDB (/teslamedia/{userKey}) და VIN იზოლაცია'
+        : 'Permanent Firebase RTDB (/teslamedia/{userKey}) & VIN Isolation',
       body: isKa
-        ? 'აპლიკაციაში არ არის Firebase, Google Sign-In ან რაიმე საიდუმლო გასაღები. CameraX + ML Kit ასკანერებს მანქანის ეკრანის QR კოდს (pair + k პარამეტრები) და უკავშირდება https://teslamedia.onrender.com/api/pair/join-ს. მიღებული ტოკენი იგზავნება X-Pair-Token და X-Pair-Code ჰედერებით POST /api/pair/vehicle-ზე (მეტრიკული ერთეულები: კმ, ბარი, °C), ექსპონენციური დაყოვნებითა და 401-ზე მყისიერი შეჩერებით.'
-        : 'The Android app contains zero Firebase SDKs, zero Google Sign-In, and zero embedded secrets. CameraX + ML Kit scans the car screen QR (pair + hex key k) and joins via POST https://teslamedia.onrender.com/api/pair/join. Conflated metric telemetry (km, bar, °C, nullable fields) uploads to POST /api/pair/vehicle with X-Pair-Token and X-Pair-Code headers, exponential backoff up to 5 min, and immediate stop on HTTP 401.',
+        ? 'ყველა დროებითი დაწყვილების კოდი ამოღებულია. ავტორიზაციის შემდეგ Gmail-ის სახელი ხდება მუდმივი userKey (/teslamedia/sarkmmg), ხოლო სტუმრები იყენებენ /teslamedia/guest_{deviceId}-ს. თითოეული ავტომობილი იზოლირებულია /vehicles/{VIN}/telemetry, /settings (model, paintColor, tpmsMinBar) და /commands კვანძებში.'
+        : 'All random temporary pairing codes are removed. Signed-in users receive a permanent Gmail-derived namespace (/teslamedia/{userKey}) while guests use /teslamedia/guest_{deviceId}. Each vehicle is isolated under /vehicles/{VIN}/telemetry, /settings (model, paintColor, per-VIN tpmsMinBar), and /commands.',
     },
     {
       index: '03.',
       title: isKa
-        ? 'Android Keystore StrongBox, ბიომეტრია და EncryptedSharedPreferences'
-        : 'Android Keystore StrongBox, Biometrics & EncryptedSharedPreferences',
+        ? 'სანდო მოწყობილობები, ერთჯერადი 4-ნიშნა PIN + QR ბმული და StrongBox'
+        : 'Trusted Devices, One-Time 4-Digit PIN + Direct QR Link & StrongBox',
       body: isKa
-        ? 'EC P-256 პირადი გასაღები გენერირდება Android Keystore-ში (StrongBox მხარდაჭერით), ხოლო გაღებისა და საბარგულის ბრძანებები მოითხოვს BiometricPrompt დადასტურებას. დაწყვილების კოდი, ტოკენი და deviceId ინახება მხოლოდ EncryptedSharedPreferences-ში, არასოდეს ილოგება და იშლება Disconnect/Wipe-ზე.'
-        : 'The EC P-256 private key lives in Android Keystore (StrongBox when supported). Unlock and trunk actions support BiometricPrompt verification. The pairing code, server token, and stable deviceId live exclusively in EncryptedSharedPreferences, are never logged, and are cleared cleanly on Disconnect or Wipe.',
+        ? 'ახალი მოწყობილობის დასაკავშირებლად გენერირდება 5-წუთიანი ერთჯერადი 4-ნიშნა PIN (/teslamedia/_pairingPins/{pin}) და პირდაპირი ?pairPin={pin} QR ბმული. დაკავშირების შემდეგ მოწყობილობა მუდმივად ინახება /devices/{deviceId}-ში, ხოლო EC P-256 BLE გასაღები დაცულია Android Keystore StrongBox-ით.'
+        : 'Linking a new car browser or phone generates a 5-minute one-time 4-digit PIN (/teslamedia/_pairingPins/{pin}) and a scannable ?pairPin={pin} QR code. Once linked, the device is trusted permanently under /devices/{deviceId} until disconnected in Settings, while the EC P-256 BLE key lives in Android Keystore StrongBox.',
     },
     {
       index: '04.',

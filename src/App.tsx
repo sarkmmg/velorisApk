@@ -2,30 +2,52 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { AppLocale, STRINGS } from './lib/i18n';
 import {
+  AppThemeMode,
+  buildPairPinUrl,
+  buildRtdbPaths,
   DEFAULT_QUICK_CONTROLS_ORDER,
+  DEFAULT_TPMS_MIN_BAR,
+  deriveUserKey,
   encodeBleFrame,
   fragmentForMtu,
+  generatePairingPin,
+  isAdminUserKey,
   isLowBatteryWarning,
   isValidVin,
   LatLngPoint,
   normalizeServerBaseUrl,
+  parsePairPinInput,
   QuickControlId,
   sanitizeQuickControlsOrder,
   TESLA_BLE_UUIDS,
   TESLAMEDIA_BASE_URL,
+  TeslaModelId,
   toHexString,
   VehicleGear,
   VehicleTelemetryPayload,
   vinToBleLocalName,
 } from './lib/teslaProtocol';
 import {
-  saveUserPreferencesToCloud,
+  createRtdbPairingPin,
+  fetchRtdbGlobalDefaultTheme,
+  fetchRtdbTrustedDevices,
+  pushRtdbVehicleCommand,
+  redeemRtdbPairingPin,
+  registerRtdbTrustedDevice,
+  removeRtdbTrustedDevice,
+  RtdbRequestResult,
+  syncRtdbMediaHistory,
+  syncRtdbProfile,
+  syncRtdbUserSettings,
+  syncRtdbVehicleSettings,
+  syncRtdbVehicleTelemetry,
+  writeRtdbGlobalDefaultTheme,
+} from './lib/rtdbClient';
+import {
   signInWithGoogleAccount,
   signOutGoogleAccount,
   subscribeAuthState,
-  subscribeUserPreferences,
 } from './firebase';
-import type { User } from 'firebase/auth';
 import { S3xyDriveWordmark, TeslaMediaLogo } from './components/TeslaMediaLogo';
 import { AndroidPhoneSimulator } from './components/AndroidPhoneSimulator';
 import {
@@ -38,17 +60,47 @@ import {
   CabinOverheatMode,
   ClimateKeeperMode,
   CommandConfirmationState,
+  MediaHistoryItem,
   PhoneScreen,
+  RtdbSyncLogEntry,
   SeatPosition,
-  ServerUploadLogEntry,
   SimulatorState,
+  TrustedDevice,
+  VehicleGarageEntry,
 } from './components/simulator/types';
 
 type WorkspaceMode = 'simulator' | 'code' | 'protocol';
 
 const INITIAL_VIN = '5YJ3E1EA1NF000001';
+const STORAGE_DEVICE_ID_KEY = 's3xy_permanent_device_id_v2';
+const STORAGE_LINKED_USER_KEY = 's3xy_linked_user_key_v2';
 const STORAGE_QUICK_ORDER_KEY = 's3xy_quick_controls_order_v1';
 const STORAGE_SERVER_URL_KEY = 's3xy_server_base_url_v1';
+const STORAGE_PERSONAL_THEME_KEY = 's3xy_personal_theme_v2';
+const STORAGE_VEHICLES_KEY = 's3xy_vehicles_garage_v2';
+
+function loadOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(STORAGE_DEVICE_ID_KEY);
+    if (existing && /^[a-z0-9_]{6,24}$/i.test(existing)) {
+      return existing;
+    }
+    const generated = `dev_${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem(STORAGE_DEVICE_ID_KEY, generated);
+    return generated;
+  } catch {
+    return 'dev_local1';
+  }
+}
+
+function loadLinkedUserKey(): string | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_LINKED_USER_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadCachedQuickOrder(): QuickControlId[] {
   try {
@@ -69,53 +121,123 @@ function loadCachedServerUrl(): string {
   }
 }
 
-const createInitialState = (): SimulatorState => ({
-  modelId: 'model_y',
-  paintId: 'quicksilver',
-  vin: INITIAL_VIN,
-  serverBaseUrl: loadCachedServerUrl(),
-  quickControlsOrder: loadCachedQuickOrder(),
-  googleAccount: null,
-  passivePhoneKey: false,
-  requireBiometrics: true,
-  pairStatus: 'connected',
-  pairCode: 'TM-4821',
-  pairToken: 'tm_live_8c4e1a90d7f23b6e',
-  uploadEnabled: true,
-  lastUploadAt: Date.now() - 8000,
-  climateOn: true,
-  targetTempC: 21.0,
-  seatHeaters: { fl: 2, fr: 0, rl: 0, rc: 0, rr: 0 },
-  steeringWheelHeat: true,
-  defrostOn: false,
-  bioweaponOn: false,
-  climateKeeper: 'off',
-  cabinOverheat: 'no_ac',
-  chargeLimitPct: 80,
-  chargeAmps: 16,
-  scheduledChargeEnabled: false,
-  scheduledChargeTime: '23:30',
-  windowsVented: false,
-  windowPositionPct: 0,
-  mirrorsFolded: false,
-  steeringAngleDeg: 0,
-  gear: 'P',
-  chargePortOpen: true,
-  chargePortHeaterOn: false,
-  sentryOn: false,
-  headlightsOn: false,
-  fogLightsOn: false,
-  taillightsOn: false,
-  brakePressed: false,
-  hazardsOn: false,
-  lightsFlashing: false,
-  vehicleLocation: { lat: 41.7089, lng: 44.7896 }, // Rustaveli / Vera, Tbilisi
-  userLocation: { lat: 41.7124, lng: 44.7848 },
-});
+function loadCachedPersonalTheme(): AppThemeMode | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_PERSONAL_THEME_KEY);
+    return raw === 's3xy' || raw === 'classic' ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
-const createInitialTelemetry = (now: number): VehicleTelemetryPayload => ({
-  vin: INITIAL_VIN,
+function loadCachedVehicles(): VehicleGarageEntry[] {
+  const defaultVehicle: VehicleGarageEntry = {
+    vin: INITIAL_VIN,
+    nickname: 'Model Y',
+    modelId: 'model_y',
+    paintId: 'quicksilver',
+    tpmsMinBar: DEFAULT_TPMS_MIN_BAR,
+  };
+  try {
+    const raw = localStorage.getItem(STORAGE_VEHICLES_KEY);
+    if (!raw) return [defaultVehicle];
+    const parsed = JSON.parse(raw) as VehicleGarageEntry[];
+    if (!Array.isArray(parsed) || parsed.length === 0) return [defaultVehicle];
+    return parsed.map((v) => ({
+      vin: v.vin || INITIAL_VIN,
+      nickname: v.nickname || 'Tesla',
+      modelId: v.modelId || 'model_y',
+      paintId: v.paintId || 'quicksilver',
+      tpmsMinBar:
+        typeof v.tpmsMinBar === 'number' && Number.isFinite(v.tpmsMinBar)
+          ? v.tpmsMinBar
+          : DEFAULT_TPMS_MIN_BAR,
+    }));
+  } catch {
+    return [defaultVehicle];
+  }
+}
+
+function createInitialState(): SimulatorState {
+  const deviceId = loadOrCreateDeviceId();
+  const linkedUserKey = loadLinkedUserKey();
+  const userKey = linkedUserKey || deriveUserKey(null, deviceId);
+  const vehicles = loadCachedVehicles();
+  const active = vehicles[0];
+  const now = Date.now();
+
+  return {
+    deviceId,
+    deviceLabel: 'Android Companion',
+    userKey,
+    linkedUserKey,
+    personalTheme: loadCachedPersonalTheme(),
+    globalDefaultTheme: 's3xy',
+    vehicles,
+    modelId: active.modelId,
+    paintId: active.paintId,
+    tpmsMinBar: active.tpmsMinBar,
+    vin: active.vin,
+    serverBaseUrl: loadCachedServerUrl(),
+    quickControlsOrder: loadCachedQuickOrder(),
+    googleAccount: null,
+    trustedDevices: [
+      {
+        deviceId,
+        label: 'Android Companion',
+        trusted: true,
+        lastSeen: now,
+      },
+    ],
+    activePin: null,
+    mediaHistory: [
+      {
+        id: 'hist-1',
+        title: 'Tesla Tbilisi Coastal Drive 4K',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        playedAt: now - 120000,
+      },
+    ],
+    passivePhoneKey: false,
+    requireBiometrics: true,
+    uploadEnabled: true,
+    lastUploadAt: now - 5000,
+    climateOn: true,
+    targetTempC: 21.0,
+    seatHeaters: { fl: 2, fr: 0, rl: 0, rc: 0, rr: 0 },
+    steeringWheelHeat: true,
+    defrostOn: false,
+    bioweaponOn: false,
+    climateKeeper: 'off',
+    cabinOverheat: 'no_ac',
+    chargeLimitPct: 80,
+    chargeAmps: 16,
+    scheduledChargeEnabled: false,
+    scheduledChargeTime: '23:30',
+    windowsVented: false,
+    windowPositionPct: 0,
+    mirrorsFolded: false,
+    steeringAngleDeg: 0,
+    gear: 'P',
+    speedKmh: 0,
+    chargePortOpen: true,
+    chargePortHeaterOn: false,
+    sentryOn: false,
+    headlightsOn: false,
+    fogLightsOn: false,
+    taillightsOn: false,
+    brakePressed: false,
+    hazardsOn: false,
+    lightsFlashing: false,
+    vehicleLocation: { lat: 41.7089, lng: 44.7896 }, // Rustaveli / Vera, Tbilisi
+    userLocation: { lat: 41.7124, lng: 44.7848 },
+  };
+}
+
+const createInitialTelemetry = (vin: string, now: number): VehicleTelemetryPayload => ({
+  vin,
   gear: 'P',
+  speed: 0,
   battery: 41,
   rangeKm: 149,
   odometerKm: 28410,
@@ -161,10 +283,9 @@ export default function App() {
   const [activeScreen, setActiveScreen] = useState<PhoneScreen>('vehicle');
   const [simState, setSimState] = useState<SimulatorState>(() => createInitialState());
   const [telemetry, setTelemetry] = useState<VehicleTelemetryPayload>(() =>
-    createInitialTelemetry(Date.now())
+    createInitialTelemetry(INITIAL_VIN, Date.now())
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
   const [bluetoothEnabled, setBluetoothEnabled] = useState(true);
@@ -185,12 +306,14 @@ export default function App() {
   const [confirmation, setConfirmation] = useState<CommandConfirmationState | null>(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearConfirmRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cloudSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const simStateRef = useRef(simState);
 
   useEffect(() => {
     simStateRef.current = simState;
   }, [simState]);
+
+  const effectiveTheme: AppThemeMode =
+    simState.personalTheme ?? simState.globalDefaultTheme ?? 's3xy';
 
   const [bleLogs, setBleLogs] = useState<BleFrameLogEntry[]>(() => {
     const initialFramed = encodeBleFrame(
@@ -209,69 +332,177 @@ export default function App() {
     ];
   });
 
-  const [serverLogs, setServerLogs] = useState<ServerUploadLogEntry[]>([
-    {
-      id: 'srv-init-1',
-      timestamp: '18:41:58',
-      method: 'POST',
-      endpoint: '/api/pair/vehicle',
-      status: 200,
-      summary: 'gear=P · battery=41% · 5.0kW · locked=true',
-    },
-  ]);
+  const [rtdbLogs, setRtdbLogs] = useState<RtdbSyncLogEntry[]>(() => {
+    const initPaths = buildRtdbPaths(simState.userKey, simState.vin, simState.deviceId);
+    return [
+      {
+        id: 'rtdb-init-1',
+        timestamp: '18:41:58',
+        method: 'PUT',
+        path: `/teslamedia/${initPaths.relative.vehicleTelemetry}`,
+        status: 200,
+        summary: 'gear=P · speed=0 · battery=41%',
+      },
+    ];
+  });
 
-  // Subscribe to Firebase Google Auth state
+  const appendRtdbLog = (res: RtdbRequestResult<unknown>, summary: string) => {
+    const now = new Date().toTimeString().slice(0, 8);
+    setRtdbLogs((prev) => [
+      {
+        id: `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        timestamp: now,
+        method: res.method,
+        path: res.path,
+        status: res.status,
+        summary: res.note ? `${summary} (${res.note})` : summary,
+      },
+      ...prev.slice(0, 19),
+    ]);
+  };
+
+  const persistVehicles = (vehicles: VehicleGarageEntry[]) => {
+    try {
+      localStorage.setItem(STORAGE_VEHICLES_KEY, JSON.stringify(vehicles));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const syncUserNamespaceBootstrap = async (
+    nextUserKey: string,
+    email: string | null,
+    stateSnap: SimulatorState
+  ) => {
+    const profileRes = await syncRtdbProfile(nextUserKey, email);
+    appendRtdbLog(profileRes, `userKey=${nextUserKey}`);
+
+    const selfDevice: TrustedDevice = {
+      deviceId: stateSnap.deviceId,
+      label: stateSnap.deviceLabel,
+      trusted: true,
+      lastSeen: Date.now(),
+    };
+    const devRes = await registerRtdbTrustedDevice(nextUserKey, selfDevice);
+    appendRtdbLog(devRes, `trusted=${selfDevice.deviceId}`);
+
+    const devicesRes = await fetchRtdbTrustedDevices(nextUserKey);
+    const remoteDevices =
+      devicesRes.ok && devicesRes.data && typeof devicesRes.data === 'object'
+        ? Object.values(devicesRes.data).filter(
+            (d): d is TrustedDevice => Boolean(d && d.deviceId)
+          )
+        : [];
+    const mergedMap = new Map<string, TrustedDevice>();
+    for (const d of remoteDevices) mergedMap.set(d.deviceId, d);
+    mergedMap.set(selfDevice.deviceId, selfDevice);
+
+    setSimState((prev) => ({
+      ...prev,
+      trustedDevices: Array.from(mergedMap.values()),
+    }));
+
+    const settingsRes = await syncRtdbUserSettings(nextUserKey, {
+      theme: stateSnap.personalTheme ?? stateSnap.globalDefaultTheme,
+      language: locale,
+      quickControlsOrder: stateSnap.quickControlsOrder,
+    });
+    appendRtdbLog(settingsRes, `theme=${stateSnap.personalTheme ?? stateSnap.globalDefaultTheme}`);
+
+    const vehSettingsRes = await syncRtdbVehicleSettings(nextUserKey, stateSnap.vin, {
+      model: stateSnap.modelId,
+      paintColor: stateSnap.paintId,
+      tpmsMinBar: stateSnap.tpmsMinBar,
+    });
+    appendRtdbLog(vehSettingsRes, `VIN=${stateSnap.vin} tpmsMin=${stateSnap.tpmsMinBar}bar`);
+  };
+
+  // Bootstrap global default theme + check ?pairPin= query param on mount
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const globalRes = await fetchRtdbGlobalDefaultTheme();
+      if (active && globalRes.theme) {
+        setSimState((prev) => ({ ...prev, globalDefaultTheme: globalRes.theme! }));
+      }
+      if (active) {
+        appendRtdbLog(
+          globalRes.result,
+          `defaultTheme=${globalRes.theme ?? simStateRef.current.globalDefaultTheme}`
+        );
+      }
+
+      // Auto-redeem ?pairPin=XXXX direct link when opened from QR code
+      if (typeof window !== 'undefined' && window.location.search) {
+        const pinFromUrl = parsePairPinInput(window.location.href);
+        if (pinFromUrl) {
+          const redeemed = await redeemRtdbPairingPin(pinFromUrl);
+          if (active && redeemed.ok && redeemed.userKey) {
+            const targetKey = redeemed.userKey;
+            try {
+              localStorage.setItem(STORAGE_LINKED_USER_KEY, targetKey);
+            } catch {
+              // Ignore
+            }
+            setSimState((prev) => ({
+              ...prev,
+              linkedUserKey: targetKey,
+              userKey: targetKey,
+            }));
+            appendRtdbLog(redeemed.result, `1-tap linked via ?pairPin=${pinFromUrl} -> ${targetKey}`);
+            void syncUserNamespaceBootstrap(targetKey, null, {
+              ...simStateRef.current,
+              userKey: targetKey,
+            });
+            try {
+              const cleaned = new URL(window.location.href);
+              cleaned.searchParams.delete('pairPin');
+              window.history.replaceState({}, '', cleaned.toString());
+            } catch {
+              // Ignore history errors
+            }
+          }
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Subscribe to Firebase Google Auth state -> derive permanent /teslamedia/{userKey}
   useEffect(() => {
     const unsub = subscribeAuthState((user) => {
-      setFirebaseUser(user);
-      const accountObj = user
-        ? {
-            uid: user.uid,
-            email: user.email,
-            displayName: user.displayName,
-            photoURL: user.photoURL,
-          }
-        : null;
-      setSimState((prev) => ({ ...prev, googleAccount: accountObj }));
+      if (!user) return;
+      const derivedKey = deriveUserKey(user.email, simStateRef.current.deviceId);
+      const accountObj = {
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+      };
+      setSimState((prev) => ({
+        ...prev,
+        googleAccount: accountObj,
+        userKey: derivedKey,
+        linkedUserKey: null,
+      }));
       setTelemetry((prev) => ({
         ...prev,
-        account: user
-          ? { uid: user.uid, email: user.email, displayName: user.displayName }
-          : null,
+        account: { uid: user.uid, email: user.email, displayName: user.displayName },
       }));
+      void syncUserNamespaceBootstrap(derivedKey, user.email, {
+        ...simStateRef.current,
+        userKey: derivedKey,
+        googleAccount: accountObj,
+      });
     });
     return unsub;
   }, []);
 
-  // Live Cloud Sync for quickControlsOrder + serverBaseUrl when signed in
   useEffect(() => {
-    if (!firebaseUser?.uid) return;
-    const unsub = subscribeUserPreferences(firebaseUser.uid, (prefs) => {
-      if (!prefs) return;
-      if (prefs.quickControlsOrder && prefs.quickControlsOrder.length >= 5) {
-        const sanitized = sanitizeQuickControlsOrder(prefs.quickControlsOrder);
-        setSimState((prev) => ({ ...prev, quickControlsOrder: sanitized }));
-        try {
-          localStorage.setItem(STORAGE_QUICK_ORDER_KEY, JSON.stringify(sanitized));
-        } catch {
-          // Ignore storage quota errors
-        }
-      }
-      if (prefs.serverBaseUrl) {
-        const normalized = normalizeServerBaseUrl(prefs.serverBaseUrl);
-        setSimState((prev) => ({ ...prev, serverBaseUrl: normalized }));
-        try {
-          localStorage.setItem(STORAGE_SERVER_URL_KEY, normalized);
-        } catch {
-          // Ignore storage quota errors
-        }
-      }
-    });
-    return unsub;
-  }, [firebaseUser?.uid]);
-
-  useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 5000);
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
@@ -279,25 +510,10 @@ export default function App() {
     return () => {
       if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
       if (clearConfirmRef.current) clearTimeout(clearConfirmRef.current);
-      if (cloudSaveTimerRef.current) clearTimeout(cloudSaveTimerRef.current);
     };
   }, []);
 
   const t = STRINGS[locale];
-
-  const scheduleCloudPrefsSync = (nextOrder: QuickControlId[], nextUrl: string, pairCode: string | null) => {
-    if (!firebaseUser) return;
-    if (cloudSaveTimerRef.current) clearTimeout(cloudSaveTimerRef.current);
-    cloudSaveTimerRef.current = setTimeout(() => {
-      saveUserPreferencesToCloud(firebaseUser, {
-        quickControlsOrder: nextOrder,
-        serverBaseUrl: nextUrl,
-        pairedCode: pairCode,
-      }).catch(() => {
-        // Structured error already logged by handleFirestoreError
-      });
-    }, 800);
-  };
 
   const triggerConfirmation = (label: string) => {
     if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
@@ -309,37 +525,32 @@ export default function App() {
     }, 550);
   };
 
-  const appendServerLog = (
-    endpoint: '/api/pair/join' | '/api/pair/vehicle',
-    status: number,
-    summary: string
-  ) => {
-    const now = new Date().toTimeString().slice(0, 8);
-    setServerLogs((prev) => [
-      {
-        id: `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-        timestamp: now,
-        method: 'POST',
-        endpoint,
-        status,
-        summary,
-      },
-      ...prev.slice(0, 14),
-    ]);
-  };
-
-  const maybeUploadTelemetry = (nextTelemetry: VehicleTelemetryPayload, force = false) => {
-    if (simStateRef.current.pairStatus !== 'connected') return;
-    if (!force && !simStateRef.current.uploadEnabled) return;
+  const maybeSyncTelemetryToRtdb = (nextTelemetry: VehicleTelemetryPayload, force = false) => {
+    const snap = simStateRef.current;
+    if (!force && !snap.uploadEnabled) return;
     const now = Date.now();
     setSimState((prev) => ({ ...prev, lastUploadAt: now }));
-    appendServerLog(
-      '/api/pair/vehicle',
-      200,
-      `gear=${nextTelemetry.gear} · battery=${nextTelemetry.battery ?? 'null'}% · inside=${
-        nextTelemetry.insideTemp ?? 'null'
-      }°C`
-    );
+    void syncRtdbVehicleTelemetry(snap.userKey, snap.vin, nextTelemetry).then((res) => {
+      appendRtdbLog(
+        res,
+        `gear=${nextTelemetry.gear} · speed=${nextTelemetry.speed}km/h · batt=${nextTelemetry.battery ?? 0}%`
+      );
+    });
+  };
+
+  const recordRemoteCommand = (command: string, payload?: Record<string, unknown>) => {
+    const snap = simStateRef.current;
+    if (!snap.uploadEnabled) return;
+    const cmdId = `cmd_${Date.now()}`;
+    void pushRtdbVehicleCommand(snap.userKey, snap.vin, {
+      id: cmdId,
+      command,
+      payload,
+      createdAt: Date.now(),
+      deviceId: snap.deviceId,
+    }).then((res) => {
+      appendRtdbLog(res, command);
+    });
   };
 
   const appendBleFrameLog = (command: string, rawPayloadBytes: number[]) => {
@@ -359,6 +570,7 @@ export default function App() {
       ...prev.slice(0, 19),
     ]);
     triggerConfirmation(command);
+    recordRemoteCommand(command);
   };
 
   const updateTelemetryAndUpload = (
@@ -366,16 +578,153 @@ export default function App() {
   ) => {
     setTelemetry((prev) => {
       const next = { ...updater(prev), updatedAt: Date.now() };
-      maybeUploadTelemetry(next);
+      maybeSyncTelemetryToRtdb(next);
       return next;
     });
   };
 
   const handleUpdateSimState = (patch: Partial<SimulatorState>) => {
-    setSimState((prev) => ({ ...prev, ...patch }));
+    setSimState((prev) => {
+      const next = { ...prev, ...patch };
+      // Keep active vehicle record in garage synchronized with modelId, paintId, vin
+      if (patch.modelId !== undefined || patch.paintId !== undefined || patch.vin !== undefined) {
+        const updatedVehicles = prev.vehicles.map((v) =>
+          v.vin === prev.vin
+            ? {
+                ...v,
+                vin: next.vin || v.vin,
+                modelId: next.modelId,
+                paintId: next.paintId,
+                tpmsMinBar: next.tpmsMinBar,
+              }
+            : v
+        );
+        next.vehicles = updatedVehicles;
+        persistVehicles(updatedVehicles);
+        void syncRtdbVehicleSettings(next.userKey, next.vin, {
+          model: next.modelId,
+          paintColor: next.paintId,
+          tpmsMinBar: next.tpmsMinBar,
+        }).then((res) => appendRtdbLog(res, `model=${next.modelId} paint=${next.paintId}`));
+      }
+      return next;
+    });
     if (typeof patch.vin === 'string') {
       setTelemetry((prev) => ({ ...prev, vin: patch.vin || null }));
     }
+  };
+
+  // Multi-Vehicle Switcher: switch active VIN and restore its isolated model, paint & tpmsMinBar
+  const handleSwitchVehicle = (vin: string) => {
+    const target = simStateRef.current.vehicles.find((v) => v.vin === vin);
+    if (!target) return;
+    setSimState((prev) => ({
+      ...prev,
+      vin: target.vin,
+      modelId: target.modelId,
+      paintId: target.paintId,
+      tpmsMinBar: target.tpmsMinBar,
+    }));
+    setTelemetry((prev) => ({
+      ...prev,
+      vin: target.vin,
+      updatedAt: Date.now(),
+    }));
+    void syncRtdbVehicleSettings(simStateRef.current.userKey, target.vin, {
+      model: target.modelId,
+      paintColor: target.paintId,
+      tpmsMinBar: target.tpmsMinBar,
+    }).then((res) =>
+      appendRtdbLog(res, `switched VIN=${target.vin} tpmsMin=${target.tpmsMinBar.toFixed(1)}bar`)
+    );
+  };
+
+  // Multi-Vehicle Switcher: add new VIN under /teslamedia/{userKey}/vehicles/{VIN}
+  const handleAddVehicle = (
+    vin: string,
+    nickname: string,
+    modelId: TeslaModelId
+  ): { ok: boolean; error?: string } => {
+    const cleanVin = vin.trim().toUpperCase();
+    if (!isValidVin(cleanVin)) {
+      return { ok: false, error: 'Invalid 17-character VIN' };
+    }
+    if (simStateRef.current.vehicles.some((v) => v.vin === cleanVin)) {
+      handleSwitchVehicle(cleanVin);
+      return { ok: true };
+    }
+    const newEntry: VehicleGarageEntry = {
+      vin: cleanVin,
+      nickname: nickname.trim() || modelId,
+      modelId,
+      paintId: 'pearl_white',
+      tpmsMinBar: DEFAULT_TPMS_MIN_BAR,
+    };
+    const nextVehicles = [...simStateRef.current.vehicles, newEntry];
+    persistVehicles(nextVehicles);
+    setSimState((prev) => ({
+      ...prev,
+      vehicles: nextVehicles,
+      vin: newEntry.vin,
+      modelId: newEntry.modelId,
+      paintId: newEntry.paintId,
+      tpmsMinBar: newEntry.tpmsMinBar,
+    }));
+    setTelemetry((prev) => ({
+      ...prev,
+      vin: newEntry.vin,
+      updatedAt: Date.now(),
+    }));
+    void syncRtdbVehicleSettings(simStateRef.current.userKey, newEntry.vin, {
+      model: newEntry.modelId,
+      paintColor: newEntry.paintId,
+      tpmsMinBar: newEntry.tpmsMinBar,
+    }).then((res) => appendRtdbLog(res, `added VIN=${newEntry.vin}`));
+    return { ok: true };
+  };
+
+  // Per-VIN TPMS minimum bar setting (saved STRICTLY under /vehicles/{VIN}/settings)
+  const handleUpdateVehicleTpmsMinBar = (tpmsMinBar: number) => {
+    const rounded = Math.round(tpmsMinBar * 10) / 10;
+    const snap = simStateRef.current;
+    const updatedVehicles = snap.vehicles.map((v) =>
+      v.vin === snap.vin ? { ...v, tpmsMinBar: rounded } : v
+    );
+    persistVehicles(updatedVehicles);
+    setSimState((prev) => ({
+      ...prev,
+      tpmsMinBar: rounded,
+      vehicles: updatedVehicles,
+    }));
+    void syncRtdbVehicleSettings(snap.userKey, snap.vin, {
+      model: snap.modelId,
+      paintColor: snap.paintId,
+      tpmsMinBar: rounded,
+    }).then((res) => appendRtdbLog(res, `VIN=${snap.vin} tpmsMinBar=${rounded.toFixed(1)}`));
+  };
+
+  const handleSetPersonalTheme = (theme: AppThemeMode) => {
+    setSimState((prev) => ({ ...prev, personalTheme: theme }));
+    try {
+      localStorage.setItem(STORAGE_PERSONAL_THEME_KEY, theme);
+    } catch {
+      // Ignore
+    }
+    const snap = simStateRef.current;
+    void syncRtdbUserSettings(snap.userKey, {
+      theme,
+      language: locale,
+      quickControlsOrder: snap.quickControlsOrder,
+    }).then((res) => appendRtdbLog(res, `personalTheme=${theme}`));
+  };
+
+  // Admin-only (_globalConfig/defaultTheme) — strictly guarded to userKey === 'sarkmmg'
+  const handleSetGlobalDefaultTheme = (theme: AppThemeMode) => {
+    if (!isAdminUserKey(simStateRef.current.userKey)) return;
+    setSimState((prev) => ({ ...prev, globalDefaultTheme: theme }));
+    void writeRtdbGlobalDefaultTheme(theme).then((res) =>
+      appendRtdbLog(res, `admin defaultTheme=${theme}`)
+    );
   };
 
   const handleReorderQuickControls = (nextOrder: QuickControlId[]) => {
@@ -386,7 +735,12 @@ export default function App() {
     } catch {
       // Ignore storage quota errors
     }
-    scheduleCloudPrefsSync(clean, simStateRef.current.serverBaseUrl, simStateRef.current.pairCode);
+    const snap = simStateRef.current;
+    void syncRtdbUserSettings(snap.userKey, {
+      theme: snap.personalTheme ?? snap.globalDefaultTheme,
+      language: locale,
+      quickControlsOrder: clean,
+    }).then((res) => appendRtdbLog(res, `quickControlsOrder updated (${clean.length})`));
   };
 
   const handleSaveServerBaseUrl = (rawUrl: string) => {
@@ -397,31 +751,61 @@ export default function App() {
     } catch {
       // Ignore storage quota errors
     }
-    scheduleCloudPrefsSync(
-      simStateRef.current.quickControlsOrder,
-      normalized,
-      simStateRef.current.pairCode
-    );
+  };
+
+  const handleQuickSignInAccount = (email: string, displayName: string) => {
+    const derivedKey = deriveUserKey(email, simStateRef.current.deviceId);
+    const accountObj = {
+      uid: `google_${derivedKey}`,
+      email,
+      displayName,
+    };
+    try {
+      localStorage.removeItem(STORAGE_LINKED_USER_KEY);
+    } catch {
+      // Ignore
+    }
+    setSimState((prev) => ({
+      ...prev,
+      googleAccount: accountObj,
+      userKey: derivedKey,
+      linkedUserKey: null,
+    }));
+    setTelemetry((prev) => ({
+      ...prev,
+      account: accountObj,
+    }));
+    void syncUserNamespaceBootstrap(derivedKey, email, {
+      ...simStateRef.current,
+      googleAccount: accountObj,
+      userKey: derivedKey,
+    });
   };
 
   const handleSignInGoogle = async () => {
     setAuthBusy(true);
     try {
       const user = await signInWithGoogleAccount();
-      await saveUserPreferencesToCloud(user, {
-        quickControlsOrder: simStateRef.current.quickControlsOrder,
-        serverBaseUrl: simStateRef.current.serverBaseUrl,
-        pairedCode: simStateRef.current.pairCode,
+      const derivedKey = deriveUserKey(user.email, simStateRef.current.deviceId);
+      const accountObj = {
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+      };
+      setSimState((prev) => ({
+        ...prev,
+        googleAccount: accountObj,
+        userKey: derivedKey,
+        linkedUserKey: null,
+      }));
+      await syncUserNamespaceBootstrap(derivedKey, user.email, {
+        ...simStateRef.current,
+        googleAccount: accountObj,
+        userKey: derivedKey,
       });
-      if (simStateRef.current.pairStatus === 'connected') {
-        appendServerLog(
-          '/api/pair/join',
-          200,
-          `Google synced bidirectionally (${user.email ?? user.uid})`
-        );
-      }
     } catch {
-      // Popup closed or blocked
+      // Popup closed or blocked in preview iframe
     } finally {
       setAuthBusy(false);
     }
@@ -431,14 +815,151 @@ export default function App() {
     try {
       await signOutGoogleAccount();
     } catch {
-      // Ignore signout error
+      // Ignore
     }
+    try {
+      localStorage.removeItem(STORAGE_LINKED_USER_KEY);
+    } catch {
+      // Ignore
+    }
+    const guestKey = deriveUserKey(null, simStateRef.current.deviceId);
+    setSimState((prev) => ({
+      ...prev,
+      googleAccount: null,
+      linkedUserKey: null,
+      userKey: guestKey,
+      activePin: null,
+      trustedDevices: [
+        {
+          deviceId: prev.deviceId,
+          label: prev.deviceLabel,
+          trusted: true,
+          lastSeen: Date.now(),
+        },
+      ],
+    }));
+    setTelemetry((prev) => ({ ...prev, account: null }));
+  };
+
+  // Generate 4-digit one-time PIN stored at /teslamedia/_pairingPins/{pin} with 5-min TTL + QR ?pairPin={pin}
+  const handleGeneratePin = async () => {
+    const snap = simStateRef.current;
+    const pin = generatePairingPin();
+    const { record, result } = await createRtdbPairingPin(pin, snap.userKey);
+    const baseForQr =
+      typeof window !== 'undefined' && window.location.origin.startsWith('http')
+        ? window.location.origin
+        : snap.serverBaseUrl;
+    const directUrl = buildPairPinUrl(baseForQr, pin);
+    setSimState((prev) => ({
+      ...prev,
+      activePin: {
+        pin: record.pin,
+        userKey: record.userKey,
+        expiresAt: record.expiresAt,
+        directUrl,
+      },
+    }));
+    appendRtdbLog(result, `PIN=${pin} userKey=${snap.userKey} TTL=5m`);
+  };
+
+  // Redeem 4-digit PIN (or ?pairPin= URL) -> link namespace + register trusted device permanently
+  const handleRedeemPin = async (pin: string): Promise<{ ok: boolean; error?: string }> => {
+    const redeemed = await redeemRtdbPairingPin(pin);
+    if (!redeemed.ok || !redeemed.userKey) {
+      appendRtdbLog(redeemed.result, `PIN ${pin} rejected (${redeemed.reason ?? 'invalid'})`);
+      return {
+        ok: false,
+        error: redeemed.reason === 'expired' ? t.qrExpiredError : t.qrInvalidError,
+      };
+    }
+
+    const targetKey = redeemed.userKey;
+    const linkedBrowserId = `tesla_browser_${pin}`;
+    const newDevice: TrustedDevice = {
+      deviceId: linkedBrowserId,
+      label: `Tesla Car Browser (${pin})`,
+      trusted: true,
+      lastSeen: Date.now(),
+    };
+
+    try {
+      localStorage.setItem(STORAGE_LINKED_USER_KEY, targetKey);
+    } catch {
+      // Ignore
+    }
+
+    const devRes = await registerRtdbTrustedDevice(targetKey, newDevice);
+    appendRtdbLog(devRes, `trusted ${newDevice.deviceId} via PIN ${pin}`);
+
+    setSimState((prev) => {
+      const nextDevices = [
+        ...prev.trustedDevices.filter((d) => d.deviceId !== newDevice.deviceId),
+        newDevice,
+      ];
+      return {
+        ...prev,
+        userKey: targetKey,
+        linkedUserKey: prev.googleAccount ? null : targetKey,
+        activePin: null,
+        trustedDevices: nextDevices,
+      };
+    });
+
+    return { ok: true };
+  };
+
+  // Disconnect trusted device from /teslamedia/{userKey}/devices/{deviceId}
+  const handleDisconnectTrustedDevice = (targetDeviceId: string) => {
+    const snap = simStateRef.current;
+    void removeRtdbTrustedDevice(snap.userKey, targetDeviceId).then((res) =>
+      appendRtdbLog(res, `disconnected ${targetDeviceId}`)
+    );
+    setSimState((prev) => ({
+      ...prev,
+      trustedDevices: prev.trustedDevices.filter((d) => d.deviceId !== targetDeviceId),
+    }));
+  };
+
+  const handleAddMediaHistory = (title: string, url: string) => {
+    const entry: MediaHistoryItem = {
+      id: `hist_${Date.now()}`,
+      title,
+      url,
+      playedAt: Date.now(),
+    };
+    const nextHistory = [entry, ...simStateRef.current.mediaHistory].slice(0, 20);
+    setSimState((prev) => ({ ...prev, mediaHistory: nextHistory }));
+    void syncRtdbMediaHistory(simStateRef.current.userKey, nextHistory).then((res) =>
+      appendRtdbLog(res, `history +1 (${title})`)
+    );
   };
 
   const handleSetGear = (gear: VehicleGear) => {
-    setSimState((prev) => ({ ...prev, gear }));
+    setSimState((prev) => ({
+      ...prev,
+      gear,
+      ...(gear === 'P' ? { speedKmh: 0 } : {}),
+    }));
     appendBleFrameLog(`DriveState.shiftState(${gear})`, [0x32, 0x04, 0x10, gear.charCodeAt(0)]);
-    updateTelemetryAndUpload((prev) => ({ ...prev, gear }));
+    updateTelemetryAndUpload((prev) => ({
+      ...prev,
+      gear,
+      ...(gear === 'P'
+        ? { speed: 0 }
+        : {
+            charging:
+              prev.charging.state === 'Charging'
+                ? { ...prev.charging, state: 'Disconnected', powerKw: 0, currentA: 0 }
+                : prev.charging,
+          }),
+    }));
+  };
+
+  const handleSetSpeedKmh = (speedKmh: number) => {
+    const clamped = Math.max(0, Math.min(200, Math.round(speedKmh)));
+    setSimState((prev) => ({ ...prev, speedKmh: clamped }));
+    updateTelemetryAndUpload((prev) => ({ ...prev, speed: clamped }));
   };
 
   const handleSetLighting = (
@@ -664,9 +1185,12 @@ export default function App() {
   };
 
   const handleStartCharging = () => {
+    setSimState((prev) => ({ ...prev, gear: 'P', speedKmh: 0 }));
     appendBleFrameLog('CarServer.ChargingStartStopAction(START)', [0x32, 0x03, 0x32, 0x02, 0x12, 0x00]);
     updateTelemetryAndUpload((prev) => ({
       ...prev,
+      gear: 'P',
+      speed: 0,
       charging: {
         ...prev.charging,
         state: 'Charging',
@@ -825,52 +1349,8 @@ export default function App() {
     });
   };
 
-  const handlePairSuccess = (code: string, key: string) => {
-    const token = `tm_tok_${key.slice(0, 12)}`;
-    setSimState((prev) => ({
-      ...prev,
-      pairStatus: 'connected',
-      pairCode: code,
-      pairToken: token,
-      lastUploadAt: Date.now(),
-    }));
-    const acctNote = simStateRef.current.googleAccount?.email
-      ? ` · Google=${simStateRef.current.googleAccount.email}`
-      : '';
-    appendServerLog(
-      '/api/pair/join',
-      200,
-      `code=${code}${acctNote} · bidirectional sync active`
-    );
-    appendServerLog(
-      '/api/pair/vehicle',
-      200,
-      `initial sync gear=${telemetry.gear} · battery=${telemetry.battery ?? 0}%`
-    );
-    scheduleCloudPrefsSync(
-      simStateRef.current.quickControlsOrder,
-      simStateRef.current.serverBaseUrl,
-      code
-    );
-  };
-
   const handleSendNow = () => {
-    maybeUploadTelemetry(telemetry, true);
-  };
-
-  const handleDisconnectPair = () => {
-    setSimState((prev) => ({
-      ...prev,
-      pairStatus: 'disconnected',
-      pairCode: null,
-      pairToken: null,
-      lastUploadAt: null,
-    }));
-  };
-
-  const handleSimulateExpired = () => {
-    setSimState((prev) => ({ ...prev, pairStatus: 'expired' }));
-    appendServerLog('/api/pair/vehicle', 401, 'token rejected — uploader halted until QR re-scan');
+    maybeSyncTelemetryToRtdb(telemetry, true);
   };
 
   const handleWipeReset = () => {
@@ -880,22 +1360,22 @@ export default function App() {
     setEnrollmentStep('idle');
     setEnrolledFingerprint(null);
     setBleLogs([]);
-    setServerLogs([]);
+    setRtdbLogs([]);
     try {
       localStorage.removeItem(STORAGE_QUICK_ORDER_KEY);
       localStorage.removeItem(STORAGE_SERVER_URL_KEY);
+      localStorage.removeItem(STORAGE_LINKED_USER_KEY);
+      localStorage.removeItem(STORAGE_PERSONAL_THEME_KEY);
+      localStorage.removeItem(STORAGE_VEHICLES_KEY);
     } catch {
       // Ignore storage error
     }
+    const fresh = createInitialState();
     setSimState({
-      ...createInitialState(),
+      ...fresh,
       quickControlsOrder: [...DEFAULT_QUICK_CONTROLS_ORDER],
       serverBaseUrl: TESLAMEDIA_BASE_URL,
-      pairStatus: 'disconnected',
-      pairCode: null,
-      pairToken: null,
       lastUploadAt: null,
-      vin: '',
     });
   };
 
@@ -980,7 +1460,7 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span>Jetpack Compose Material 3</span>
               <span aria-hidden="true">·</span>
-              <span>BLE + Cloud Sync</span>
+              <span>Permanent RTDB (/teslamedia)</span>
               <span aria-hidden="true">·</span>
               <span>Georgian (ka) + English</span>
             </div>
@@ -1088,7 +1568,14 @@ export default function App() {
                 activeScreen={activeScreen}
                 onSelectScreen={setActiveScreen}
                 simState={simState}
+                effectiveTheme={effectiveTheme}
                 onUpdateState={handleUpdateSimState}
+                onSwitchVehicle={handleSwitchVehicle}
+                onAddVehicle={handleAddVehicle}
+                onUpdateVehicleTpmsMinBar={handleUpdateVehicleTpmsMinBar}
+                onSetPersonalTheme={handleSetPersonalTheme}
+                onSetGlobalDefaultTheme={handleSetGlobalDefaultTheme}
+                onAddMediaHistory={handleAddMediaHistory}
                 bluetoothEnabled={bluetoothEnabled}
                 permissionsGranted={permissionsGranted}
                 showOnboarding={showOnboarding}
@@ -1133,6 +1620,7 @@ export default function App() {
                 onReorderQuickControls={handleReorderQuickControls}
                 onSaveServerBaseUrl={handleSaveServerBaseUrl}
                 onSignInGoogle={handleSignInGoogle}
+                onQuickSignInAccount={handleQuickSignInAccount}
                 onSignOutGoogle={handleSignOutGoogle}
                 authBusy={authBusy}
                 onWakeVehicle={handleWakeVehicle}
@@ -1142,16 +1630,16 @@ export default function App() {
                   updateTelemetryAndUpload((prev) => ({ ...prev, asleep: !prev.asleep }))
                 }
                 onUpdateUserLocation={handleUpdateUserLocation}
-                onPairSuccess={handlePairSuccess}
+                onGeneratePin={handleGeneratePin}
+                onRedeemPin={handleRedeemPin}
+                onDisconnectTrustedDevice={handleDisconnectTrustedDevice}
                 onSendNow={handleSendNow}
-                onDisconnectPair={handleDisconnectPair}
-                onSimulateExpired={handleSimulateExpired}
                 onWipeReset={handleWipeReset}
               />
             </div>
 
             <div className="lg:col-span-7 space-y-6">
-              {/* Live Vehicle Telemetry Simulator Workbench (Lighting, Gear, Mechanical Animations) */}
+              {/* Live Vehicle Telemetry Simulator Workbench (Lighting, Gear, Speed, Mechanical Animations) */}
               <section
                 data-testid="telemetry-animation-workbench"
                 className="rounded-2xl border border-zinc-800 bg-[#111114] p-5 space-y-4"
@@ -1165,8 +1653,8 @@ export default function App() {
                     </h2>
                     <p className="text-xs text-zinc-400">
                       {locale === 'ka'
-                        ? 'გამოსცადეთ ფარები, სტოპები, გადაცემა (P/R/N/D), შუშები, სარკეები, საჭე და კაპოტი/საბარგული'
-                        : 'Drive live headlight, fog, taillight, brake, gear (P/R/N/D), window %, mirror fold & steering animations'}
+                        ? 'გამოსცადეთ ფარები, სტოპები, გადაცემა (P/R/N/D), სიჩქარე (≥3 კმ/სთ), შუშები, სარკეები და კაპოტი/საბარგული'
+                        : 'Drive live lighting, gear (P/R/N/D), speed (≥3 km/h safety alert), window %, mirror fold & steering animations'}
                     </p>
                   </div>
                   {/* Gear Shift Selector */}
@@ -1194,7 +1682,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Lighting Telemetry Toggles */}
+                {/* Lighting & Closure Telemetry Toggles */}
                 <div className="flex flex-wrap gap-2">
                   {[
                     {
@@ -1253,6 +1741,13 @@ export default function App() {
                       onClick: () => handleExecuteBiometricCommand('trunk'),
                       tone: 'red',
                     },
+                    {
+                      id: 'port_sim',
+                      label: locale === 'ka' ? 'დამტენის პორტი' : 'Charge Port',
+                      active: Boolean(telemetry.chargePortOpen),
+                      onClick: handleToggleChargePort,
+                      tone: 'amber',
+                    },
                   ].map((btn) => (
                     <button
                       key={btn.id}
@@ -1273,8 +1768,29 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* Mechanical Sliders: Window Position % & Steering Angle */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                {/* Sliders: Speed (km/h), Window Position % & Steering Angle */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="sim-speed-kmh" className="text-zinc-400 font-medium">
+                        {locale === 'ka' ? 'სიჩქარე (კმ/სთ)' : 'Speed (km/h)'}
+                      </label>
+                      <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                        {simState.speedKmh} km/h
+                      </span>
+                    </div>
+                    <input
+                      id="sim-speed-kmh"
+                      type="range"
+                      min={0}
+                      max={140}
+                      step={1}
+                      value={simState.speedKmh}
+                      onChange={(e) => handleSetSpeedKmh(Number(e.target.value))}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                  </div>
+
                   <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3 space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <label htmlFor="sim-window-pct" className="text-zinc-400 font-medium">
@@ -1299,7 +1815,7 @@ export default function App() {
                   <div className="rounded-xl border border-zinc-800/90 bg-[#09090B] p-3 space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <label htmlFor="sim-steering-deg" className="text-zinc-400 font-medium">
-                        {locale === 'ka' ? 'საჭის კუთხე' : 'Steering Wheel Angle'}
+                        {locale === 'ka' ? 'საჭის კუთხე' : 'Steering Angle'}
                       </label>
                       <span className="font-mono font-bold text-zinc-200 tabular-nums">
                         {simState.steeringAngleDeg > 0
@@ -1323,13 +1839,16 @@ export default function App() {
 
               <ProtocolInspectorPanel
                 locale={locale}
-                serverBaseUrl={simState.serverBaseUrl}
+                userKey={simState.userKey}
+                deviceId={simState.deviceId}
+                vin={simState.vin}
+                tpmsMinBar={simState.tpmsMinBar}
+                effectiveTheme={effectiveTheme}
+                globalDefaultTheme={simState.globalDefaultTheme}
+                trustedDeviceCount={simState.trustedDevices.length}
                 bleLogs={bleLogs}
-                serverLogs={serverLogs}
+                rtdbLogs={rtdbLogs}
                 telemetryPayload={telemetry}
-                pairStatus={simState.pairStatus}
-                pairCode={simState.pairCode}
-                pairToken={simState.pairToken}
                 uploadEnabled={simState.uploadEnabled}
                 passivePhoneKey={simState.passivePhoneKey}
                 enrolledKeyFingerprint={enrolledFingerprint}

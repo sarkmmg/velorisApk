@@ -14,7 +14,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -23,14 +26,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,12 +53,12 @@ import com.teslakey.companion.BuildConfig
 import com.teslakey.companion.R
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
-import com.teslakey.companion.data.PairStatus
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
+import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.TeslaMediaLogo
-import com.teslakey.companion.ui.components.UpdatedAgoText
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.components.VehiclePaints
@@ -58,9 +66,13 @@ import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
 import com.teslakey.companion.ui.theme.SurfaceCard
+import com.teslakey.companion.ui.theme.SurfaceElevated
 import com.teslakey.companion.ui.theme.TeslaCrimson
 import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -70,26 +82,41 @@ fun SettingsScreen(
     publicKeyPem: String?,
     onChangeLanguage: (String) -> Unit,
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
+    onUpdateTpmsMinBar: (Double) -> Unit,
+    onChangePersonalTheme: (String) -> Unit,
+    onSignInGoogleEmail: (String) -> Unit,
+    onSignOutAccount: () -> Unit,
+    onRefreshTrustedDevices: suspend () -> Unit,
+    onDisconnectTrustedDevice: suspend (String) -> RtdbWriteResult,
+    onAdminWriteGlobalTheme: suspend (String) -> RtdbWriteResult,
     onToggleUploadTelemetry: (Boolean) -> Unit,
     onSendNow: () -> Unit,
-    onDisconnectServer: () -> Unit,
     onOpenQrPairing: () -> Unit,
     onClearWebCache: () -> Unit,
     onResetBleKey: () -> Unit,
     onSaveConfig: (BridgeConfig) -> Unit,
     onResetAll: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
-    var vehicleId by remember(config) { mutableStateOf(config.vehicleId) }
-    var vin by remember(config) { mutableStateOf(config.vin) }
-    var serverBaseUrl by remember(config) { mutableStateOf(config.serverBaseUrl) }
-    var requireBiometric by remember(config) { mutableStateOf(config.requireBiometricConfirmation) }
+    var vehicleId by remember(config.vehicleId) { mutableStateOf(config.vehicleId) }
+    var vin by remember(config.vin) { mutableStateOf(config.vin) }
+    var serverBaseUrl by remember(config.serverBaseUrl) { mutableStateOf(config.serverBaseUrl) }
+    var googleEmailInput by remember(config.googleAccountEmail) { mutableStateOf(config.googleAccountEmail) }
+    var tpmsSliderValue by remember(config.vin, config.tpmsMinBar) { mutableFloatStateOf(config.tpmsMinBar.toFloat()) }
+    var requireBiometric by remember(config.requireBiometricConfirmation) { mutableStateOf(config.requireBiometricConfirmation) }
     var cacheCleared by remember { mutableStateOf(false) }
     var keyCopied by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
+    var adminExpanded by remember { mutableStateOf(false) }
+    var adminStatusMsg by remember { mutableStateOf<String?>(null) }
 
     val modelPreset = VehicleModelPreset.resolve(config.vehicleModelId, config.vin)
+
+    LaunchedEffect(config.userKey) {
+        onRefreshTrustedDevices()
+    }
 
     if (showAppearanceSheet) {
         VehicleAppearanceSheet(
@@ -114,22 +141,11 @@ fun SettingsScreen(
             color = TextPrimary
         )
 
-        // TeslaMedia Server Connection & Telemetry Upload Card
-        val statusColor = when (uploadState.pairStatus) {
-            PairStatus.CONNECTED -> EmeraldNominal
-            PairStatus.EXPIRED -> AmberWarning
-            PairStatus.NOT_CONNECTED -> TextSecondary
-        }
-        val statusLabelRes = when (uploadState.pairStatus) {
-            PairStatus.CONNECTED -> R.string.status_connected
-            PairStatus.EXPIRED -> R.string.status_expired
-            PairStatus.NOT_CONNECTED -> R.string.status_not_connected
-        }
-
+        // Permanent Firebase RTDB Namespace & Google Sign-In Card
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, if (uploadState.pairStatus == PairStatus.CONNECTED) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder)
+            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f))
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -141,44 +157,73 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(R.string.connect_teslamedia_title),
+                        text = stringResource(R.string.rtdb_namespace_title),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
                     )
                     Surface(
-                        color = statusColor.copy(alpha = 0.14f),
+                        color = EmeraldNominal.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
+                        border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f))
                     ) {
                         Text(
-                            text = stringResource(statusLabelRes),
+                            text = stringResource(R.string.status_connected),
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.SemiBold,
-                            color = statusColor,
+                            color = EmeraldNominal,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
 
-                if (uploadState.pairCode.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = "/teslamedia/${config.userKey}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = S3xyCyan
+                )
+
+                OutlinedTextField(
+                    value = googleEmailInput,
+                    onValueChange = { googleEmailInput = it },
+                    label = { Text(stringResource(R.string.google_email_label)) },
+                    placeholder = { Text("name@gmail.com") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (googleEmailInput.contains("@")) {
+                                onSignInGoogleEmail(googleEmailInput.trim())
+                            }
+                        },
+                        enabled = googleEmailInput.contains("@"),
+                        colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).height(42.dp)
                     ) {
-                        Text(
-                            text = stringResource(R.string.pair_code_label),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                        Text(
-                            text = uploadState.pairCode,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary
-                        )
+                        Text(stringResource(R.string.google_signin_apply), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (config.googleAccountEmail.isNotBlank() || config.linkedUserKey.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                googleEmailInput = ""
+                                onSignOutAccount()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(42.dp)
+                        ) {
+                            Text(stringResource(R.string.google_signout_btn), color = TextSecondary, fontSize = 12.sp)
+                        }
                     }
                 }
 
@@ -192,16 +237,15 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
-                    if (uploadState.lastSuccessEpochMs > 0L) {
-                        UpdatedAgoText(updatedAtEpochMs = uploadState.lastSuccessEpochMs, color = EmeraldNominal)
-                    } else {
-                        Text(
-                            text = stringResource(R.string.last_upload_never),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = TextSecondary
-                        )
-                    }
+                    Text(
+                        text = stringResource(
+                            if (uploadState.lastSuccessEpochMs > 0L) R.string.status_connected
+                            else R.string.last_upload_never
+                        ),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = if (uploadState.lastSuccessEpochMs > 0L) EmeraldNominal else TextSecondary
+                    )
                 }
 
                 if (!uploadState.lastError.isNullOrBlank()) {
@@ -248,43 +292,115 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (uploadState.pairStatus == PairStatus.CONNECTED) {
-                        Button(
-                            onClick = onSendNow,
-                            enabled = !uploadState.isUploading,
-                            colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                    Button(
+                        onClick = onSendNow,
+                        enabled = !uploadState.isUploading,
+                        colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(44.dp)
+                    ) {
+                        Text(stringResource(R.string.send_now), fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenQrPairing,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(44.dp)
+                    ) {
+                        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextPrimary)
+                        Text(stringResource(R.string.link_new_device_btn), color = TextPrimary, modifier = Modifier.padding(start = 6.dp), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Trusted Devices Card (/teslamedia/{userKey}/devices/{deviceId})
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HairlineBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Devices, contentDescription = null, tint = S3xyCyan, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = stringResource(R.string.trusted_devices_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.trusted_devices_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                if (uploadState.trustedDevices.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.trusted_devices_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    uploadState.trustedDevices.forEach { device ->
+                        val isThisPhone = device.deviceId == config.deviceId
+                        Surface(
+                            color = SurfaceElevated,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(44.dp)
+                            border = BorderStroke(1.dp, if (isThisPhone) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(stringResource(R.string.send_now), fontWeight = FontWeight.SemiBold)
-                        }
-                        OutlinedButton(
-                            onClick = onDisconnectServer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(44.dp)
-                        ) {
-                            Text(stringResource(R.string.disconnect_server), color = TextPrimary)
-                        }
-                    } else {
-                        Button(
-                            onClick = onOpenQrPairing,
-                            colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(46.dp)
-                        ) {
-                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = stringResource(R.string.scan_qr_again),
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = if (isThisPhone) "${device.label} (${stringResource(R.string.this_device_tag)})" else device.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = device.deviceId,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch { onDisconnectTrustedDevice(device.deviceId) }
+                                    },
+                                    border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.7f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = TeslaCrimson, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = stringResource(R.string.disconnect_server),
+                                        color = TeslaCrimson,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(start = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Vehicle Preferences, Language, VIN & BLE Key Settings
+        // Personal Theme, Per-VIN TPMS Threshold, Language, VIN & BLE Key Settings
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
@@ -294,6 +410,74 @@ fun SettingsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Text(
+                    text = stringResource(R.string.theme_personal_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = config.effectiveTheme == SecurePrefsRepository.THEME_S3XY,
+                        onClick = { onChangePersonalTheme(SecurePrefsRepository.THEME_S3XY) },
+                        label = { Text(stringResource(R.string.theme_s3xy_label)) }
+                    )
+                    FilterChip(
+                        selected = config.effectiveTheme == SecurePrefsRepository.THEME_CLASSIC,
+                        onClick = { onChangePersonalTheme(SecurePrefsRepository.THEME_CLASSIC) },
+                        label = { Text(stringResource(R.string.theme_classic_label)) }
+                    )
+                }
+
+                HorizontalDivider(color = HairlineBorder)
+
+                // Per-VIN TPMS Threshold (stored strictly under /vehicles/{VIN}/settings)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tpms_min_bar_label),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.1f bar", tpmsSliderValue),
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = S3xyCyan
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.tpms_per_vin_scope,
+                            config.vin.ifBlank { "DEFAULT_VEHICLE" }
+                        ),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                    Slider(
+                        value = tpmsSliderValue,
+                        onValueChange = { raw ->
+                            val rounded = (raw * 10f).roundToInt() / 10f
+                            tpmsSliderValue = rounded
+                        },
+                        onValueChangeFinished = {
+                            onUpdateTpmsMinBar(tpmsSliderValue.toDouble())
+                        },
+                        valueRange = 1.8f..3.5f,
+                        steps = 16,
+                        colors = SliderDefaults.colors(
+                            thumbColor = S3xyCyan,
+                            activeTrackColor = S3xyCyan
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = HairlineBorder)
+
                 Text(
                     text = stringResource(R.string.language_label),
                     style = MaterialTheme.typography.labelLarge,
@@ -351,7 +535,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Editable Server Base URL (default https://teslamedia.onrender.com)
+                // Editable Car Browser Base URL (default https://teslamedia.onrender.com)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
                         value = serverBaseUrl,
@@ -380,31 +564,6 @@ fun SettingsScreen(
                                 color = TextSecondary
                             )
                         }
-                    }
-                }
-
-                // Google Sync Identity Info
-                Surface(
-                    color = SurfaceCard,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (config.googleAccountEmail.isNotBlank()) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.google_sync_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = if (config.googleAccountEmail.isNotBlank()) config.googleAccountEmail else stringResource(R.string.google_sync_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (config.googleAccountEmail.isNotBlank()) EmeraldNominal else TextSecondary
-                        )
                     }
                 }
 
@@ -493,6 +652,73 @@ fun SettingsScreen(
                         else stringResource(R.string.clear_cache_button),
                         color = TextPrimary
                     )
+                }
+            }
+        }
+
+        // Admin Section — STRICTLY visible ONLY when userKey == "sarkmmg"
+        if (config.isAdmin) {
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = { adminExpanded = !adminExpanded },
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberWarning.copy(alpha = 0.22f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = stringResource(R.string.admin_panel_button),
+                            color = AmberWarning,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
+
+                    if (adminExpanded) {
+                        Text(
+                            text = stringResource(R.string.admin_global_theme_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = uploadState.globalDefaultTheme == SecurePrefsRepository.THEME_S3XY,
+                                onClick = {
+                                    scope.launch {
+                                        val res = onAdminWriteGlobalTheme(SecurePrefsRepository.THEME_S3XY)
+                                        adminStatusMsg = if (res is RtdbWriteResult.Success) "defaultTheme = s3xy" else (res as RtdbWriteResult.Error).message
+                                    }
+                                },
+                                label = { Text("Global: S3XY") }
+                            )
+                            FilterChip(
+                                selected = uploadState.globalDefaultTheme == SecurePrefsRepository.THEME_CLASSIC,
+                                onClick = {
+                                    scope.launch {
+                                        val res = onAdminWriteGlobalTheme(SecurePrefsRepository.THEME_CLASSIC)
+                                        adminStatusMsg = if (res is RtdbWriteResult.Success) "defaultTheme = classic" else (res as RtdbWriteResult.Error).message
+                                    }
+                                },
+                                label = { Text("Global: Classic") }
+                            )
+                        }
+                        if (!adminStatusMsg.isNullOrBlank()) {
+                            Text(
+                                text = adminStatusMsg.orEmpty(),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = EmeraldNominal
+                            )
+                        }
+                    }
                 }
             }
         }

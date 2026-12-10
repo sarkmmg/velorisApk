@@ -1,4 +1,10 @@
-import { LatLngPoint, QuickControlId, TeslaModelId, VehicleGear } from '../../lib/teslaProtocol';
+import {
+  AppThemeMode,
+  LatLngPoint,
+  QuickControlId,
+  TeslaModelId,
+  VehicleGear,
+} from '../../lib/teslaProtocol';
 
 export type PhoneScreen =
   | 'vehicle'
@@ -11,8 +17,6 @@ export type PhoneScreen =
   | 'qr_pair'
   | 'ble_key'
   | 'settings';
-
-export type PairStatus = 'disconnected' | 'connected' | 'expired';
 
 export type ClimateKeeperMode = 'off' | 'keep' | 'dog' | 'camp';
 
@@ -35,18 +39,55 @@ export interface SyncedGoogleAccount {
   photoURL?: string | null;
 }
 
-export interface SimulatorState {
+export interface VehicleGarageEntry {
+  vin: string;
+  nickname: string;
   modelId: TeslaModelId;
   paintId: string;
+  tpmsMinBar: number;
+}
+
+export interface TrustedDevice {
+  deviceId: string;
+  label: string;
+  trusted: boolean;
+  lastSeen: number;
+}
+
+export interface ActivePairingPin {
+  pin: string;
+  userKey: string;
+  expiresAt: number;
+  directUrl: string;
+}
+
+export interface MediaHistoryItem {
+  id: string;
+  title: string;
+  url: string;
+  playedAt: number;
+}
+
+export interface SimulatorState {
+  deviceId: string;
+  deviceLabel: string;
+  userKey: string;
+  linkedUserKey: string | null;
+  personalTheme: AppThemeMode | null;
+  globalDefaultTheme: AppThemeMode;
+  vehicles: VehicleGarageEntry[];
+  modelId: TeslaModelId;
+  paintId: string;
+  tpmsMinBar: number;
   vin: string;
   serverBaseUrl: string;
   quickControlsOrder: QuickControlId[];
   googleAccount: SyncedGoogleAccount | null;
+  trustedDevices: TrustedDevice[];
+  activePin: ActivePairingPin | null;
+  mediaHistory: MediaHistoryItem[];
   passivePhoneKey: boolean;
   requireBiometrics: boolean;
-  pairStatus: PairStatus;
-  pairCode: string | null;
-  pairToken: string | null;
   uploadEnabled: boolean;
   lastUploadAt: number | null;
   climateOn: boolean;
@@ -66,6 +107,7 @@ export interface SimulatorState {
   mirrorsFolded: boolean;
   steeringAngleDeg: number;
   gear: VehicleGear;
+  speedKmh: number;
   chargePortOpen: boolean;
   chargePortHeaterOn: boolean;
   sentryOn: boolean;
@@ -79,11 +121,11 @@ export interface SimulatorState {
   userLocation: LatLngPoint;
 }
 
-export interface ServerUploadLogEntry {
+export interface RtdbSyncLogEntry {
   id: string;
   timestamp: string;
-  method: 'POST';
-  endpoint: '/api/pair/join' | '/api/pair/vehicle';
+  method: 'GET' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
   status: number;
   summary: string;
 }

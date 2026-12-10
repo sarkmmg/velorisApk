@@ -143,27 +143,27 @@
     <string name="biometric_unlock_title">დაადასტურეთ ბრძანება</string>
     <string name="biometric_unlock_subtitle">საჭიროა ბიომეტრიული ან მოწყობილობის პაროლით დადასტურება</string>
 
-    <!-- S3XY Drive QR დაკავშირება და სერვერი -->
-    <string name="connect_teslamedia_title">S3XY Drive-თან დაკავშირება</string>
-    <string name="connect_teslamedia_subtitle">მიმართეთ კამერა მანქანის ბრაუზერზე გამოჩენილ QR კოდს ტელემეტრიისა და ანგარიშის დასაკავშირებლად.</string>
-    <string name="scan_qr_car_screen">დაასკანერეთ QR კოდი მანქანის ეკრანზე</string>
-    <string name="pairing_joining">მიმდინარეობს S3XY Drive-თან დაკავშირება…</string>
-    <string name="pairing_success">დაკავშირებულია S3XY Drive-თან (%1$s)</string>
-    <string name="pairing_expired_notice">დაკავშირების ვადა ამოიწურა — ხელახლა დაასკანერეთ QR</string>
-    <string name="pairing_manual_hint">ან ჩასვით კოდი / ბმული მანქანის ეკრანიდან</string>
-    <string name="pairing_manual_connect">კოდის მიბმა</string>
-    <string name="scan_qr_again">QR-ის სკანირება</string>
-    <string name="status_connected">დაკავშირებულია</string>
-    <string name="status_not_connected">არ არის დაკავშირებული</string>
+    <!-- S3XY Drive მუდმივი RTDB, 4-ციფრა PIN და QR ბმული -->
+    <string name="connect_teslamedia_title">მოწყობილობის დაკავშირება</string>
+    <string name="connect_teslamedia_subtitle">დააგენერირეთ ერთჯერადი 4-ციფრა PIN და QR ბმული ან შეიყვანეთ PIN სანდო მოწყობილობის მუდმივად დასამატებლად.</string>
+    <string name="scan_qr_car_screen">დაასკანერეთ ?pairPin QR კოდი მყისიერი კავშირისთვის</string>
+    <string name="pairing_joining">მიმდინარეობს სანდო მოწყობილობის დამატება…</string>
+    <string name="pairing_success">მოწყობილობა დაკავშირდა (/teslamedia/%1$s)</string>
+    <string name="pairing_expired_notice">PIN-ის ვადა ამოიწურა — შექმენით ახალი 4-ციფრა PIN</string>
+    <string name="pairing_manual_hint">შეიყვანეთ 4-ციფრა PIN (ან ?pairPin ბმული)</string>
+    <string name="pairing_manual_connect">4-ციფრა PIN-ით დაკავშირება</string>
+    <string name="scan_qr_again">ახალი მოწყობილობის დამატება</string>
+    <string name="status_connected">სინქრონიზებულია</string>
+    <string name="status_not_connected">გათიშულია</string>
     <string name="status_expired">ვადაგასულია</string>
-    <string name="pair_code_label">დაკავშირების კოდი</string>
-    <string name="last_upload_label">ბოლო ატვირთვა</string>
-    <string name="last_upload_never">ჯერ არ ატვირთულა</string>
-    <string name="send_now">ახლავე გაგზავნა</string>
-    <string name="disconnect_server">კავშირის გაწყვეტა</string>
-    <string name="upload_telemetry_toggle">ტელემეტრიის ატვირთვა S3XY Drive-ზე</string>
-    <string name="upload_telemetry_desc">აგზავნის ცოცხალ მონაცემებს (მათ შორის სიჩქარეს P/R/N/D) HTTPS-ით ფონური სერვისიდან.</string>
-    <string name="camera_permission_needed_qr">QR კოდის დასასკანერებლად საჭიროა კამერის ნებართვა.</string>
+    <string name="pair_code_label">PIN</string>
+    <string name="last_upload_label">ბოლო RTDB სინქრონიზაცია</string>
+    <string name="last_upload_never">ჯერ არ სინქრონიზებულა</string>
+    <string name="send_now">ახლავე სინქრონიზაცია</string>
+    <string name="disconnect_server">გათიშვა</string>
+    <string name="upload_telemetry_toggle">ტელემეტრიის სინქრონიზაცია Firebase RTDB-ზე</string>
+    <string name="upload_telemetry_desc">ინახავს ცოცხალ მონაცემებს თითოეული VIN-ისთვის (/vehicles/{VIN}/telemetry) ფონურ რეჟიმში.</string>
+    <string name="camera_permission_needed_qr">?pairPin QR კოდის დასასკანერებლად საჭიროა კამერის ნებართვა.</string>
 
     <!-- ნებართვების ნაბიჯ-ნაბიჯ გაშვება -->
     <string name="onboarding_title">ნებართვების დაყენება</string>
@@ -300,4 +300,37 @@
     <string name="eta_hours_minutes">%1$dსთ %2$dწთ</string>
     <string name="eta_hours_only">%1$dსთ</string>
     <string name="eta_minutes_only">%1$dწთ</string>
+
+    <!-- მუდმივი RTDB, სანდო მოწყობილობები, მრავალი VIN, თემა და ადმინი -->
+    <string name="rtdb_namespace_title">მუდმივი Firebase სივრცე</string>
+    <string name="rtdb_guest_hint">აქტიურია სტუმრის სივრცე — შეიყვანეთ Gmail პარამეტრებში /teslamedia/{username}-ზე გადასასვლელად.</string>
+    <string name="manage_trusted_devices">სანდო მოწყობილობების მართვა</string>
+    <string name="pin_generate_section_title">ერთჯერადი 4-ციფრა PIN და QR</string>
+    <string name="pin_generate_section_desc">მოქმედებს 5 წუთი. დაასკანერეთ QR ან შეიყვანეთ 4-ციფრა PIN მანქანის ბრაუზერში მუდმივი კავშირისთვის.</string>
+    <string name="pin_expires_in">ვადა იწურება: %1$s</string>
+    <string name="pin_qr_content_desc">4-ციფრა PIN-ის პირდაპირი QR კოდი</string>
+    <string name="pin_link_copied">ბმული დაკოპირდა</string>
+    <string name="pin_copy_link">ბმულის კოპირება</string>
+    <string name="pin_regenerate_btn">ახალი PIN</string>
+    <string name="pin_generate_btn">4-ციფრა PIN და QR შექმნა</string>
+    <string name="pin_invalid_error">შეიყვანეთ 4-ციფრა PIN ან დაასკანერეთ ?pairPin QR კოდი.</string>
+    <string name="google_email_label">Google ანგარიშის ელ-ფოსტა (Gmail)</string>
+    <string name="google_signin_apply">შესვლა / ანგარიშის შეცვლა</string>
+    <string name="google_signout_btn">გამოსვლა</string>
+    <string name="link_new_device_btn">მოწყობილობის დამატება</string>
+    <string name="trusted_devices_title">სანდო მოწყობილობები</string>
+    <string name="trusted_devices_desc">სანდო მოწყობილობები მუდმივად რჩება დაკავშირებული PIN-ის გარეშე, სანამ არ გათიშავთ ქვემოდან.</string>
+    <string name="trusted_devices_empty">სანდო მოწყობილობები ჯერ არ არის.</string>
+    <string name="this_device_tag">ეს ტელეფონი</string>
+    <string name="theme_personal_label">პირადი თემა</string>
+    <string name="theme_s3xy_label">S3XY Obsidian</string>
+    <string name="theme_classic_label">Classic Dark</string>
+    <string name="tpms_min_bar_label">TPMS დაბალი წნევის ზღვარი</string>
+    <string name="tpms_per_vin_scope">ინახება ინდივიდუალურად VIN-ზე: /vehicles/%1$s/settings</string>
+    <string name="admin_panel_button">ადმინი (_globalConfig)</string>
+    <string name="admin_global_theme_desc">ადმინის როლი (sarkmmg): გლობალური defaultTheme-ის შეცვლა /teslamedia/_globalConfig/defaultTheme-ში.</string>
+    <string name="switch_vehicle_title">ავტოფარეხი და მანქანის შეცვლა</string>
+    <string name="add_vehicle_title">ახალი მანქანის დამატება (17-ნიშნა VIN)</string>
+    <string name="vehicle_nickname_label">სახელი (არასავალდებულო)</string>
+    <string name="add_vehicle_button">დამატება და არჩევა</string>
 </resources>

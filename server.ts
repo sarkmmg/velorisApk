@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { buildZipBuffer, collectProjectFiles, collectProjectZipEntries } from './src/server/zipBuilder.ts';
@@ -8,9 +9,50 @@ const __dirname = path.dirname(__filename);
 const ANDROID_PROJECT_DIR = path.resolve(__dirname, 'android-project');
 const DIST_DIR = path.resolve(__dirname, 'dist');
 
+function parseCliFlag(flag: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === flag && args[i + 1]) {
+      return args[i + 1];
+    }
+    if (arg.startsWith(`${flag}=`)) {
+      return arg.slice(flag.length + 1);
+    }
+  }
+  return undefined;
+}
+
+function resolvePort(): number {
+  const cliPort = Number(parseCliFlag('--port'));
+  if (Number.isInteger(cliPort) && cliPort > 0 && cliPort < 65536) {
+    return cliPort;
+  }
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const isProd = process.env.NODE_ENV === 'production';
+  if (
+    Number.isInteger(envPort) &&
+    envPort > 0 &&
+    envPort < 65536 &&
+    (isProd || !nginxPort || envPort !== nginxPort)
+  ) {
+    return envPort;
+  }
+  return Number(process.env.DEFAULT_APP_PORT) || 3000;
+}
+
+function resolveHost(): string {
+  return parseCliFlag('--host') || '0.0.0.0';
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json());
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
 
   app.get('/api/android-files', (_req, res) => {
     try {
@@ -40,43 +82,58 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV === 'production') {
+  let viteServer: { close: () => Promise<void>; middlewares: express.RequestHandler } | null = null;
+  const useStaticProd =
+    process.env.NODE_ENV === 'production' && fs.existsSync(path.join(DIST_DIR, 'index.html'));
+
+  if (useStaticProd) {
     app.use(express.static(DIST_DIR));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(DIST_DIR, 'index.html'));
     });
   } else {
-    let viteMiddleware: express.RequestHandler | null = null;
-    const viteInitPromise = import('vite')
-      .then(({ createServer: createViteServer }) =>
-        createViteServer({
-          server: { middlewareMode: true, allowedHosts: true },
-          appType: 'spa',
-        })
-      )
-      .then((vite) => {
-        viteMiddleware = vite.middlewares;
-      });
-
-    app.use(async (req, res, next) => {
-      try {
-        if (!viteMiddleware) {
-          await viteInitPromise;
-        }
-        if (viteMiddleware) {
-          return viteMiddleware(req, res, next);
-        }
-        return next();
-      } catch (err) {
-        return next(err);
-      }
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    const { createServer: createViteServer } = await import('vite');
+    viteServer = await createViteServer({
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: !hmrDisabled,
+        ws: hmrDisabled ? (false as const) : undefined,
+        watch: hmrDisabled ? null : {},
+      },
+      appType: 'spa',
     });
+    app.use(viteServer.middlewares);
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`TeslaKey Companion server running at http://localhost:${port}`);
+  const port = resolvePort();
+  const host = resolveHost();
+  const httpServer = app.listen(port, host, () => {
+    console.log(`S3XY Drive server running at http://${host}:${port}`);
+  });
+
+  const shutdown = async () => {
+    httpServer.close();
+    if (viteServer) {
+      try {
+        await viteServer.close();
+      } catch {
+        // Ignore shutdown errors
+      }
+    }
+    process.exit(0);
+  };
+
+  process.on('SIGTERM', () => {
+    void shutdown();
+  });
+  process.on('SIGINT', () => {
+    void shutdown();
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

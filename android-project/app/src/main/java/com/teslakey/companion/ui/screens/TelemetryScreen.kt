@@ -31,11 +31,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teslakey.companion.R
 import com.teslakey.companion.ble.VehicleClosureState
-import com.teslakey.companion.data.PairStatus
+import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.TeslaVehicleSchematicCard
-import com.teslakey.companion.ui.components.UpdatedAgoText
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -51,6 +50,7 @@ import kotlin.math.roundToInt
 fun TelemetryScreen(
     vin: String,
     paintHex: String,
+    tpmsMinBar: Double = SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR,
     telemetry: VehicleTelemetryPayload?,
     snapshot: VehicleSnapshot,
     closureState: VehicleClosureState,
@@ -83,7 +83,7 @@ fun TelemetryScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 val badgeText = when {
-                    uploadState.pairStatus == PairStatus.CONNECTED && uploadState.lastSuccessEpochMs > 0L ->
+                    uploadState.lastSuccessEpochMs > 0L ->
                         stringResource(R.string.teslamedia_upload_ok)
                     else -> stringResource(R.string.ble_live_badge)
                 }
@@ -94,7 +94,6 @@ fun TelemetryScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
             }
             Button(
                 onClick = { onSyncNow(false) },
@@ -132,6 +131,7 @@ fun TelemetryScreen(
             trunkOpen = snapshot.isTrunkOpen ?: closureState.trunkOpen,
             chargePortOpen = snapshot.isChargePortOpen ?: closureState.chargePortOpen,
             isAsleep = isAsleep,
+            tpmsMinBar = tpmsMinBar,
             lastUpdatedEpochMs = lastUpdatedEpochMs,
             interactive = false
         )

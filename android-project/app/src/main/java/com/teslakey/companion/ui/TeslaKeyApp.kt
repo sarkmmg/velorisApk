@@ -1,6 +1,7 @@
 package com.teslakey.companion.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,19 +19,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,18 +46,16 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
@@ -58,11 +63,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,12 +82,16 @@ import com.teslakey.companion.ble.CommandConfirmationState
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
 import com.teslakey.companion.ble.VehicleClosureState
+import com.teslakey.companion.data.ActivePairingPin
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
-import com.teslakey.companion.data.PairStatus
-import com.teslakey.companion.server.PairJoinResult
+import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.data.VehicleGarageEntry
+import com.teslakey.companion.server.PinRedeemResult
+import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
+import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.TeslaMediaSplashOverlay
@@ -166,7 +177,16 @@ fun TeslaKeyApp(
     isSyncingTelemetry: Boolean,
     telemetryError: String?,
     onVinChange: (String) -> Unit,
+    onSelectVehicle: (String) -> Unit,
+    onAddVehicle: (VehicleGarageEntry) -> Unit,
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
+    onUpdateTpmsMinBar: (Double) -> Unit,
+    onChangePersonalTheme: (String) -> Unit,
+    onSignInGoogleEmail: (String) -> Unit,
+    onSignOutAccount: () -> Unit,
+    onRefreshTrustedDevices: suspend () -> Unit,
+    onDisconnectTrustedDevice: suspend (String) -> RtdbWriteResult,
+    onAdminWriteGlobalTheme: suspend (String) -> RtdbWriteResult,
     onUpdateQuickControlsOrder: (List<String>) -> Unit = {},
     onRequestPermissions: () -> Unit,
     onRequestCameraPermission: () -> Unit,
@@ -189,10 +209,10 @@ fun TeslaKeyApp(
     onExecuteBleCommand: (String, Map<String, String>) -> Unit,
     onTogglePassivePhoneKey: (Boolean) -> Unit,
     onSyncTelemetryNow: (Boolean) -> Unit,
-    onJoinQrUrl: suspend (String) -> PairJoinResult,
+    onGeneratePairingPin: suspend () -> Pair<ActivePairingPin?, String?>,
+    onRedeemPinOrQr: suspend (String) -> PinRedeemResult,
     onToggleUploadTelemetry: (Boolean) -> Unit,
     onSendNow: () -> Unit,
-    onDisconnectServer: () -> Unit,
     onSaveConfig: (BridgeConfig) -> Unit,
     onClearWebCache: () -> Unit,
     onResetBleKey: () -> Unit,
@@ -204,6 +224,7 @@ fun TeslaKeyApp(
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
+    var showGarageDialog by remember { mutableStateOf(false) }
 
     var wasConfirmed by rememberSaveable { mutableStateOf(isVehicleConfirmed) }
     LaunchedEffect(isVehicleConfirmed) {
@@ -231,6 +252,28 @@ fun TeslaKeyApp(
     val navigateFromDrawer: (TeslaKeyDestination) -> Unit = { dest ->
         onSelectDestination(dest)
         drawerScope.launch { drawerState.close() }
+    }
+
+    if (showGarageDialog) {
+        MultiVehicleGarageDialog(
+            vehicles = config.vehicles,
+            activeVin = config.vin,
+            onSelectVin = { selectedVin ->
+                onSelectVehicle(selectedVin)
+                showGarageDialog = false
+            },
+            onAddVehicle = { entry ->
+                onAddVehicle(entry)
+                showGarageDialog = false
+            },
+            onDismiss = { showGarageDialog = false }
+        )
+    }
+
+    val bleStatusShort = when (connectionState) {
+        BleConnectionState.CONNECTED -> stringResource(R.string.ble_connected_short)
+        BleConnectionState.CONNECTING, BleConnectionState.SCANNING -> stringResource(R.string.ble_connecting_short)
+        BleConnectionState.DISCONNECTED -> stringResource(R.string.ble_disconnected_short)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -261,7 +304,7 @@ fun TeslaKeyApp(
                                 .padding(horizontal = 14.dp, vertical = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Drawer Header with TeslaMedia Logo + Vehicle + Live Status
+                            // Drawer Header with S3XY Drive Logo + Active Vehicle + Permanent RTDB Namespace
                             Surface(
                                 color = SurfaceElevated,
                                 shape = RoundedCornerShape(16.dp),
@@ -326,16 +369,7 @@ fun TeslaKeyApp(
                                             modifier = Modifier.size(8.dp)
                                         ) {}
                                         Text(
-                                            text = buildString {
-                                                append(
-                                                    when (connectionState) {
-                                                        BleConnectionState.CONNECTED -> stringResource(R.string.ble_connected_short)
-                                                        BleConnectionState.CONNECTING, BleConnectionState.SCANNING -> stringResource(R.string.ble_connecting_short)
-                                                        BleConnectionState.DISCONNECTED -> stringResource(R.string.ble_disconnected_short)
-                                                    }
-                                                )
-                                                if (currentRssi != null) append(" · $currentRssi dBm")
-                                            },
+                                            text = if (currentRssi != null) "$bleStatusShort · $currentRssi dBm" else bleStatusShort,
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 11.sp,
                                             color = bleColor,
@@ -344,21 +378,12 @@ fun TeslaKeyApp(
                                         )
                                     }
 
-                                    // Server Pair badge
-                                    val pairColor = when (uploadState.pairStatus) {
-                                        PairStatus.CONNECTED -> EmeraldNominal
-                                        PairStatus.EXPIRED -> AmberWarning
-                                        PairStatus.NOT_CONNECTED -> TextSecondary
-                                    }
+                                    // Permanent RTDB Namespace Badge
                                     Text(
-                                        text = when (uploadState.pairStatus) {
-                                            PairStatus.CONNECTED -> "${stringResource(R.string.status_connected)} · ${uploadState.pairCode}"
-                                            PairStatus.EXPIRED -> stringResource(R.string.status_expired)
-                                            PairStatus.NOT_CONNECTED -> stringResource(R.string.status_not_connected)
-                                        },
+                                        text = "/teslamedia/${config.userKey}",
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 10.sp,
-                                        color = pairColor,
+                                        color = S3xyCyan,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -445,11 +470,8 @@ fun TeslaKeyApp(
                             NavigationDrawerItem(
                                 selected = effectiveDestination == TeslaKeyDestination.QR_PAIR,
                                 onClick = { navigateFromDrawer(TeslaKeyDestination.QR_PAIR) },
-                                icon = { Icon(Icons.Rounded.QrCodeScanner, contentDescription = null) },
+                                icon = { Icon(Icons.Rounded.QrCode2, contentDescription = null) },
                                 label = { Text(stringResource(R.string.nav_qr_pair), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                badge = uploadState.pairCode.takeIf { it.isNotBlank() && uploadState.pairStatus == PairStatus.CONNECTED }?.let {
-                                    { Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = EmeraldNominal) }
-                                },
                                 colors = drawerItemColors()
                             )
                             NavigationDrawerItem(
@@ -492,21 +514,35 @@ fun TeslaKeyApp(
                 }
             ) {
                 Scaffold(
-                    containerColor = ObsidianBackground,
+                    containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
                         Column {
                             TopAppBar(
                                 colors = TopAppBarDefaults.topAppBarColors(
-                                    containerColor = ObsidianBackground,
+                                    containerColor = MaterialTheme.colorScheme.background,
                                     titleContentColor = TextPrimary,
                                     navigationIconContentColor = TextPrimary,
                                     actionIconContentColor = TextPrimary
                                 ),
                                 navigationIcon = {
-                                    IconButton(
-                                        onClick = { drawerScope.launch { drawerState.open() } }
+                                    Surface(
+                                        color = SurfaceCard,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, HairlineBorder),
+                                        modifier = Modifier
+                                            .padding(start = 10.dp, end = 4.dp)
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { drawerScope.launch { drawerState.open() } }
                                     ) {
-                                        Icon(Icons.Rounded.Menu, contentDescription = null)
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Menu,
+                                                contentDescription = null,
+                                                tint = TextPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 },
                                 title = {
@@ -523,183 +559,207 @@ fun TeslaKeyApp(
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { showGarageDialog = true }
+                                            .padding(vertical = 2.dp, horizontal = 2.dp)
                                     ) {
                                         TeslaMediaLogo(size = 26.dp, drawOuterBackground = false)
-                                        Column {
-                                            if (effectiveDestination == TeslaKeyDestination.OVERVIEW) {
-                                                S3xyDriveWordmark(fontSize = 17.sp)
-                                            } else {
-                                                Text(
-                                                    text = headerTitle,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                if (effectiveDestination == TeslaKeyDestination.OVERVIEW) {
+                                                    S3xyDriveWordmark(fontSize = 14.sp)
+                                                } else {
+                                                    Text(
+                                                        text = headerTitle,
+                                                        fontSize = 14.sp,
+                                                        lineHeight = 16.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                    contentDescription = stringResource(R.string.switch_vehicle_title),
+                                                    tint = TextSecondary,
+                                                    modifier = Modifier.size(14.dp)
                                                 )
                                             }
-                                            if (isVehicleConfirmed) {
-                                                val batteryText = (vehicleSnapshot.batteryLevel ?: bleTelemetry?.battery)?.let { "$it%" }
-                                                val subtitleParts = listOfNotNull(
-                                                    batteryText,
-                                                    when (connectionState) {
-                                                        BleConnectionState.CONNECTED -> stringResource(R.string.ble_connected_short)
-                                                        BleConnectionState.CONNECTING, BleConnectionState.SCANNING -> stringResource(R.string.ble_connecting_short)
-                                                        BleConnectionState.DISCONNECTED -> stringResource(R.string.ble_disconnected_short)
-                                                    }
-                                                ).joinToString(" · ")
-                                                Text(
-                                                    text = subtitleParts,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 11.sp,
-                                                    color = if (connectionState == BleConnectionState.CONNECTED) EmeraldNominal else TextSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            val vinTag = config.vin.takeLast(4).ifBlank { "VIN" }
+                                            val batteryText = (vehicleSnapshot.batteryLevel ?: bleTelemetry?.battery)?.let { "$it%" }
+                                            val subtitleParts = listOfNotNull(
+                                                modelPreset.displayName,
+                                                vinTag,
+                                                batteryText
+                                            ).joinToString(" · ")
+                                            Text(
+                                                text = subtitleParts,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 9.5.sp,
+                                                lineHeight = 11.sp,
+                                                color = TextSecondary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                 },
                                 actions = {
-                                    IconButton(
-                                        onClick = { onSelectDestination(TeslaKeyDestination.QR_PAIR) }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(end = 10.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.QrCodeScanner,
-                                            contentDescription = stringResource(R.string.nav_qr_pair),
-                                            tint = when (uploadState.pairStatus) {
-                                                PairStatus.CONNECTED -> EmeraldNominal
-                                                PairStatus.EXPIRED -> AmberWarning
-                                                PairStatus.NOT_CONNECTED -> TextPrimary
-                                            }
-                                        )
-                                    }
-                                    if (isVehicleConfirmed) {
-                                        IconButton(
-                                            onClick = { onSelectDestination(TeslaKeyDestination.CONNECTION) }
+                                        Surface(
+                                            color = SurfaceCard,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, HairlineBorder),
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onSelectDestination(TeslaKeyDestination.QR_PAIR) }
                                         ) {
-                                            Icon(
-                                                imageVector = when {
-                                                    !isBluetoothEnabled -> Icons.Rounded.BluetoothDisabled
-                                                    connectionState == BleConnectionState.CONNECTED -> Icons.Rounded.BluetoothConnected
-                                                    else -> Icons.Rounded.Bluetooth
-                                                },
-                                                contentDescription = stringResource(R.string.nav_connection),
-                                                tint = when (connectionState) {
-                                                    BleConnectionState.CONNECTED -> EmeraldNominal
-                                                    BleConnectionState.CONNECTING, BleConnectionState.SCANNING -> AmberWarning
-                                                    BleConnectionState.DISCONNECTED -> TextSecondary
-                                                }
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onSyncTelemetryNow(true) },
-                                            enabled = !isSyncingTelemetry && activityStage == null
-                                        ) {
-                                            if (isSyncingTelemetry || activityStage != null) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = EmeraldNominal
-                                                )
-                                            } else {
+                                            Box(contentAlignment = Alignment.Center) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Refresh,
-                                                    contentDescription = stringResource(R.string.poll_now),
-                                                    tint = TextPrimary
+                                                    imageVector = Icons.Rounded.QrCode2,
+                                                    contentDescription = stringResource(R.string.nav_qr_pair),
+                                                    tint = S3xyCyan,
+                                                    modifier = Modifier.size(16.dp)
                                                 )
+                                            }
+                                        }
+                                        if (isVehicleConfirmed) {
+                                            val btTint = when {
+                                                !isBluetoothEnabled -> TextSecondary
+                                                connectionState == BleConnectionState.CONNECTED -> EmeraldNominal
+                                                connectionState == BleConnectionState.CONNECTING || connectionState == BleConnectionState.SCANNING -> AmberWarning
+                                                else -> TextSecondary
+                                            }
+                                            Surface(
+                                                color = if (connectionState == BleConnectionState.CONNECTED) EmeraldNominal.copy(alpha = 0.14f) else SurfaceCard,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (connectionState == BleConnectionState.CONNECTED) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder
+                                                ),
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onSelectDestination(TeslaKeyDestination.CONNECTION) }
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = when {
+                                                            !isBluetoothEnabled -> Icons.Rounded.BluetoothDisabled
+                                                            connectionState == BleConnectionState.CONNECTED -> Icons.Rounded.BluetoothConnected
+                                                            else -> Icons.Rounded.Bluetooth
+                                                        },
+                                                        contentDescription = stringResource(R.string.nav_connection),
+                                                        tint = btTint,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                color = SurfaceCard,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, HairlineBorder),
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable(enabled = !isSyncingTelemetry && activityStage == null) {
+                                                        onSyncTelemetryNow(true)
+                                                    }
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    if (isSyncingTelemetry || activityStage != null) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(15.dp),
+                                                            strokeWidth = 1.8.dp,
+                                                            color = EmeraldNominal
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Refresh,
+                                                            contentDescription = stringResource(R.string.poll_now),
+                                                            tint = TextPrimary,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             )
-                            if (activityStage != null) {
-                                LinearProgressIndicator(
-                                    color = EmeraldNominal,
-                                    trackColor = SurfaceElevated,
-                                    modifier = Modifier.fillMaxWidth().height(2.dp)
-                                )
-                            }
+                            HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f), thickness = 1.dp)
                         }
                     },
                     bottomBar = {
                         if (isVehicleConfirmed) {
-                            NavigationBar(containerColor = SurfaceCard) {
-                                NavigationBarItem(
-                                    selected = effectiveDestination == TeslaKeyDestination.OVERVIEW,
-                                    onClick = { onSelectDestination(TeslaKeyDestination.OVERVIEW) },
-                                    icon = { Icon(Icons.Rounded.DirectionsCar, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            text = stringResource(R.string.nav_key),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 10.sp
+                            Surface(
+                                color = ObsidianBackground,
+                                tonalElevation = 0.dp
+                            ) {
+                                Column {
+                                    HorizontalDivider(color = HairlineBorder.copy(alpha = 0.8f), thickness = 1.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val bottomTabs = listOf(
+                                            Triple(TeslaKeyDestination.OVERVIEW, Icons.Rounded.DirectionsCar, stringResource(R.string.nav_key)),
+                                            Triple(TeslaKeyDestination.CLIMATE, Icons.Rounded.AcUnit, stringResource(R.string.nav_climate)),
+                                            Triple(TeslaKeyDestination.CHARGING, Icons.Rounded.Bolt, stringResource(R.string.nav_charging)),
+                                            Triple(TeslaKeyDestination.LOCATION_CHARGERS, Icons.Rounded.LocationOn, stringResource(R.string.nav_location_chargers)),
+                                            Triple(TeslaKeyDestination.WEBSHELL, Icons.Rounded.Public, stringResource(R.string.nav_webshell))
                                         )
-                                    },
-                                    colors = navItemColors()
-                                )
-                                NavigationBarItem(
-                                    selected = effectiveDestination == TeslaKeyDestination.CLIMATE,
-                                    onClick = { onSelectDestination(TeslaKeyDestination.CLIMATE) },
-                                    icon = { Icon(Icons.Rounded.AcUnit, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            text = stringResource(R.string.nav_climate),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 10.sp
-                                        )
-                                    },
-                                    colors = navItemColors()
-                                )
-                                NavigationBarItem(
-                                    selected = effectiveDestination == TeslaKeyDestination.CHARGING,
-                                    onClick = { onSelectDestination(TeslaKeyDestination.CHARGING) },
-                                    icon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            text = stringResource(R.string.nav_charging),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 10.sp
-                                        )
-                                    },
-                                    colors = navItemColors()
-                                )
-                                NavigationBarItem(
-                                    selected = effectiveDestination == TeslaKeyDestination.LOCATION_CHARGERS,
-                                    onClick = { onSelectDestination(TeslaKeyDestination.LOCATION_CHARGERS) },
-                                    icon = { Icon(Icons.Rounded.LocationOn, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            text = stringResource(R.string.nav_location_chargers),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 10.sp
-                                        )
-                                    },
-                                    colors = navItemColors()
-                                )
-                                NavigationBarItem(
-                                    selected = effectiveDestination == TeslaKeyDestination.WEBSHELL,
-                                    onClick = { onSelectDestination(TeslaKeyDestination.WEBSHELL) },
-                                    icon = { Icon(Icons.Rounded.Public, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            text = stringResource(R.string.nav_webshell),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 10.sp
-                                        )
-                                    },
-                                    colors = navItemColors()
-                                )
+                                        bottomTabs.forEach { (dest, icon, label) ->
+                                            val selected = effectiveDestination == dest
+                                            Surface(
+                                                color = if (selected) TeslaCrimson.copy(alpha = 0.14f) else ObsidianBackground,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable { onSelectDestination(dest) }
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = label,
+                                                        tint = if (selected) TeslaCrimson else TextSecondary,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 9.5.sp,
+                                                        lineHeight = 11.sp,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (selected) TeslaCrimson else TextSecondary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Clip
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -710,6 +770,7 @@ fun TeslaKeyApp(
                                 vin = config.vin,
                                 modelId = config.vehicleModelId,
                                 paintHex = config.vehiclePaintHex,
+                                tpmsMinBar = config.tpmsMinBar,
                                 hasRequiredPermissions = hasRequiredPermissions,
                                 isBluetoothEnabled = isBluetoothEnabled,
                                 isLocationRequiredAndOff = isLocationRequiredAndOff,
@@ -771,6 +832,7 @@ fun TeslaKeyApp(
                             TeslaKeyDestination.TELEMETRY -> TelemetryScreen(
                                 vin = config.vin,
                                 paintHex = config.vehiclePaintHex,
+                                tpmsMinBar = config.tpmsMinBar,
                                 telemetry = bleTelemetry,
                                 snapshot = vehicleSnapshot,
                                 closureState = closureState,
@@ -783,13 +845,13 @@ fun TeslaKeyApp(
                             )
                             TeslaKeyDestination.QR_PAIR -> QrPairingScreen(
                                 uploadState = uploadState,
-                                serverBaseUrl = config.serverBaseUrl,
+                                userKey = config.userKey,
                                 googleAccountEmail = config.googleAccountEmail,
                                 hasCameraPermission = hasCameraPermission,
                                 onRequestCameraPermission = onRequestCameraPermission,
                                 onOpenAppSettings = onOpenAppSettings,
-                                onJoinQrUrl = onJoinQrUrl,
-                                onDisconnectServer = onDisconnectServer,
+                                onGeneratePairingPin = onGeneratePairingPin,
+                                onRedeemPinOrQr = onRedeemPinOrQr,
                                 onOpenSettings = { onSelectDestination(TeslaKeyDestination.SETTINGS) }
                             )
                             TeslaKeyDestination.WEBSHELL -> WebShellScreen(
@@ -830,9 +892,15 @@ fun TeslaKeyApp(
                                 publicKeyPem = publicKeyPem,
                                 onChangeLanguage = onChangeLanguage,
                                 onSelectAppearance = onSelectAppearance,
+                                onUpdateTpmsMinBar = onUpdateTpmsMinBar,
+                                onChangePersonalTheme = onChangePersonalTheme,
+                                onSignInGoogleEmail = onSignInGoogleEmail,
+                                onSignOutAccount = onSignOutAccount,
+                                onRefreshTrustedDevices = onRefreshTrustedDevices,
+                                onDisconnectTrustedDevice = onDisconnectTrustedDevice,
+                                onAdminWriteGlobalTheme = onAdminWriteGlobalTheme,
                                 onToggleUploadTelemetry = onToggleUploadTelemetry,
                                 onSendNow = onSendNow,
-                                onDisconnectServer = onDisconnectServer,
                                 onOpenQrPairing = { onSelectDestination(TeslaKeyDestination.QR_PAIR) },
                                 onClearWebCache = onClearWebCache,
                                 onResetBleKey = onResetBleKey,
@@ -850,6 +918,126 @@ fun TeslaKeyApp(
 }
 
 @Composable
+private fun MultiVehicleGarageDialog(
+    vehicles: List<VehicleGarageEntry>,
+    activeVin: String,
+    onSelectVin: (String) -> Unit,
+    onAddVehicle: (VehicleGarageEntry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newVin by remember { mutableStateOf("") }
+    var newNickname by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        title = {
+            Text(
+                text = stringResource(R.string.switch_vehicle_title),
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                vehicles.forEach { vehicle ->
+                    val selected = vehicle.vin.equals(activeVin, ignoreCase = true)
+                    Surface(
+                        color = if (selected) TeslaCrimson.copy(alpha = 0.16f) else SurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (selected) TeslaCrimson else HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectVin(vehicle.vin) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = vehicle.nickname.ifBlank { VehicleModelPreset.resolve(vehicle.modelId, vehicle.vin).displayName },
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "${vehicle.vin} · TPMS ${String.format(Locale.US, "%.1f", vehicle.tpmsMinBar)} bar",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            if (selected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = TeslaCrimson, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = HairlineBorder)
+
+                Text(
+                    text = stringResource(R.string.add_vehicle_title),
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                OutlinedTextField(
+                    value = newVin,
+                    onValueChange = { newVin = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17) },
+                    label = { Text(stringResource(R.string.vin_label)) },
+                    placeholder = { Text("7SAYGDEE5PF123456") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = newNickname,
+                    onValueChange = { newNickname = it },
+                    label = { Text(stringResource(R.string.vehicle_nickname_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        val clean = SecurePrefsRepository.sanitizeVinKey(newVin)
+                        if (clean.length == 17) {
+                            onAddVehicle(
+                                VehicleGarageEntry(
+                                    vin = clean,
+                                    nickname = newNickname.trim(),
+                                    modelId = VehicleModelPreset.resolve("", clean).id,
+                                    paintHex = "#E4E4E7",
+                                    tpmsMinBar = SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR
+                                )
+                            )
+                        }
+                    },
+                    enabled = SecurePrefsRepository.sanitizeVinKey(newVin).length == 17,
+                    colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(stringResource(R.string.add_vehicle_button), modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.done_action), color = TextPrimary)
+            }
+        }
+    )
+}
+
+@Composable
 private fun DrawerSectionHeader(title: String) {
     Text(
         text = title,
@@ -860,15 +1048,6 @@ private fun DrawerSectionHeader(title: String) {
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
     )
 }
-
-@Composable
-private fun navItemColors() = NavigationBarItemDefaults.colors(
-    selectedIconColor = TeslaCrimson,
-    selectedTextColor = TextPrimary,
-    unselectedIconColor = TextSecondary,
-    unselectedTextColor = TextSecondary,
-    indicatorColor = TeslaCrimson.copy(alpha = 0.14f)
-)
 
 @Composable
 private fun drawerItemColors() = NavigationDrawerItemDefaults.colors(

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -75,7 +76,6 @@ import com.teslakey.companion.ui.components.TeslaGridIconTile
 import com.teslakey.companion.ui.components.TeslaHeroVehicleCard
 import com.teslakey.companion.ui.components.TeslaVehicleSchematicCard
 import com.teslakey.companion.ui.components.TrunkIcon
-import com.teslakey.companion.ui.components.UpdatedAgoText
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.components.WindowIcon
@@ -100,6 +100,7 @@ fun VehicleOverviewScreen(
     vin: String,
     modelId: String,
     paintHex: String,
+    tpmsMinBar: Double = SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR,
     hasRequiredPermissions: Boolean,
     isBluetoothEnabled: Boolean,
     isLocationRequiredAndOff: Boolean,
@@ -138,15 +139,18 @@ fun VehicleOverviewScreen(
     val lowBattery = batteryPct != null && batteryPct <= 20
     val isClimateOn = vehicleSnapshot.isClimateOn == true
     val isCharging = vehicleSnapshot.isCharging == true ||
-        telemetry?.charging?.state.equals("Charging", ignoreCase = true)
+        telemetry?.charging?.state.equals("Charging", ignoreCase = true) ||
+        (telemetry?.charging?.powerKw ?: 0.0) > 0.0
     val sentryOn = vehicleSnapshot.isSentryOn ?: telemetry?.sentry ?: false
-    val gear = telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P"
+    val gear = if (isCharging) "P" else (telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P")
+    val speedKmh = if (isCharging) 0.0 else (telemetry?.speed ?: 0.0)
+    // Strictly monitor frunk, trunk, and charge port only (ignore windowsOpen); never alert while charging
     val openClosures = buildList {
         if (closureState.frunkOpen || telemetry?.frunkOpen == true) add(stringResource(R.string.short_frunk))
         if (closureState.trunkOpen || telemetry?.trunkOpen == true) add(stringResource(R.string.short_trunk))
         if (closureState.chargePortOpen || telemetry?.chargePortOpen == true) add(stringResource(R.string.short_port))
     }
-    val showDriveSafetyAlert = (gear == "D" || gear == "R") && openClosures.isNotEmpty()
+    val showDriveSafetyAlert = !isCharging && (gear == "D" || speedKmh >= 3.0) && openClosures.isNotEmpty()
     val charge = vehicleSnapshot.charge
     val liveAmps = when {
         charge != null && charge.hasChargingAmps() && charge.chargingAmps > 0 -> charge.chargingAmps
@@ -220,8 +224,35 @@ fun VehicleOverviewScreen(
             onOpenCharging = onOpenCharging
         )
 
-        // Automatic Low Battery <= 20% Alert recommending Georgia EV Chargers
-        if (lowBattery) {
+        // Single-Slot Priority Alert Banner: Drive Safety Alert takes priority over Low Battery
+        if (showDriveSafetyAlert) {
+            val triggerLabel = if (gear == "D") "D" else "${speedKmh.toInt()} km/h"
+            Surface(
+                color = AmberWarning.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = AmberWarning,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.drive_safety_alert, triggerLabel, openClosures.joinToString(", ")),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                }
+            }
+        } else if (lowBattery) {
             Surface(
                 color = TeslaCrimson.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(16.dp),
@@ -264,35 +295,6 @@ fun VehicleOverviewScreen(
                         )
                     }
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TeslaCrimson)
-                }
-            }
-        }
-
-        // Drive/Reverse Safety Alert when a closure is left open
-        if (showDriveSafetyAlert) {
-            Surface(
-                color = AmberWarning.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.7f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = AmberWarning,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.drive_safety_alert, gear, openClosures.joinToString(", ")),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
-                    )
                 }
             }
         }
@@ -386,218 +388,447 @@ fun VehicleOverviewScreen(
             }
         }
 
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, if (isReorderMode) S3xyCyan.copy(alpha = 0.6f) else HairlineBorder)
+        // Preview-Matching Sleek Quick Controls (unboxed 5 crisp icon tiles collapsed; 3-column grid expanded; long-press reorder)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            if (isReorderMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.reorder_hint),
+                        fontSize = 11.sp,
+                        color = S3xyCyan,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    Surface(
+                        color = S3xyCyan.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { isReorderMode = false }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Check, null, tint = S3xyCyan, modifier = Modifier.size(14.dp))
+                            Text(stringResource(R.string.reorder_done), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = S3xyCyan)
+                        }
+                    }
+                }
+            }
+
+            // Collapsed Mode: 5 Pure Icons directly on canvas matching Preview
+            if (!quickControlsExpanded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    orderedControlIds.take(5).forEachIndexed { idx, id ->
+                        val active = isControlActive(id)
+                        val accent = activeAccent(id)
+                        Surface(
+                            color = if (active) accent.copy(alpha = 0.16f) else SurfaceElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = when {
+                                    isReorderMode -> S3xyCyan.copy(alpha = 0.55f)
+                                    active -> accent.copy(alpha = 0.65f)
+                                    else -> HairlineBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (isReorderMode) {
+                                            swapControl(idx, (idx + 1) % orderedControlIds.size)
+                                        } else {
+                                            triggerControl(id)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        quickControlsExpanded = true
+                                        isReorderMode = true
+                                    }
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                QuickControlIconContent(
+                                    id = id,
+                                    tint = if (active) accent else TextPrimary,
+                                    sizeDp = 21
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expanded Mode: 3-column grid with icons + FULL unclipped Georgian/English labels + reorder controls
+            AnimatedVisibility(visible = quickControlsExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    orderedControlIds.chunked(3).forEachIndexed { rowIdx, rowIds ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowIds.forEachIndexed { colIdx, id ->
+                                val globalIdx = rowIdx * 3 + colIdx
+                                val active = isControlActive(id)
+                                val accent = activeAccent(id)
+                                val inPrimaryFive = globalIdx < 5
+                                Surface(
+                                    color = if (active) accent.copy(alpha = 0.16f) else SurfaceElevated,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = when {
+                                            isReorderMode && inPrimaryFive -> S3xyCyan.copy(alpha = 0.65f)
+                                            isReorderMode -> HairlineBorder
+                                            active -> accent.copy(alpha = 0.65f)
+                                            else -> HairlineBorder
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (!isReorderMode) triggerControl(id)
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                isReorderMode = !isReorderMode
+                                            }
+                                        )
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        QuickControlIconContent(
+                                            id = id,
+                                            tint = if (active) accent else TextPrimary,
+                                            sizeDp = 20
+                                        )
+                                        Text(
+                                            text = quickControlLabel(id),
+                                            fontSize = 11.sp,
+                                            lineHeight = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (active) accent else TextPrimary,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2
+                                        )
+                                        if (isReorderMode) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                IconButton(
+                                                    onClick = { swapControl(globalIdx, globalIdx - 1) },
+                                                    enabled = globalIdx > 0,
+                                                    modifier = Modifier.size(24.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.ArrowBack, null, tint = if (globalIdx > 0) S3xyCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(14.dp))
+                                                }
+                                                Text(
+                                                    text = "${globalIdx + 1}",
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.sp,
+                                                    color = if (inPrimaryFive) S3xyCyan else TextSecondary
+                                                )
+                                                IconButton(
+                                                    onClick = { swapControl(globalIdx, globalIdx + 1) },
+                                                    enabled = globalIdx < orderedControlIds.lastIndex,
+                                                    modifier = Modifier.size(24.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.ArrowForward, null, tint = if (globalIdx < orderedControlIds.lastIndex) S3xyCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(14.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            repeat(3 - rowIds.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expand / Collapse Handle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        quickControlsExpanded = !quickControlsExpanded
+                        if (!quickControlsExpanded) isReorderMode = false
+                    }
+                    .padding(vertical = 3.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isReorderMode) {
+                Text(
+                    text = stringResource(if (quickControlsExpanded) R.string.hide_commands else R.string.more_commands),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(end = 4.dp)
+                )
+                Icon(
+                    imageVector = if (quickControlsExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // Preview-Matching 2x2 Summary Grid — Row 1: Climate & Charging
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val insideStr = vehicleSnapshot.insideTempCelsius?.let { String.format(Locale.US, "%.1f°C", it) } ?: "—"
+            val targetStr = vehicleSnapshot.driverTempSetting?.let { String.format(Locale.US, "%.1f°C", it) }
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, if (isClimateOn) EmeraldNominal.copy(alpha = 0.5f) else HairlineBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenClimate)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = stringResource(R.string.reorder_hint),
+                            text = stringResource(R.string.nav_climate),
                             fontSize = 11.sp,
-                            color = S3xyCyan,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Surface(
-                            color = S3xyCyan.copy(alpha = 0.2f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { isReorderMode = false }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Rounded.Check, null, tint = S3xyCyan, modifier = Modifier.size(14.dp))
-                                Text(stringResource(R.string.reorder_done), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = S3xyCyan)
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.AcUnit,
+                            contentDescription = null,
+                            tint = if (isClimateOn) EmeraldNominal else TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
+                    Text(
+                        text = insideStr,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = if (isClimateOn && targetStr != null) "→ $targetStr" else stringResource(R.string.cabin_temp_label),
+                        fontSize = 10.sp,
+                        color = if (isClimateOn) EmeraldNominal else TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
 
-                // Collapsed Mode: 5 Pure Icons in a single horizontal row (ZERO text labels)
-                if (!quickControlsExpanded) {
+            val limit = vehicleSnapshot.chargeLimit ?: telemetry?.charging?.limit
+            val kw = telemetry?.charging?.powerKw
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, if (isCharging) EmeraldNominal.copy(alpha = 0.5f) else HairlineBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenCharging)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        orderedControlIds.take(5).forEachIndexed { idx, id ->
-                            val active = isControlActive(id)
-                            val accent = activeAccent(id)
-                            Surface(
-                                color = if (active) accent.copy(alpha = 0.18f) else SurfaceElevated,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = when {
-                                        isReorderMode -> S3xyCyan.copy(alpha = 0.55f)
-                                        active -> accent.copy(alpha = 0.65f)
-                                        else -> HairlineBorder
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(54.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (isReorderMode) {
-                                                swapControl(idx, (idx + 1) % orderedControlIds.size)
-                                            } else {
-                                                triggerControl(id)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            quickControlsExpanded = true
-                                            isReorderMode = true
-                                        }
-                                    )
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    QuickControlIconContent(
-                                        id = id,
-                                        tint = if (active) accent else TextPrimary,
-                                        sizeDp = 24
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = stringResource(R.string.nav_charging),
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = if (isCharging) EmeraldNominal else TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-                }
-
-                // Expanded Mode: 3-column grid with icons + FULL unclipped Georgian/English labels + reorder controls
-                AnimatedVisibility(visible = quickControlsExpanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        orderedControlIds.chunked(3).forEachIndexed { rowIdx, rowIds ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowIds.forEachIndexed { colIdx, id ->
-                                    val globalIdx = rowIdx * 3 + colIdx
-                                    val active = isControlActive(id)
-                                    val accent = activeAccent(id)
-                                    val inPrimaryFive = globalIdx < 5
-                                    Surface(
-                                        color = if (active) accent.copy(alpha = 0.16f) else SurfaceElevated,
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(
-                                            width = 1.dp,
-                                            color = when {
-                                                isReorderMode && inPrimaryFive -> S3xyCyan.copy(alpha = 0.65f)
-                                                isReorderMode -> HairlineBorder
-                                                active -> accent.copy(alpha = 0.65f)
-                                                else -> HairlineBorder
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .combinedClickable(
-                                                onClick = {
-                                                    if (!isReorderMode) triggerControl(id)
-                                                },
-                                                onLongClick = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    isReorderMode = !isReorderMode
-                                                }
-                                            )
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            QuickControlIconContent(
-                                                id = id,
-                                                tint = if (active) accent else TextPrimary,
-                                                sizeDp = 22
-                                            )
-                                            Text(
-                                                text = quickControlLabel(id),
-                                                fontSize = 11.sp,
-                                                lineHeight = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (active) accent else TextPrimary,
-                                                textAlign = TextAlign.Center,
-                                                maxLines = 2
-                                            )
-                                            if (isReorderMode) {
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    IconButton(
-                                                        onClick = { swapControl(globalIdx, globalIdx - 1) },
-                                                        enabled = globalIdx > 0,
-                                                        modifier = Modifier.size(24.dp)
-                                                    ) {
-                                                        Icon(Icons.Rounded.ArrowBack, null, tint = if (globalIdx > 0) S3xyCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(14.dp))
-                                                    }
-                                                    Text(
-                                                        text = "${globalIdx + 1}",
-                                                        fontFamily = FontFamily.Monospace,
-                                                        fontSize = 10.sp,
-                                                        color = if (inPrimaryFive) S3xyCyan else TextSecondary
-                                                    )
-                                                    IconButton(
-                                                        onClick = { swapControl(globalIdx, globalIdx + 1) },
-                                                        enabled = globalIdx < orderedControlIds.lastIndex,
-                                                        modifier = Modifier.size(24.dp)
-                                                    ) {
-                                                        Icon(Icons.Rounded.ArrowForward, null, tint = if (globalIdx < orderedControlIds.lastIndex) S3xyCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(14.dp))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                repeat(3 - rowIds.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Expand / Collapse Handle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            quickControlsExpanded = !quickControlsExpanded
-                            if (!quickControlsExpanded) isReorderMode = false
-                        }
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
                     Text(
-                        text = stringResource(if (quickControlsExpanded) R.string.hide_commands else R.string.more_commands),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextSecondary,
-                        modifier = Modifier.padding(end = 4.dp)
+                        text = buildString {
+                            append(if (limit != null) "$limit%" else (if (batteryPct != null) "$batteryPct%" else "—%"))
+                            if (liveAmps != null) append(" / ${liveAmps}A")
+                        },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Icon(
-                        imageVector = if (quickControlsExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = TextSecondary,
-                        modifier = Modifier.size(18.dp)
+                    Text(
+                        text = if (isCharging && kw != null && kw > 0.0) {
+                            String.format(Locale.US, "%.1f kW", kw)
+                        } else {
+                            telemetry?.charging?.state?.takeIf { it.isNotBlank() } ?: stringResource(R.string.charging_control_title)
+                        },
+                        fontSize = 10.sp,
+                        color = if (isCharging) EmeraldNominal else TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Preview-Matching 2x2 Summary Grid — Row 2: Location & Georgia EV Chargers
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenLocationChargers)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.nav_location_chargers),
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.LocationOn,
+                            contentDescription = null,
+                            tint = S3xyCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.parked_location_title),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "GPS · BLE",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Surface(
+                color = EmeraldNominal.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenLocationChargers)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.georgia_chargers_title),
+                            fontSize = 11.sp,
+                            color = EmeraldNominal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.EvStation,
+                            contentDescription = null,
+                            tint = EmeraldNominal,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = "Google Maps",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "CCS2 · Type 2",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -614,6 +845,7 @@ fun VehicleOverviewScreen(
             trunkOpen = closureState.trunkOpen,
             chargePortOpen = closureState.chargePortOpen,
             isAsleep = vehicleSnapshot.isAsleep ?: !closureState.isAwake,
+            tpmsMinBar = tpmsMinBar,
             lastUpdatedEpochMs = lastUpdatedEpochMs,
             interactive = true,
             onToggleLock = { if (isLocked) onUnlockWithBiometric() else onLock() },
@@ -630,200 +862,6 @@ fun VehicleOverviewScreen(
                 onExecuteBleCommand(cmd, emptyMap())
             }
         )
-
-        // Interactive Climate Quick Card
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, if (isClimateOn) EmeraldNominal.copy(alpha = 0.5f) else HairlineBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(onClick = onOpenClimate)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (isClimateOn) EmeraldNominal.copy(alpha = 0.16f) else SurfaceElevated,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            onExecuteBleCommand(if (isClimateOn) "climate-off" else "climate-on", emptyMap())
-                        },
-                        enabled = activityStage == null
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AcUnit,
-                            contentDescription = null,
-                            tint = if (isClimateOn) EmeraldNominal else TextPrimary
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.climate_control_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        CommandConfirmationBadge(confirmationState, CommandDomainTag.CLIMATE)
-                        CommandConfirmationBadge(confirmationState, CommandDomainTag.CLIMATE_TEMP)
-                    }
-                    val insideStr = vehicleSnapshot.insideTempCelsius?.let { String.format(Locale.US, "%.1f°C", it) } ?: "—"
-                    val targetStr = vehicleSnapshot.driverTempSetting?.let { String.format(Locale.US, "%.1f°C", it) }
-                    Text(
-                        text = buildString {
-                            append("${stringResource(R.string.cabin_temp_label)} $insideStr")
-                            if (targetStr != null) append(" · → $targetStr")
-                        },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
-                }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary)
-            }
-        }
-
-        // Interactive Charging Quick Card
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, if (isCharging) EmeraldNominal.copy(alpha = 0.5f) else HairlineBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(onClick = onOpenCharging)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (isCharging) EmeraldNominal.copy(alpha = 0.16f) else SurfaceElevated,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            onExecuteBleCommand(if (isCharging) "charging-stop" else "charging-start", emptyMap())
-                        },
-                        enabled = activityStage == null
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = if (isCharging) EmeraldNominal else TextPrimary
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.charging_control_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        CommandConfirmationBadge(confirmationState, CommandDomainTag.CHARGING)
-                    }
-                    val pct = vehicleSnapshot.batteryLevel ?: telemetry?.battery
-                    val limit = vehicleSnapshot.chargeLimit ?: telemetry?.charging?.limit
-                    Text(
-                        text = buildString {
-                            append(if (pct != null) "$pct%" else "—%")
-                            if (limit != null) append(" / $limit%")
-                            if (liveAmps != null) append(" · ${liveAmps}A")
-                            val kw = telemetry?.charging?.powerKw
-                            if (kw != null && kw > 0.0) append(" · $kw kW")
-                        },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = if (isCharging) EmeraldNominal else TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
-                }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary)
-            }
-        }
-
-        // Location & Georgia EV Chargers Quick Card
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(onClick = onOpenLocationChargers)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = EmeraldNominal.copy(alpha = 0.16f),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.EvStation,
-                            contentDescription = null,
-                            tint = EmeraldNominal,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = stringResource(R.string.georgia_chargers_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = stringResource(R.string.parked_location_title),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = EmeraldNominal)
-            }
-        }
 
         // Passive Phone-Key Proximity Card
         Surface(

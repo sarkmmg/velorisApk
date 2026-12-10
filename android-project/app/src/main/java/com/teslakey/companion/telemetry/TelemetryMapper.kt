@@ -51,15 +51,27 @@ object TelemetryMapper {
         if (container["charge_state"] == null && (container["battery"] != null || container["charging"] != null)) {
             val chargingObj = container["charging"]?.jsonObject
             val tiresObj = container["tires"]?.jsonObject
+            val chargingState = chargingObj?.get("state")?.jsonPrimitive?.content
+            val chargingKw = chargingObj?.get("powerKw")?.jsonPrimitive?.doubleOrNull
+            val isActivelyCharging = chargingState in setOf("Charging", "Starting", "Complete") ||
+                (chargingKw != null && chargingKw > 0.0)
+            val normalizedSpeed = if (isActivelyCharging) 0.0 else (container["speed"]?.jsonPrimitive?.doubleOrNull?.roundOneDecimal() ?: 0.0)
+            val normalizedGear = if (isActivelyCharging) {
+                "P"
+            } else {
+                container["gear"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "P"
+            }
             return VehicleTelemetryPayload(
                 vin = container["vin"]?.jsonPrimitive?.content,
+                gear = normalizedGear,
+                speed = normalizedSpeed,
                 battery = container["battery"]?.jsonPrimitive?.intOrNull,
                 rangeKm = container["rangeKm"]?.jsonPrimitive?.intOrNull,
                 odometerKm = container["odometerKm"]?.jsonPrimitive?.intOrNull,
                 charging = chargingObj?.let {
                     ChargingTelemetry(
-                        state = it["state"]?.jsonPrimitive?.content,
-                        powerKw = it["powerKw"]?.jsonPrimitive?.doubleOrNull,
+                        state = chargingState,
+                        powerKw = chargingKw,
                         minutesToFull = it["minutesToFull"]?.jsonPrimitive?.intOrNull,
                         limit = it["limit"]?.jsonPrimitive?.intOrNull,
                         amps = it["amps"]?.jsonPrimitive?.intOrNull,
@@ -132,8 +144,26 @@ object TelemetryMapper {
         val cleanSoftware = vehicleState?.get("car_version")?.jsonPrimitive?.content
             ?.substringBefore(" ")?.trim()?.takeIf { it.isNotEmpty() }
 
+        val driveState = container["drive_state"]?.jsonObject
+        val isActivelyCharging = charging?.state in setOf("Charging", "Starting", "Complete") ||
+            (charging?.powerKw != null && charging.powerKw > 0.0)
+        val speedKmh = if (isActivelyCharging) {
+            0.0
+        } else {
+            driveState?.get("speed")?.jsonPrimitive?.doubleOrNull
+                ?.let { (it * MILES_TO_KM).roundOneDecimal() } ?: 0.0
+        }
+        val shiftGear = if (isActivelyCharging) {
+            "P"
+        } else {
+            driveState?.get("shift_state")?.jsonPrimitive?.content
+                ?.takeIf { it.isNotBlank() && it != "null" } ?: "P"
+        }
+
         return VehicleTelemetryPayload(
             vin = container["vin"]?.jsonPrimitive?.content,
+            gear = shiftGear,
+            speed = speedKmh,
             battery = battery,
             rangeKm = rangeKm,
             odometerKm = odometerKm,

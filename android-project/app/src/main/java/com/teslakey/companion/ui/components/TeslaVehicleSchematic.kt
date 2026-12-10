@@ -102,8 +102,9 @@ fun TeslaHeroVehicleCard(
     val batteryPct = snapshot.batteryLevel ?: telemetry?.battery
     val rangeKm = telemetry?.rangeKm
     val isCharging = snapshot.isCharging == true ||
-        telemetry?.charging?.state.equals("Charging", ignoreCase = true)
-    val gear = telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P"
+        telemetry?.charging?.state.equals("Charging", ignoreCase = true) ||
+        (telemetry?.charging?.powerKw ?: 0.0) > 0.0
+    val gear = if (isCharging) "P" else (telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P")
     val headlightsActive = headlightsLit || telemetry?.headlightsOn == true
     val fogLightsActive = telemetry?.fogLightsOn == true
     val taillightsActive = telemetry?.taillightsOn == true || headlightsActive
@@ -160,36 +161,44 @@ fun TeslaHeroVehicleCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header row: "Your Model / Model Y" + Model switcher pill
+            // Row 1: Model title + Battery/Range on left; compact paint+model switcher on right (never competes with status pills)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = stringResource(R.string.your_model_label),
-                        fontSize = 12.sp,
-                        color = TextSecondary
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = modelPreset.displayName,
-                        style = MaterialTheme.typography.headlineSmall,
+                        fontSize = 20.sp,
+                        lineHeight = 24.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(top = 2.dp)
                     ) {
                         Icon(
                             imageVector = if (isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                             contentDescription = null,
                             tint = if (isCharging) EmeraldNominal else AmberWarning,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = buildString {
@@ -197,102 +206,95 @@ fun TeslaHeroVehicleCard(
                                 if (rangeKm != null) append(" · $rangeKm km")
                             },
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 15.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenCustomize)
                 ) {
-                    Surface(
-                        color = SurfaceElevated,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(onClick = onOpenCustomize)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = paintColor,
-                                border = BorderStroke(1.dp, HairlineBorder),
-                                modifier = Modifier.size(12.dp)
-                            ) {}
-                            Text(
-                                text = modelPreset.displayName,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary,
-                                maxLines = 1
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
                     Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val gearColor = when (gear) {
-                            "D" -> S3xyCyan
-                            "R" -> TeslaCrimson
-                            "N" -> AmberWarning
-                            else -> TextSecondary
-                        }
                         Surface(
-                            color = gearColor.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.75.dp, gearColor.copy(alpha = 0.5f))
-                        ) {
-                            Text(
-                                text = gear,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 10.sp,
-                                color = gearColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        val lockColor = if (locked) TextSecondary else TeslaCrimson
-                        Surface(
-                            color = lockColor.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = stringResource(if (locked) R.string.lock_state_locked else R.string.lock_state_unlocked),
-                                fontSize = 10.sp,
-                                color = lockColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        val statusColor = if (isAsleep) AmberWarning else EmeraldNominal
-                        Surface(
-                            color = statusColor.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = stringResource(if (isAsleep) R.string.state_asleep else R.string.state_awake),
-                                fontSize = 10.sp,
-                                color = statusColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
+                            shape = CircleShape,
+                            color = paintColor,
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            modifier = Modifier.size(10.dp)
+                        ) {}
+                        Text(
+                            text = modelPreset.displayName,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
+            }
+
+            // Row 2: Dedicated inline status row (Gear · Lock · Wake) — decoupled so lock/unlock never shifts header text
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val gearColor = when (gear) {
+                    "D" -> S3xyCyan
+                    "R" -> TeslaCrimson
+                    "N" -> AmberWarning
+                    else -> TextSecondary
+                }
+                val lockColor = if (locked) TextSecondary else TeslaCrimson
+                val statusColor = if (isAsleep) AmberWarning else EmeraldNominal
+                Text(
+                    text = gear,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    color = gearColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text("·", fontSize = 11.sp, color = TextSecondary)
+                Text(
+                    text = stringResource(if (locked) R.string.lock_state_locked else R.string.lock_state_unlocked),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = lockColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text("·", fontSize = 11.sp, color = TextSecondary)
+                Text(
+                    text = stringResource(if (isAsleep) R.string.state_asleep else R.string.state_awake),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = statusColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             // Hero 3/4 Photorealistic Studio Vehicle Render with Body-Only Clearcoat Paint Shader
@@ -625,11 +627,11 @@ fun TeslaHeroVehicleCard(
                         .clickable(onClick = onOpenCharging)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = EmeraldNominal, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = EmeraldNominal, modifier = Modifier.size(14.dp))
                         Text(
                             text = listOfNotNull(
                                 batteryPct?.let { "$it%" },
@@ -637,9 +639,12 @@ fun TeslaHeroVehicleCard(
                                 etaStr.takeIf { it.isNotEmpty() }
                             ).joinToString(" · "),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -662,28 +667,32 @@ fun TeslaHeroVehicleCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Surface(shape = CircleShape, color = AmberWarning, modifier = Modifier.size(7.dp)) {}
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(13.dp))
                         Text(
                             text = stringResource(R.string.charge_port_open_banner),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
-                            color = TextPrimary
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
 
-            // Bottom timestamp + command confirmation badge row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
-                CommandConfirmationBadge(
-                    confirmation = confirmationState,
-                    domain = CommandDomainTag.LOCKS
-                )
+            // Show command confirmation badge only while confirming/confirmed (no "updated Xs ago" clutter)
+            if (confirmationState != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CommandConfirmationBadge(
+                        confirmation = confirmationState,
+                        domain = CommandDomainTag.LOCKS
+                    )
+                }
             }
         }
     }
@@ -705,6 +714,7 @@ fun TeslaVehicleSchematicCard(
     trunkOpen: Boolean,
     chargePortOpen: Boolean,
     isAsleep: Boolean,
+    tpmsMinBar: Double = 2.6,
     lastUpdatedEpochMs: Long? = null,
     interactive: Boolean = false,
     onToggleLock: (() -> Unit)? = null,
@@ -743,9 +753,21 @@ fun TeslaVehicleSchematicCard(
                     text = stringResource(R.string.top_down_controls_title),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = TextSecondary
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
-                UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
+                Text(
+                    text = "min ${String.format(Locale.US, "%.1f", tpmsMinBar)} bar",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             Row(
@@ -753,27 +775,27 @@ fun TeslaVehicleSchematicCard(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color.Black)
-                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                    .padding(horizontal = 6.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 // Left TPMS Column (FL / RL)
                 Column(
                     modifier = Modifier
-                        .width(64.dp)
-                        .height(212.dp)
-                        .padding(vertical = 18.dp),
+                        .width(68.dp)
+                        .height(228.dp)
+                        .padding(vertical = 10.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.End
                 ) {
-                    TirePressureReadout(label = "FL", valueBar = tires?.fl)
-                    TirePressureReadout(label = "RL", valueBar = tires?.rl)
+                    TirePressureReadout(label = "FL", valueBar = tires?.fl, minBar = tpmsMinBar)
+                    TirePressureReadout(label = "RL", valueBar = tires?.rl, minBar = tpmsMinBar)
                 }
 
                 // Centered Aspect-Locked Flush Overhead Vehicle Stage
                 Box(
                     modifier = Modifier
-                        .width(172.dp)
+                        .weight(1f)
                         .height(228.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.Black),
@@ -969,14 +991,14 @@ fun TeslaVehicleSchematicCard(
                 // Right TPMS Column (FR / RR)
                 Column(
                     modifier = Modifier
-                        .width(64.dp)
-                        .height(212.dp)
-                        .padding(vertical = 18.dp),
+                        .width(68.dp)
+                        .height(228.dp)
+                        .padding(vertical = 10.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.Start
                 ) {
-                    TirePressureReadout(label = "FR", valueBar = tires?.fr)
-                    TirePressureReadout(label = "RR", valueBar = tires?.rr)
+                    TirePressureReadout(label = "FR", valueBar = tires?.fr, minBar = tpmsMinBar)
+                    TirePressureReadout(label = "RR", valueBar = tires?.rr, minBar = tpmsMinBar)
                 }
             }
         }
@@ -1012,36 +1034,42 @@ private fun OverlayActionChip(
 }
 
 @Composable
-private fun TirePressureReadout(label: String, valueBar: Double?) {
-    val text = if (valueBar != null && valueBar > 0.1) "%.1f".format(valueBar) else "—"
-    val lowPressure = valueBar != null && valueBar > 0.1 && valueBar < 2.5
+private fun TirePressureReadout(label: String, valueBar: Double?, minBar: Double = 2.6) {
+    val text = if (valueBar != null && valueBar > 0.1) String.format(Locale.US, "%.1f", valueBar) else "—"
+    val lowPressure = valueBar != null && valueBar > 0.1 && valueBar < minBar
     Surface(
         color = if (lowPressure) AmberWarning.copy(alpha = 0.16f) else SurfaceElevated.copy(alpha = 0.85f),
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, if (lowPressure) AmberWarning.copy(alpha = 0.65f) else HairlineBorder)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = label,
                 fontSize = 9.sp,
                 color = TextSecondary,
-                fontFamily = FontFamily.Monospace
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                softWrap = false
             )
             Text(
                 text = text,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                color = if (lowPressure) AmberWarning else TextPrimary
+                color = if (lowPressure) AmberWarning else TextPrimary,
+                maxLines = 1,
+                softWrap = false
             )
             Text(
                 text = "bar",
                 fontSize = 8.sp,
                 color = TextSecondary,
-                fontFamily = FontFamily.Monospace
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

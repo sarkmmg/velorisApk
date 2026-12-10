@@ -1,25 +1,54 @@
 package com.teslakey.companion.data
 
 import android.content.Context
+import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.util.UUID
 
-enum class PairStatus {
-    NOT_CONNECTED,
-    CONNECTED,
-    EXPIRED
-}
+@Serializable
+data class VehicleGarageEntry(
+    val vin: String,
+    val nickname: String = "",
+    val modelId: String = "model_y",
+    val paintHex: String = "#E4E4E7",
+    val tpmsMinBar: Double = SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR
+)
+
+@Serializable
+data class TrustedDeviceRecord(
+    val deviceId: String,
+    val label: String,
+    val trusted: Boolean = true,
+    val lastSeen: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class MediaHistoryRecord(
+    val id: String,
+    val title: String,
+    val artist: String = "",
+    val source: String = "S3XY Drive",
+    val playedAt: Long = System.currentTimeMillis()
+)
+
+data class ActivePairingPin(
+    val pin: String,
+    val userKey: String,
+    val expiresAt: Long,
+    val directUrl: String
+)
 
 /**
- * Stores vehicle configuration, vehicle appearance preferences, and TeslaMedia pairing
- * credentials inside EncryptedSharedPreferences backed by Android Keystore AES-256-GCM MasterKey.
- *
- * Security rules:
- * - Zero Firebase URLs, keys, secrets, or Google Sign-In tokens.
- * - All TeslaMedia communication uses short-lived device pairing tokens obtained via QR pairing.
+ * Stores permanent Firebase RTDB user namespace, Multi-VIN garage (with per-VIN tpmsMinBar),
+ * theme preferences, and BLE Phone Key settings inside EncryptedSharedPreferences.
  */
 class SecurePrefsRepository(context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val masterKey = MasterKey.Builder(context)
         .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -34,20 +63,12 @@ class SecurePrefsRepository(context: Context) {
     )
 
     init {
-        // Purge any legacy Firebase / Google tokens if upgrading from an older version
-        if (prefs.contains(LEGACY_FIREBASE_URL) ||
-            prefs.contains(LEGACY_FIREBASE_AUTH) ||
-            prefs.contains(LEGACY_KEY_GOOGLE_TOKEN)
-        ) {
+        // Clean up any deprecated temporary pairing keys
+        if (prefs.contains(LEGACY_PAIR_CODE) || prefs.contains(LEGACY_PAIR_TOKEN)) {
             prefs.edit()
-                .remove(LEGACY_FIREBASE_URL)
-                .remove(LEGACY_FIREBASE_AUTH)
-                .remove(LEGACY_SERVER_URL)
-                .remove(LEGACY_KEY_GOOGLE_TOKEN)
-                .remove(LEGACY_KEY_GOOGLE_EXPIRES)
-                .remove(LEGACY_KEY_GOOGLE_NAME)
-                .remove(LEGACY_KEY_GOOGLE_EMAIL)
-                .remove(LEGACY_KEY_GOOGLE_PICTURE)
+                .remove(LEGACY_PAIR_CODE)
+                .remove(LEGACY_PAIR_TOKEN)
+                .remove(LEGACY_PAIR_STATUS)
                 .apply()
         }
     }
@@ -55,68 +76,204 @@ class SecurePrefsRepository(context: Context) {
     fun getOrCreateDeviceId(): String {
         val existing = prefs.getString(KEY_DEVICE_ID, null)?.trim()
         if (!existing.isNullOrBlank()) return existing
-        val generated = UUID.randomUUID().toString()
+        val generated = "and_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         prefs.edit().putString(KEY_DEVICE_ID, generated).apply()
         return generated
+    }
+
+    fun defaultDeviceLabel(): String {
+        val brand = Build.MANUFACTURER?.trim().orEmpty().replaceFirstChar { it.uppercase() }
+        val model = Build.MODEL?.trim().orEmpty()
+        return listOf(brand, model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Android Phone" }
     }
 
     fun saveBridgeConfig(config: BridgeConfig) {
         val normalizedUrl = normalizeServerBaseUrl(config.serverBaseUrl)
         val sanitizedOrder = sanitizeQuickControlsOrder(config.quickControlsOrder)
+        val sanitizedVehicles = normalizeGarage(config.vehicles, config.vin, config.vehicleModelId, config.vehiclePaintHex)
+        val activeVin = config.vin.trim().uppercase().ifBlank { sanitizedVehicles.firstOrNull()?.vin.orEmpty() }
+        val activeVehicle = sanitizedVehicles.firstOrNull { it.vin.equals(activeVin, ignoreCase = true) }
+
         prefs.edit()
             .putString(KEY_VEHICLE_ID, config.vehicleId.trim())
-            .putString(KEY_VIN, config.vin.trim().uppercase())
+            .putString(KEY_VIN, activeVin)
             .putBoolean(KEY_PASSIVE_PHONE_KEY, config.passivePhoneKeyEnabled)
             .putBoolean(KEY_ENROLLED, config.isKeyEnrolled)
             .putBoolean(KEY_REQUIRE_BIOMETRIC, config.requireBiometricConfirmation)
-            .putString(KEY_PAIR_CODE, config.pairCode.trim().uppercase())
-            .putString(KEY_PAIR_TOKEN, config.pairToken.trim())
-            .putString(KEY_PAIR_STATUS, config.pairStatus.name)
             .putBoolean(KEY_UPLOAD_TELEMETRY, config.uploadTelemetryEnabled)
             .putLong(KEY_LAST_UPLOAD_MS, config.lastUploadEpochMs)
             .putString(KEY_LAST_UPLOAD_ERROR, config.lastUploadError)
             .putBoolean(KEY_ONBOARDING_DONE, config.onboardingCompleted)
-            .putString(KEY_VEHICLE_MODEL_ID, config.vehicleModelId)
-            .putString(KEY_VEHICLE_PAINT_HEX, config.vehiclePaintHex)
+            .putString(KEY_VEHICLE_MODEL_ID, activeVehicle?.modelId ?: config.vehicleModelId)
+            .putString(KEY_VEHICLE_PAINT_HEX, activeVehicle?.paintHex ?: config.vehiclePaintHex)
             .putString(KEY_SERVER_BASE_URL, normalizedUrl)
             .putString(KEY_QUICK_CONTROLS_ORDER, sanitizedOrder.joinToString(","))
             .putString(KEY_GOOGLE_EMAIL, config.googleAccountEmail.trim())
             .putString(KEY_GOOGLE_NAME, config.googleAccountName.trim())
+            .putString(KEY_LINKED_USER_KEY, config.linkedUserKey.trim())
+            .putString(KEY_PERSONAL_THEME, normalizePersonalTheme(config.personalTheme))
+            .putString(KEY_GLOBAL_DEFAULT_THEME, normalizeThemeMode(config.globalDefaultTheme))
+            .putString(KEY_VEHICLES_JSON, json.encodeToString(ListSerializer(VehicleGarageEntry.serializer()), sanitizedVehicles))
             .apply()
     }
 
     fun loadBridgeConfig(): BridgeConfig {
         val deviceId = getOrCreateDeviceId()
-        val rawStatus = prefs.getString(KEY_PAIR_STATUS, null)
-        val parsedStatus = runCatching { rawStatus?.let { PairStatus.valueOf(it) } }.getOrNull()
-            ?: if (!prefs.getString(KEY_PAIR_TOKEN, "").isNullOrBlank()) PairStatus.CONNECTED else PairStatus.NOT_CONNECTED
         val rawOrder = prefs.getString(KEY_QUICK_CONTROLS_ORDER, null)
             ?.split(",")
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?: DEFAULT_QUICK_CONTROLS_ORDER
 
+        val savedVin = (prefs.getString(KEY_VIN, "") ?: "").trim().uppercase()
+        val savedModelId = prefs.getString(KEY_VEHICLE_MODEL_ID, "") ?: ""
+        val savedPaintHex = prefs.getString(KEY_VEHICLE_PAINT_HEX, "#E4E4E7") ?: "#E4E4E7"
+
+        val parsedVehicles = runCatching {
+            val rawJson = prefs.getString(KEY_VEHICLES_JSON, null)
+            if (!rawJson.isNullOrBlank()) {
+                json.decodeFromString(ListSerializer(VehicleGarageEntry.serializer()), rawJson)
+            } else {
+                emptyList()
+            }
+        }.getOrDefault(emptyList())
+
+        val vehicles = normalizeGarage(parsedVehicles, savedVin, savedModelId, savedPaintHex)
+        val activeVin = savedVin.ifBlank { vehicles.firstOrNull()?.vin.orEmpty() }
+        val activeVehicle = vehicles.firstOrNull { it.vin.equals(activeVin, ignoreCase = true) }
+
+        val email = (prefs.getString(KEY_GOOGLE_EMAIL, "") ?: "").trim()
+        val linkedKey = (prefs.getString(KEY_LINKED_USER_KEY, "") ?: "").trim()
+        val resolvedUserKey = resolveUserKey(email = email, linkedUserKey = linkedKey, deviceId = deviceId)
+
         return BridgeConfig(
             vehicleId = prefs.getString(KEY_VEHICLE_ID, "") ?: "",
-            vin = prefs.getString(KEY_VIN, "") ?: "",
+            vin = activeVin,
             passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, true),
             isKeyEnrolled = prefs.getBoolean(KEY_ENROLLED, false),
             requireBiometricConfirmation = prefs.getBoolean(KEY_REQUIRE_BIOMETRIC, false),
             deviceId = deviceId,
-            pairCode = prefs.getString(KEY_PAIR_CODE, "") ?: "",
-            pairToken = prefs.getString(KEY_PAIR_TOKEN, "") ?: "",
-            pairStatus = parsedStatus,
             uploadTelemetryEnabled = prefs.getBoolean(KEY_UPLOAD_TELEMETRY, true),
             lastUploadEpochMs = prefs.getLong(KEY_LAST_UPLOAD_MS, 0L),
             lastUploadError = prefs.getString(KEY_LAST_UPLOAD_ERROR, "") ?: "",
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
-            vehicleModelId = prefs.getString(KEY_VEHICLE_MODEL_ID, "") ?: "",
-            vehiclePaintHex = prefs.getString(KEY_VEHICLE_PAINT_HEX, "#E4E4E7") ?: "#E4E4E7",
-            serverBaseUrl = normalizeServerBaseUrl(prefs.getString(KEY_SERVER_BASE_URL, DEFAULT_SERVER_BASE_URL) ?: DEFAULT_SERVER_BASE_URL),
+            vehicleModelId = activeVehicle?.modelId ?: savedModelId,
+            vehiclePaintHex = activeVehicle?.paintHex ?: savedPaintHex,
+            tpmsMinBar = activeVehicle?.tpmsMinBar ?: DEFAULT_TPMS_MIN_BAR,
+            vehicles = vehicles,
+            serverBaseUrl = normalizeServerBaseUrl(
+                prefs.getString(KEY_SERVER_BASE_URL, DEFAULT_SERVER_BASE_URL) ?: DEFAULT_SERVER_BASE_URL
+            ),
             quickControlsOrder = sanitizeQuickControlsOrder(rawOrder),
-            googleAccountEmail = prefs.getString(KEY_GOOGLE_EMAIL, "") ?: "",
-            googleAccountName = prefs.getString(KEY_GOOGLE_NAME, "") ?: ""
+            googleAccountEmail = email,
+            googleAccountName = prefs.getString(KEY_GOOGLE_NAME, "") ?: "",
+            linkedUserKey = linkedKey,
+            userKey = resolvedUserKey,
+            personalTheme = normalizePersonalTheme(prefs.getString(KEY_PERSONAL_THEME, "") ?: ""),
+            globalDefaultTheme = normalizeThemeMode(prefs.getString(KEY_GLOBAL_DEFAULT_THEME, THEME_S3XY) ?: THEME_S3XY)
         )
+    }
+
+    fun upsertVehicle(entry: VehicleGarageEntry, makeActive: Boolean = true): BridgeConfig {
+        val current = loadBridgeConfig()
+        val cleanVin = sanitizeVinKey(entry.vin)
+        if (cleanVin.isEmpty()) return current
+        val normalizedEntry = entry.copy(
+            vin = cleanVin,
+            tpmsMinBar = clampTpmsMinBar(entry.tpmsMinBar)
+        )
+        val existingIdx = current.vehicles.indexOfFirst { it.vin.equals(cleanVin, ignoreCase = true) }
+        val updatedList = current.vehicles.toMutableList()
+        if (existingIdx >= 0) {
+            updatedList[existingIdx] = normalizedEntry
+        } else {
+            updatedList.add(normalizedEntry)
+        }
+        val next = if (makeActive) {
+            current.copy(
+                vin = cleanVin,
+                vehicleModelId = normalizedEntry.modelId,
+                vehiclePaintHex = normalizedEntry.paintHex,
+                tpmsMinBar = normalizedEntry.tpmsMinBar,
+                vehicles = updatedList
+            )
+        } else {
+            current.copy(vehicles = updatedList)
+        }
+        saveBridgeConfig(next)
+        return loadBridgeConfig()
+    }
+
+    fun selectActiveVehicle(vin: String): BridgeConfig {
+        val current = loadBridgeConfig()
+        val cleanVin = sanitizeVinKey(vin)
+        val match = current.vehicles.firstOrNull { it.vin.equals(cleanVin, ignoreCase = true) }
+            ?: return current
+        val next = current.copy(
+            vin = match.vin,
+            vehicleModelId = match.modelId,
+            vehiclePaintHex = match.paintHex,
+            tpmsMinBar = match.tpmsMinBar
+        )
+        saveBridgeConfig(next)
+        return loadBridgeConfig()
+    }
+
+    fun updateActiveVehicleTpmsMinBar(minBar: Double): BridgeConfig {
+        val current = loadBridgeConfig()
+        val clamped = clampTpmsMinBar(minBar)
+        val activeVin = sanitizeVinKey(current.vin)
+        val updatedList = if (activeVin.isNotEmpty()) {
+            val found = current.vehicles.any { it.vin.equals(activeVin, ignoreCase = true) }
+            if (found) {
+                current.vehicles.map {
+                    if (it.vin.equals(activeVin, ignoreCase = true)) it.copy(tpmsMinBar = clamped) else it
+                }
+            } else {
+                current.vehicles + VehicleGarageEntry(
+                    vin = activeVin,
+                    modelId = current.vehicleModelId.ifBlank { "model_y" },
+                    paintHex = current.vehiclePaintHex,
+                    tpmsMinBar = clamped
+                )
+            }
+        } else {
+            current.vehicles
+        }
+        saveBridgeConfig(current.copy(tpmsMinBar = clamped, vehicles = updatedList))
+        return loadBridgeConfig()
+    }
+
+    fun saveVehicleAppearance(modelId: String, paintHex: String): BridgeConfig {
+        val current = loadBridgeConfig()
+        val activeVin = sanitizeVinKey(current.vin)
+        val updatedList = if (activeVin.isNotEmpty()) {
+            val found = current.vehicles.any { it.vin.equals(activeVin, ignoreCase = true) }
+            if (found) {
+                current.vehicles.map {
+                    if (it.vin.equals(activeVin, ignoreCase = true)) {
+                        it.copy(modelId = modelId, paintHex = paintHex)
+                    } else it
+                }
+            } else {
+                current.vehicles + VehicleGarageEntry(
+                    vin = activeVin,
+                    modelId = modelId,
+                    paintHex = paintHex,
+                    tpmsMinBar = current.tpmsMinBar
+                )
+            }
+        } else {
+            current.vehicles
+        }
+        saveBridgeConfig(
+            current.copy(
+                vehicleModelId = modelId,
+                vehiclePaintHex = paintHex,
+                vehicles = updatedList
+            )
+        )
+        return loadBridgeConfig()
     }
 
     fun saveQuickControlsOrder(order: List<String>) {
@@ -124,39 +281,40 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit().putString(KEY_QUICK_CONTROLS_ORDER, sanitized.joinToString(",")).apply()
     }
 
-    fun saveServerBaseUrl(rawUrl: String): String {
-        val normalized = normalizeServerBaseUrl(rawUrl)
-        prefs.edit().putString(KEY_SERVER_BASE_URL, normalized).apply()
-        return normalized
-    }
-
-    fun savePairing(code: String, token: String, googleEmail: String? = null, googleName: String? = null) {
-        val editor = prefs.edit()
-            .putString(KEY_PAIR_CODE, code.trim().uppercase())
-            .putString(KEY_PAIR_TOKEN, token.trim())
-            .putString(KEY_PAIR_STATUS, PairStatus.CONNECTED.name)
-            .putBoolean(KEY_UPLOAD_TELEMETRY, true)
-            .putString(KEY_LAST_UPLOAD_ERROR, "")
-        if (!googleEmail.isNullOrBlank()) editor.putString(KEY_GOOGLE_EMAIL, googleEmail.trim())
-        if (!googleName.isNullOrBlank()) editor.putString(KEY_GOOGLE_NAME, googleName.trim())
-        editor.apply()
-    }
-
-    fun clearPairing(expired: Boolean = false, errorMessage: String = "") {
+    fun saveGoogleAccount(email: String, displayName: String = ""): BridgeConfig {
+        val cleanEmail = email.trim()
         prefs.edit()
-            .putString(KEY_PAIR_TOKEN, "")
-            .putString(
-                KEY_PAIR_STATUS,
-                if (expired) PairStatus.EXPIRED.name else PairStatus.NOT_CONNECTED.name
-            )
-            .apply {
-                if (!expired) {
-                    putString(KEY_PAIR_CODE, "")
-                    putLong(KEY_LAST_UPLOAD_MS, 0L)
-                }
-            }
-            .putString(KEY_LAST_UPLOAD_ERROR, errorMessage)
+            .putString(KEY_GOOGLE_EMAIL, cleanEmail)
+            .putString(KEY_GOOGLE_NAME, displayName.trim())
+            .putString(KEY_LINKED_USER_KEY, "")
             .apply()
+        return loadBridgeConfig()
+    }
+
+    fun saveLinkedUserKey(userKey: String): BridgeConfig {
+        prefs.edit()
+            .putString(KEY_LINKED_USER_KEY, userKey.trim())
+            .apply()
+        return loadBridgeConfig()
+    }
+
+    fun signOutAccount(): BridgeConfig {
+        prefs.edit()
+            .putString(KEY_GOOGLE_EMAIL, "")
+            .putString(KEY_GOOGLE_NAME, "")
+            .putString(KEY_LINKED_USER_KEY, "")
+            .apply()
+        return loadBridgeConfig()
+    }
+
+    fun savePersonalTheme(theme: String): BridgeConfig {
+        prefs.edit().putString(KEY_PERSONAL_THEME, normalizePersonalTheme(theme)).apply()
+        return loadBridgeConfig()
+    }
+
+    fun saveGlobalDefaultTheme(theme: String): BridgeConfig {
+        prefs.edit().putString(KEY_GLOBAL_DEFAULT_THEME, normalizeThemeMode(theme)).apply()
+        return loadBridgeConfig()
     }
 
     fun setUploadTelemetryEnabled(enabled: Boolean) {
@@ -167,17 +325,11 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit()
             .putLong(KEY_LAST_UPLOAD_MS, epochMs)
             .putString(KEY_LAST_UPLOAD_ERROR, "")
-            .putString(KEY_PAIR_STATUS, PairStatus.CONNECTED.name)
             .apply()
     }
 
-    fun recordUploadError(message: String, expired: Boolean = false) {
-        val editor = prefs.edit().putString(KEY_LAST_UPLOAD_ERROR, message)
-        if (expired) {
-            editor.putString(KEY_PAIR_STATUS, PairStatus.EXPIRED.name)
-            editor.putString(KEY_PAIR_TOKEN, "")
-        }
-        editor.apply()
+    fun recordUploadError(message: String) {
+        prefs.edit().putString(KEY_LAST_UPLOAD_ERROR, message).apply()
     }
 
     fun setKeyEnrolled(enrolled: Boolean) {
@@ -192,20 +344,44 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
     }
 
-    fun saveVehicleAppearance(modelId: String, paintHex: String) {
-        prefs.edit()
-            .putString(KEY_VEHICLE_MODEL_ID, modelId)
-            .putString(KEY_VEHICLE_PAINT_HEX, paintHex)
-            .apply()
-    }
-
     fun clearAll() {
         val stableDeviceId = getOrCreateDeviceId()
         prefs.edit().clear().putString(KEY_DEVICE_ID, stableDeviceId).apply()
     }
 
+    private fun normalizeGarage(
+        existing: List<VehicleGarageEntry>,
+        activeVin: String,
+        modelId: String,
+        paintHex: String
+    ): List<VehicleGarageEntry> {
+        val cleaned = existing
+            .map { it.copy(vin = sanitizeVinKey(it.vin), tpmsMinBar = clampTpmsMinBar(it.tpmsMinBar)) }
+            .filter { it.vin.isNotEmpty() }
+            .distinctBy { it.vin }
+            .toMutableList()
+        val cleanActive = sanitizeVinKey(activeVin)
+        if (cleanActive.isNotEmpty() && cleaned.none { it.vin.equals(cleanActive, ignoreCase = true) }) {
+            cleaned.add(
+                0,
+                VehicleGarageEntry(
+                    vin = cleanActive,
+                    modelId = modelId.ifBlank { "model_y" },
+                    paintHex = paintHex.ifBlank { "#E4E4E7" },
+                    tpmsMinBar = DEFAULT_TPMS_MIN_BAR
+                )
+            )
+        }
+        return cleaned
+    }
+
     companion object {
         const val DEFAULT_SERVER_BASE_URL = "https://teslamedia.onrender.com"
+        const val RTDB_BASE_URL = "https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia"
+        const val ADMIN_USER_KEY = "sarkmmg"
+        const val DEFAULT_TPMS_MIN_BAR = 2.6
+        const val THEME_S3XY = "s3xy"
+        const val THEME_CLASSIC = "classic"
 
         val DEFAULT_QUICK_CONTROLS_ORDER: List<String> = listOf(
             "doors",
@@ -222,6 +398,56 @@ class SecurePrefsRepository(context: Context) {
             "honk",
             "sentry"
         )
+
+        fun deriveUserKey(email: String?, deviceId: String): String {
+            val trimmedEmail = email?.trim().orEmpty()
+            if (trimmedEmail.contains("@")) {
+                val localPart = trimmedEmail.substringBefore("@").lowercase()
+                val sanitized = localPart
+                    .replace(Regex("[^a-z0-9_]"), "_")
+                    .replace(Regex("_+"), "_")
+                    .trim('_')
+                if (sanitized.isNotEmpty()) return sanitized
+            }
+            val cleanDev = deviceId.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "").ifEmpty { "device" }
+            return "guest_$cleanDev"
+        }
+
+        fun resolveUserKey(email: String?, linkedUserKey: String?, deviceId: String): String {
+            if (!email.isNullOrBlank() && email.contains("@")) {
+                return deriveUserKey(email, deviceId)
+            }
+            val cleanLinked = linkedUserKey?.trim()?.lowercase()
+                ?.replace(Regex("[^a-z0-9_-]"), "")
+                .orEmpty()
+            if (cleanLinked.isNotEmpty()) return cleanLinked
+            return deriveUserKey(null, deviceId)
+        }
+
+        fun isAdminUserKey(userKey: String?): Boolean {
+            return userKey?.trim()?.lowercase() == ADMIN_USER_KEY
+        }
+
+        fun sanitizeVinKey(rawVin: String?): String {
+            return rawVin?.trim()?.uppercase()?.replace(Regex("[^A-Z0-9]"), "")?.take(17).orEmpty()
+        }
+
+        fun clampTpmsMinBar(raw: Double): Double {
+            val clamped = raw.coerceIn(1.8, 3.5)
+            return kotlin.math.round(clamped * 10.0) / 10.0
+        }
+
+        fun normalizeThemeMode(raw: String?): String {
+            return if (raw?.trim()?.lowercase() == THEME_CLASSIC) THEME_CLASSIC else THEME_S3XY
+        }
+
+        fun normalizePersonalTheme(raw: String?): String {
+            return when (raw?.trim()?.lowercase()) {
+                THEME_S3XY -> THEME_S3XY
+                THEME_CLASSIC -> THEME_CLASSIC
+                else -> ""
+            }
+        }
 
         fun sanitizeQuickControlsOrder(raw: List<String>): List<String> {
             val allowed = DEFAULT_QUICK_CONTROLS_ORDER.toSet()
@@ -252,9 +478,6 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_ENROLLED = "key_enrolled"
         private const val KEY_REQUIRE_BIOMETRIC = "require_biometric"
         private const val KEY_DEVICE_ID = "teslamedia_device_id"
-        private const val KEY_PAIR_CODE = "teslamedia_pair_code"
-        private const val KEY_PAIR_TOKEN = "teslamedia_pair_token"
-        private const val KEY_PAIR_STATUS = "teslamedia_pair_status"
         private const val KEY_UPLOAD_TELEMETRY = "teslamedia_upload_telemetry"
         private const val KEY_LAST_UPLOAD_MS = "teslamedia_last_upload_ms"
         private const val KEY_LAST_UPLOAD_ERROR = "teslamedia_last_upload_error"
@@ -265,15 +488,14 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_QUICK_CONTROLS_ORDER = "s3xy_quick_controls_order"
         private const val KEY_GOOGLE_EMAIL = "s3xy_google_email"
         private const val KEY_GOOGLE_NAME = "s3xy_google_name"
+        private const val KEY_LINKED_USER_KEY = "s3xy_linked_user_key"
+        private const val KEY_PERSONAL_THEME = "s3xy_personal_theme"
+        private const val KEY_GLOBAL_DEFAULT_THEME = "s3xy_global_default_theme"
+        private const val KEY_VEHICLES_JSON = "s3xy_vehicles_garage_json"
 
-        private const val LEGACY_SERVER_URL = "server_base_url"
-        private const val LEGACY_FIREBASE_URL = "firebase_rtdb_url"
-        private const val LEGACY_FIREBASE_AUTH = "firebase_rtdb_auth"
-        private const val LEGACY_KEY_GOOGLE_TOKEN = "google_access_token"
-        private const val LEGACY_KEY_GOOGLE_EXPIRES = "google_expires_at"
-        private const val LEGACY_KEY_GOOGLE_NAME = "google_user_name"
-        private const val LEGACY_KEY_GOOGLE_EMAIL = "google_user_email"
-        private const val LEGACY_KEY_GOOGLE_PICTURE = "google_user_picture"
+        private const val LEGACY_PAIR_CODE = "teslamedia_pair_code"
+        private const val LEGACY_PAIR_TOKEN = "teslamedia_pair_token"
+        private const val LEGACY_PAIR_STATUS = "teslamedia_pair_status"
     }
 }
 
@@ -284,17 +506,26 @@ data class BridgeConfig(
     val isKeyEnrolled: Boolean = false,
     val requireBiometricConfirmation: Boolean = false,
     val deviceId: String = "",
-    val pairCode: String = "",
-    val pairToken: String = "",
-    val pairStatus: PairStatus = PairStatus.NOT_CONNECTED,
     val uploadTelemetryEnabled: Boolean = true,
     val lastUploadEpochMs: Long = 0L,
     val lastUploadError: String = "",
     val onboardingCompleted: Boolean = false,
     val vehicleModelId: String = "",
     val vehiclePaintHex: String = "#E4E4E7",
+    val tpmsMinBar: Double = SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR,
+    val vehicles: List<VehicleGarageEntry> = emptyList(),
     val serverBaseUrl: String = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL,
     val quickControlsOrder: List<String> = SecurePrefsRepository.DEFAULT_QUICK_CONTROLS_ORDER,
     val googleAccountEmail: String = "",
-    val googleAccountName: String = ""
-)
+    val googleAccountName: String = "",
+    val linkedUserKey: String = "",
+    val userKey: String = "",
+    val personalTheme: String = "",
+    val globalDefaultTheme: String = SecurePrefsRepository.THEME_S3XY
+) {
+    val effectiveTheme: String
+        get() = personalTheme.ifBlank { globalDefaultTheme }.ifBlank { SecurePrefsRepository.THEME_S3XY }
+
+    val isAdmin: Boolean
+        get() = SecurePrefsRepository.isAdminUserKey(userKey)
+}

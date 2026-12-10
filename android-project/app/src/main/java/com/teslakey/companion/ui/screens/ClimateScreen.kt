@@ -79,7 +79,6 @@ import com.teslakey.companion.ble.CommandDomainTag
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.CommandConfirmationBadge
 import com.teslakey.companion.ui.components.TeslaGridIconTile
-import com.teslakey.companion.ui.components.UpdatedAgoText
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
 import com.teslakey.companion.ui.theme.ObsidianBackground
@@ -191,7 +190,6 @@ fun ClimateScreen(
                         fontWeight = FontWeight.Bold,
                         color = if (isClimateOn) EmeraldNominal else TextPrimary
                     )
-                    UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
                 }
             }
             Surface(
@@ -216,7 +214,6 @@ fun ClimateScreen(
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
-                    UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
                 }
             }
         }
@@ -381,10 +378,9 @@ fun ClimateScreen(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    UpdatedAgoText(updatedAtEpochMs = lastUpdatedEpochMs)
                     CommandConfirmationBadge(confirmationState, CommandDomainTag.CLIMATE)
                 }
             }

@@ -123,15 +123,40 @@ object VehicleSnapshotMapper {
         val swVersion = software?.takeIf { it.hasVersion() }?.version?.substringBefore(" ")?.trim()
             ?.takeIf { it.isNotEmpty() } ?: fallback?.software
 
-        val shiftGear = drive?.takeIf { it.hasShiftState() }?.shiftState?.typeCase?.let { type ->
-            when (type) {
-                Vehicle.ShiftState.TypeCase.P -> "P"
-                Vehicle.ShiftState.TypeCase.R -> "R"
-                Vehicle.ShiftState.TypeCase.N -> "N"
-                Vehicle.ShiftState.TypeCase.D -> "D"
-                else -> null
+        val isActivelyCharging = chargingStateStr in setOf("Charging", "Starting", "Complete") ||
+            (powerKw != null && powerKw > 0.0)
+
+        val rawSpeedKmh = when {
+            drive != null && drive.hasSpeedFloat() -> (drive.speedFloat.toDouble() * MILES_TO_KM).roundOneDecimal()
+            drive != null && drive.hasSpeed() -> (drive.speed.toDouble() * MILES_TO_KM).roundOneDecimal()
+            else -> fallback?.speed ?: 0.0
+        }
+        val speedKmh = if (isActivelyCharging || snapshot.isAsleep == true) 0.0 else rawSpeedKmh
+
+        val shiftGear = when {
+            isActivelyCharging -> "P"
+            snapshot.isAsleep == true -> "P"
+            drive != null -> {
+                val explicitGear = if (drive.hasShiftState()) {
+                    when (drive.shiftState.typeCase) {
+                        Vehicle.ShiftState.TypeCase.P -> "P"
+                        Vehicle.ShiftState.TypeCase.R -> "R"
+                        Vehicle.ShiftState.TypeCase.N -> "N"
+                        Vehicle.ShiftState.TypeCase.D -> "D"
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+                when {
+                    explicitGear != null -> explicitGear
+                    speedKmh < 3.0 -> "P"
+                    else -> fallback?.gear ?: "P"
+                }
             }
-        } ?: fallback?.gear ?: "P"
+            snapshot.isLocked == true && speedKmh < 3.0 -> "P"
+            else -> fallback?.gear ?: "P"
+        }
 
         val windowsOpenVal = snapshot.areWindowsOpen ?: fallback?.windowsOpen
         val windowPctVal = when (windowsOpenVal) {
@@ -148,6 +173,7 @@ object VehicleSnapshotMapper {
         return VehicleTelemetryPayload(
             vin = vin?.takeIf { it.isNotBlank() } ?: fallback?.vin,
             gear = shiftGear,
+            speed = speedKmh,
             battery = battery,
             rangeKm = rangeKm,
             odometerKm = odometerKm,

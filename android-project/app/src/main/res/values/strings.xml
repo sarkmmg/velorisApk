@@ -143,27 +143,27 @@
     <string name="biometric_unlock_title">Confirm Vehicle Command</string>
     <string name="biometric_unlock_subtitle">Biometric or device credential verification required</string>
 
-    <!-- S3XY Drive QR Pairing & Server Upload -->
-    <string name="connect_teslamedia_title">Connect to S3XY Drive</string>
-    <string name="connect_teslamedia_subtitle">Point your camera at the QR code shown on your car browser screen to link live telemetry and bi-directional account sync.</string>
-    <string name="scan_qr_car_screen">Scan the QR on the car screen</string>
-    <string name="pairing_joining">Linking device with S3XY Drive…</string>
-    <string name="pairing_success">Connected to S3XY Drive (%1$s)</string>
-    <string name="pairing_expired_notice">Pairing expired - scan the QR again</string>
-    <string name="pairing_manual_hint">Or paste pairing code / URL from car screen</string>
-    <string name="pairing_manual_connect">Link Code</string>
-    <string name="scan_qr_again">Scan QR Code</string>
-    <string name="status_connected">Connected</string>
-    <string name="status_not_connected">Not connected</string>
+    <!-- S3XY Drive Permanent RTDB, 4-Digit PIN & QR Direct Link -->
+    <string name="connect_teslamedia_title">Link Car &amp; Devices</string>
+    <string name="connect_teslamedia_subtitle">Generate a one-time 4-digit PIN &amp; QR direct link, or scan/enter a PIN to permanently trust a device under your Firebase namespace.</string>
+    <string name="scan_qr_car_screen">Scan a ?pairPin QR code to link instantly</string>
+    <string name="pairing_joining">Linking trusted device…</string>
+    <string name="pairing_success">Trusted device linked (/teslamedia/%1$s)</string>
+    <string name="pairing_expired_notice">PIN expired — generate a new 4-digit PIN</string>
+    <string name="pairing_manual_hint">Enter 4-digit PIN (or paste ?pairPin link)</string>
+    <string name="pairing_manual_connect">Link with 4-Digit PIN</string>
+    <string name="scan_qr_again">Link New Device</string>
+    <string name="status_connected">Synced</string>
+    <string name="status_not_connected">Offline</string>
     <string name="status_expired">Expired</string>
-    <string name="pair_code_label">Pair Code</string>
-    <string name="last_upload_label">Last Upload</string>
-    <string name="last_upload_never">No uploads yet</string>
-    <string name="send_now">Send now</string>
+    <string name="pair_code_label">PIN</string>
+    <string name="last_upload_label">Last RTDB Sync</string>
+    <string name="last_upload_never">No syncs yet</string>
+    <string name="send_now">Sync Now</string>
     <string name="disconnect_server">Disconnect</string>
-    <string name="upload_telemetry_toggle">Upload telemetry to S3XY Drive</string>
-    <string name="upload_telemetry_desc">Syncs live vehicle metrics (including gear P/R/N/D) over HTTPS while the foreground service is active.</string>
-    <string name="camera_permission_needed_qr">Camera permission is needed to scan the QR code on the car screen.</string>
+    <string name="upload_telemetry_toggle">Sync telemetry to Firebase RTDB</string>
+    <string name="upload_telemetry_desc">Writes live per-VIN telemetry (/vehicles/{VIN}/telemetry) while the foreground service is active.</string>
+    <string name="camera_permission_needed_qr">Camera permission is needed to scan a ?pairPin QR code.</string>
 
     <!-- Sequential Onboarding & Permissions -->
     <string name="onboarding_title">Setup Permissions</string>
@@ -300,4 +300,37 @@
     <string name="eta_hours_minutes">%1$dh %2$dm</string>
     <string name="eta_hours_only">%1$dh</string>
     <string name="eta_minutes_only">%1$dm</string>
+
+    <!-- Permanent RTDB Namespace, Trusted Devices, Multi-VIN, Theme & Admin -->
+    <string name="rtdb_namespace_title">Permanent Firebase Namespace</string>
+    <string name="rtdb_guest_hint">Guest namespace active — sign in with Gmail in Settings to use /teslamedia/{username}.</string>
+    <string name="manage_trusted_devices">Manage Trusted Devices</string>
+    <string name="pin_generate_section_title">One-Time 4-Digit PIN &amp; QR</string>
+    <string name="pin_generate_section_desc">Valid for 5 minutes. Scan QR or enter the 4-digit PIN on the Tesla car browser to trust it permanently.</string>
+    <string name="pin_expires_in">Expires in %1$s</string>
+    <string name="pin_qr_content_desc">Direct link QR code for 4-digit pairing PIN</string>
+    <string name="pin_link_copied">Direct Link Copied</string>
+    <string name="pin_copy_link">Copy Link</string>
+    <string name="pin_regenerate_btn">New PIN</string>
+    <string name="pin_generate_btn">Generate 4-Digit PIN &amp; QR</string>
+    <string name="pin_invalid_error">Enter a valid 4-digit PIN or scan a ?pairPin QR code.</string>
+    <string name="google_email_label">Google Account Email (Gmail)</string>
+    <string name="google_signin_apply">Sign In / Switch Account</string>
+    <string name="google_signout_btn">Sign Out</string>
+    <string name="link_new_device_btn">Link Device</string>
+    <string name="trusted_devices_title">Trusted Devices</string>
+    <string name="trusted_devices_desc">Trusted devices stay permanently connected without needing a PIN again unless disconnected below.</string>
+    <string name="trusted_devices_empty">No trusted devices synced yet.</string>
+    <string name="this_device_tag">This Phone</string>
+    <string name="theme_personal_label">Personal Theme</string>
+    <string name="theme_s3xy_label">S3XY Obsidian</string>
+    <string name="theme_classic_label">Classic Dark</string>
+    <string name="tpms_min_bar_label">TPMS Low-Pressure Alert</string>
+    <string name="tpms_per_vin_scope">Saved per-VIN under /vehicles/%1$s/settings</string>
+    <string name="admin_panel_button">Admin (_globalConfig)</string>
+    <string name="admin_global_theme_desc">Admin role (sarkmmg): Set the global defaultTheme written to /teslamedia/_globalConfig/defaultTheme.</string>
+    <string name="switch_vehicle_title">Garage &amp; Switch Vehicle</string>
+    <string name="add_vehicle_title">Add Vehicle (17-Char VIN)</string>
+    <string name="vehicle_nickname_label">Nickname (optional)</string>
+    <string name="add_vehicle_button">Add &amp; Switch Vehicle</string>
 </resources>

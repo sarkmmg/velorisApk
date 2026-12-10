@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
+  buildPairPinUrl,
+  buildRtdbPaths,
   buildShareIntentUrl,
   DEFAULT_QUICK_CONTROLS_ORDER,
+  deriveUserKey,
   detectGeorgianEvNetwork,
   encodeBleFrame,
   formatChargeEta,
@@ -11,18 +14,22 @@ import {
   formatDistanceLabel,
   formatRelativeSeconds,
   fragmentForMtu,
+  generatePairingPin,
   GEORGIA_CHARGER_REGIONS,
   getDriveSafetyWarnings,
   haversineDistanceKm,
+  isAdminUserKey,
   isLowBatteryWarning,
   isTeslaBleName,
+  isTirePressureLow,
   isValidVin,
   mapTeslemetryToFirebase,
   matchesEvChargerFilter,
   normalizeGoogleEvConnector,
   normalizeServerBaseUrl,
-  parsePairingQrUrl,
+  parsePairPinInput,
   reorderQuickControls,
+  RTDB_BASE_URL,
   sanitizeQuickControlsOrder,
   vinToBleLocalName,
 } from './teslaProtocol';
@@ -75,19 +82,52 @@ test('buildShareIntentUrl encodes ACTION_SEND parameters onto teslamedia URL', (
   );
 });
 
-test('parsePairingQrUrl parses valid pair+k URLs and rejects missing or malformed keys', () => {
-  const valid = parsePairingQrUrl(
-    'https://teslamedia.onrender.com/?pair=TM-4821&k=a1b2c3d4e5f60718293a4b5c'
-  );
-  assert.deepEqual(valid, {
-    code: 'TM-4821',
-    key: 'a1b2c3d4e5f60718293a4b5c',
-  });
+test('deriveUserKey, isAdminUserKey, and buildRtdbPaths enforce permanent /teslamedia/{userKey} namespace', () => {
+  assert.equal(deriveUserKey(null, 'dev-91AB'), 'guest_dev_91ab');
+  assert.equal(deriveUserKey('sarkmmg@gmail.com', 'dev-91AB'), 'sarkmmg');
+  assert.equal(deriveUserKey('Sark.MMG+test@gmail.com', 'dev-1'), 'sark_mmg_test');
 
-  assert.equal(parsePairingQrUrl('https://teslamedia.onrender.com/?pair=TM-4821'), null);
-  assert.equal(parsePairingQrUrl('https://teslamedia.onrender.com/?pair=TM-4821&k=short'), null);
-  assert.equal(parsePairingQrUrl('https://teslamedia.onrender.com/?pair=TM-4821&k=zzzzzzzzzzzzzzzz'), null);
-  assert.equal(parsePairingQrUrl('not-a-url'), null);
+  assert.equal(isAdminUserKey('sarkmmg'), true);
+  assert.equal(isAdminUserKey('guest_dev_91ab'), false);
+  assert.equal(isAdminUserKey('other_user'), false);
+
+  const paths = buildRtdbPaths('sarkmmg', '5YJ3E1EA1NF000001', 'pixel_9');
+  assert.equal(
+    RTDB_BASE_URL,
+    'https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia'
+  );
+  assert.equal(paths.full.profile, `${RTDB_BASE_URL}/sarkmmg/profile`);
+  assert.equal(paths.full.settings, `${RTDB_BASE_URL}/sarkmmg/settings`);
+  assert.equal(paths.full.history, `${RTDB_BASE_URL}/sarkmmg/history`);
+  assert.equal(paths.full.device, `${RTDB_BASE_URL}/sarkmmg/devices/pixel_9`);
+  assert.equal(
+    paths.full.vehicleTelemetry,
+    `${RTDB_BASE_URL}/sarkmmg/vehicles/5YJ3E1EA1NF000001/telemetry`
+  );
+  assert.equal(
+    paths.full.vehicleSettings,
+    `${RTDB_BASE_URL}/sarkmmg/vehicles/5YJ3E1EA1NF000001/settings`
+  );
+  assert.equal(
+    paths.full.vehicleCommands,
+    `${RTDB_BASE_URL}/sarkmmg/vehicles/5YJ3E1EA1NF000001/commands`
+  );
+  assert.equal(paths.full.globalDefaultTheme, `${RTDB_BASE_URL}/_globalConfig/defaultTheme`);
+  assert.equal(paths.pairingPinUrl('4829'), `${RTDB_BASE_URL}/_pairingPins/4829`);
+});
+
+test('4-digit PIN generator, direct ?pairPin= QR link builder, and parser work cleanly', () => {
+  const pin = generatePairingPin(() => 0.4255);
+  assert.equal(pin.length, 4);
+  assert.match(pin, /^\d{4}$/);
+
+  const qrUrl = buildPairPinUrl('https://teslamedia.onrender.com', '4829');
+  assert.equal(qrUrl, 'https://teslamedia.onrender.com/?pairPin=4829');
+  assert.equal(parsePairPinInput(qrUrl), '4829');
+  assert.equal(parsePairPinInput('4829'), '4829');
+  assert.equal(parsePairPinInput('?pairPin=9012'), '9012');
+  assert.equal(parsePairPinInput('123'), null);
+  assert.equal(parsePairPinInput('not-a-pin'), null);
 });
 
 test('formatRelativeSeconds formats Georgian and English elapsed intervals', () => {
@@ -349,23 +389,88 @@ test('normalizeServerBaseUrl validates HTTPS/localhost and falls back to default
   assert.equal(normalizeServerBaseUrl('javascript:alert(1)'), 'https://teslamedia.onrender.com');
 });
 
-test('getDriveSafetyWarnings flags open closures only in Drive or Reverse', () => {
+test('getDriveSafetyWarnings flags frunk/trunk/chargePort only when gear === D or speed >= 3 and ignores windowsOpen', () => {
+  // Parked & speed 0 -> no warning even if everything is open
   assert.deepEqual(
-    getDriveSafetyWarnings({ gear: 'P', frunkOpen: true, trunkOpen: true, chargePortOpen: true }),
+    getDriveSafetyWarnings({
+      gear: 'P',
+      speed: 0,
+      frunkOpen: true,
+      trunkOpen: true,
+      chargePortOpen: true,
+      windowsOpen: true,
+    }),
     []
   );
+  // Reverse at 0-2 km/h -> no warning
   assert.deepEqual(
-    getDriveSafetyWarnings({ gear: 'N', frunkOpen: true, trunkOpen: false, chargePortOpen: false }),
+    getDriveSafetyWarnings({
+      gear: 'R',
+      speed: 2,
+      frunkOpen: true,
+      trunkOpen: true,
+      chargePortOpen: false,
+      windowsOpen: true,
+    }),
     []
   );
+  // Drive with ONLY windowsOpen -> strictly ignored (no warning)
   assert.deepEqual(
-    getDriveSafetyWarnings({ gear: 'D', frunkOpen: true, trunkOpen: false, chargePortOpen: true }),
+    getDriveSafetyWarnings({
+      gear: 'D',
+      speed: 45,
+      frunkOpen: false,
+      trunkOpen: false,
+      chargePortOpen: false,
+      windowsOpen: true,
+    }),
+    []
+  );
+  // Drive at 0 km/h with frunk + chargePort open -> flags both
+  assert.deepEqual(
+    getDriveSafetyWarnings({
+      gear: 'D',
+      speed: 0,
+      frunkOpen: true,
+      trunkOpen: false,
+      chargePortOpen: true,
+      windowsOpen: true,
+    }),
     ['frunk', 'chargePort']
   );
+  // Any gear (e.g. N or R) moving >= 3 km/h with trunk open -> flags trunk
   assert.deepEqual(
-    getDriveSafetyWarnings({ gear: 'R', frunkOpen: false, trunkOpen: true, chargePortOpen: false }),
+    getDriveSafetyWarnings({
+      gear: 'N',
+      speed: 3,
+      frunkOpen: false,
+      trunkOpen: true,
+      chargePortOpen: false,
+      windowsOpen: true,
+    }),
     ['trunk']
   );
+  // Actively charging -> NEVER triggers Drive safety alert (even if stale gear was 'D' and charge port is open)
+  assert.deepEqual(
+    getDriveSafetyWarnings({
+      gear: 'D',
+      speed: 0,
+      frunkOpen: false,
+      trunkOpen: false,
+      chargePortOpen: true,
+      windowsOpen: false,
+      charging: { state: 'Charging', powerKw: 4.0 },
+    }),
+    []
+  );
+});
+
+test('isTirePressureLow respects per-VIN tpmsMinBar setting', () => {
+  assert.equal(isTirePressureLow(2.5, 2.6), true);
+  assert.equal(isTirePressureLow(2.6, 2.6), false);
+  assert.equal(isTirePressureLow(2.8, 3.0), true);
+  assert.equal(isTirePressureLow(2.8, 2.5), false);
+  assert.equal(isTirePressureLow(null, 2.6), false);
 });
 
 

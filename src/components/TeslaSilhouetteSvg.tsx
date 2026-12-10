@@ -25,6 +25,7 @@ interface TeslaSilhouetteSvgProps {
     rl: number | null;
     rr: number | null;
   };
+  tpmsMinBar?: number;
   onToggleLock?: () => void;
   onToggleFrunk?: () => void;
   onToggleTrunk?: () => void;
@@ -56,6 +57,7 @@ export const TeslaSilhouetteSvg: React.FC<TeslaSilhouetteSvgProps> = ({
   paintHex = '#A7B0BA',
   paintId = 'quicksilver',
   tires,
+  tpmsMinBar = 2.6,
   onToggleLock,
   onToggleFrunk,
   onToggleTrunk,
@@ -73,7 +75,7 @@ export const TeslaSilhouetteSvg: React.FC<TeslaSilhouetteSvgProps> = ({
     typeof v === 'number' ? v.toFixed(1) : '—';
 
   const isLowTire = (v: number | null | undefined) =>
-    typeof v === 'number' && v > 0.1 && v < 2.5;
+    typeof v === 'number' && v > 0.1 && v < tpmsMinBar;
 
   const interactive = Boolean(
     onToggleLock || onToggleFrunk || onToggleTrunk || onToggleChargePort
