@@ -87,8 +87,11 @@ object VehiclePaints {
 
     fun colorFromHex(hex: String): Color {
         return ALL.firstOrNull { it.hex.equals(hex, ignoreCase = true) }?.color
-            ?: Color(0xFFE4E4E7)
+            ?: runCatching { Color(android.graphics.Color.parseColor(hex)) }
+                .getOrElse { Color(0xFFE4E4E7) }
     }
+
+    fun colorForHex(hex: String): Color = colorFromHex(hex)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
