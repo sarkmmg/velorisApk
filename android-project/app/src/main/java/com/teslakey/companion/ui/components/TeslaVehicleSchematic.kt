@@ -29,12 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -94,11 +91,10 @@ fun TeslaHeroVehicleCard(
     isAsleep: Boolean,
     lastUpdatedEpochMs: Long?,
     confirmationState: CommandConfirmationState?,
-    onOpenCustomize: () -> Unit,
+    onOpenCustomize: (() -> Unit)? = null,
     onOpenCharging: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val paintColor = VehiclePaints.colorFromHex(paintHex)
     val batteryPct = snapshot.batteryLevel ?: telemetry?.battery
     val rangeKm = telemetry?.rangeKm
     val isCharging = snapshot.isCharging == true ||
@@ -161,7 +157,7 @@ fun TeslaHeroVehicleCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Row 1: Model title + Battery/Range on left; compact paint+model switcher on right (never competes with status pills)
+            // Row 1: Battery/Range + Inline Status on left; prominent Model title on top-right (VIN-detected, editable in Settings)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -170,35 +166,18 @@ fun TeslaHeroVehicleCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.your_model_label),
-                        fontSize = 11.sp,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = modelPreset.displayName,
-                        fontSize = 20.sp,
-                        lineHeight = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(top = 2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = if (isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                             contentDescription = null,
                             tint = if (isCharging) EmeraldNominal else AmberWarning,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = buildString {
@@ -206,7 +185,7 @@ fun TeslaHeroVehicleCard(
                                 if (rangeKm != null) append(" · $rangeKm km")
                             },
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
                             maxLines = 1,
@@ -214,83 +193,57 @@ fun TeslaHeroVehicleCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
 
-                Surface(
-                    color = SurfaceElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onOpenCustomize)
-                ) {
+                    // Dedicated inline status row (Gear · Lock · Wake) — decoupled so lock/unlock never shifts header text
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = paintColor,
-                            border = BorderStroke(1.dp, HairlineBorder),
-                            modifier = Modifier.size(10.dp)
-                        ) {}
+                        val gearColor = when (gear) {
+                            "D" -> S3xyCyan
+                            "R" -> TeslaCrimson
+                            "N" -> AmberWarning
+                            else -> TextSecondary
+                        }
+                        val lockColor = if (locked) TextSecondary else TeslaCrimson
+                        val statusColor = if (isAsleep) AmberWarning else EmeraldNominal
                         Text(
-                            text = modelPreset.displayName,
+                            text = gear,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary,
+                            color = gearColor,
                             maxLines = 1,
                             softWrap = false
                         )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = TextSecondary,
-                            modifier = Modifier.size(14.dp)
+                        Text("·", fontSize = 11.sp, color = TextSecondary)
+                        Text(
+                            text = stringResource(if (locked) R.string.lock_state_locked else R.string.lock_state_unlocked),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = lockColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text("·", fontSize = 11.sp, color = TextSecondary)
+                        Text(
+                            text = stringResource(if (isAsleep) R.string.state_asleep else R.string.state_awake),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = statusColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-            }
 
-            // Row 2: Dedicated inline status row (Gear · Lock · Wake) — decoupled so lock/unlock never shifts header text
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val gearColor = when (gear) {
-                    "D" -> S3xyCyan
-                    "R" -> TeslaCrimson
-                    "N" -> AmberWarning
-                    else -> TextSecondary
-                }
-                val lockColor = if (locked) TextSecondary else TeslaCrimson
-                val statusColor = if (isAsleep) AmberWarning else EmeraldNominal
                 Text(
-                    text = gear,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.sp,
-                    color = gearColor,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text("·", fontSize = 11.sp, color = TextSecondary)
-                Text(
-                    text = stringResource(if (locked) R.string.lock_state_locked else R.string.lock_state_unlocked),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = lockColor,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text("·", fontSize = 11.sp, color = TextSecondary)
-                Text(
-                    text = stringResource(if (isAsleep) R.string.state_asleep else R.string.state_awake),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = statusColor,
+                    text = modelPreset.displayName,
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
@@ -586,25 +539,6 @@ fun TeslaHeroVehicleCard(
                     }
                 }
 
-                // Edit Model / Paint Icon Button on right edge
-                Surface(
-                    color = SurfaceElevated.copy(alpha = 0.88f),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(36.dp)
-                ) {
-                    IconButton(onClick = onOpenCustomize) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = stringResource(R.string.customize_vehicle),
-                            tint = TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
             }
 
             // Live Charging Pill (clickable -> Charging Screen)
@@ -650,8 +584,8 @@ fun TeslaHeroVehicleCard(
                 }
             }
 
-            // Charge Port Open status banner pill
-            if (chargePortOpen) {
+            // Charge Port Open status banner pill (shown only when NOT actively charging, e.g. parked unplugged or in Drive)
+            if (chargePortOpen && !isCharging) {
                 Surface(
                     color = SurfaceElevated,
                     shape = RoundedCornerShape(16.dp),

@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.teslakey.companion.ble.TeslaBleEngine
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.server.RemoteCommandPoller
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
 import kotlinx.coroutines.CoroutineScope
@@ -20,8 +21,19 @@ class AppContainer(application: Application) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val prefsRepository = SecurePrefsRepository(application.applicationContext)
     val bleEngine = TeslaBleEngine(application.applicationContext)
-    val serverClient = TeslaMediaServerClient()
+    val serverClient = TeslaMediaServerClient(
+        authTokenProvider = { forceRefresh ->
+            val liveToken = TeslaMediaServerClient.fetchFirebaseAuthIdToken(forceRefresh)
+            if (!liveToken.isNullOrBlank()) {
+                prefsRepository.saveFirebaseIdToken(liveToken)
+                liveToken
+            } else {
+                prefsRepository.getFirebaseIdToken()
+            }
+        }
+    )
     val uploader = TeslaMediaUploader(prefsRepository, serverClient, appScope)
+    val remoteCommandPoller = RemoteCommandPoller(prefsRepository, serverClient, bleEngine, appScope)
 
     init {
         val cfg = prefsRepository.loadBridgeConfig()
@@ -30,6 +42,7 @@ class AppContainer(application: Application) {
         bleEngine.setOnTelemetryUpdatedListener { payload ->
             uploader.submitSnapshot(payload, immediate = true)
         }
+        remoteCommandPoller.start()
     }
 }
 

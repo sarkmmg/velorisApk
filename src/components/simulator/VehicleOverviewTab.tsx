@@ -5,7 +5,6 @@ import {
   ArrowRight,
   BatteryCharging,
   Bell,
-  CarFront,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -21,7 +20,6 @@ import {
   GripVertical,
   Lock,
   MapPin,
-  Pencil,
   Power,
   ShieldAlert,
   Snowflake,
@@ -44,6 +42,7 @@ import {
   VehicleTelemetryPayload,
 } from '../../lib/teslaProtocol';
 import { TeslaHeroVehicleSvg } from '../TeslaHeroVehicleSvg';
+import { TeslaFrunkIcon, TeslaTrunkIcon } from '../TeslaQuickIcons';
 import { TeslaSilhouetteSvg } from '../TeslaSilhouetteSvg';
 import { CommandConfirmationState, PhoneScreen, SimulatorState } from './types';
 
@@ -160,7 +159,7 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
     frunk: {
       id: 'frunk',
       label: t.frunk,
-      icon: (lg) => <CarFront className={lg ? 'w-5 h-5' : 'w-4 h-4'} />,
+      icon: (lg) => <TeslaFrunkIcon className={lg ? 'w-[22px] h-[22px]' : 'w-5 h-5'} />,
       active: frunkOpen,
       activeTone: 'red',
       onClick: onToggleFrunk,
@@ -168,7 +167,7 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
     trunk: {
       id: 'trunk',
       label: t.trunk,
-      icon: (lg) => <CarFront className={lg ? 'w-5 h-5 rotate-180' : 'w-4 h-4 rotate-180'} />,
+      icon: (lg) => <TeslaTrunkIcon className={lg ? 'w-[22px] h-[22px]' : 'w-5 h-5'} />,
       active: trunkOpen,
       activeTone: 'red',
       onClick: onToggleTrunk,
@@ -313,40 +312,52 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Commander-style Hero Header */}
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <p className="text-[11px] text-zinc-400">{t.yourModel}</p>
-          <h2 className="text-xl font-bold tracking-tight text-zinc-100 leading-tight">
-            {model.name}
-          </h2>
-          <div className="mt-1 flex items-center gap-2 text-xs tabular-nums">
-            <span className="inline-flex items-center gap-1 font-semibold text-zinc-100">
+      {/* Clean Hero Header: Battery/Range + Inline Status on left; Prominent Model Name on top-right (VIN-detected, editable in Settings) */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-2 text-sm tabular-nums">
+            <span className="inline-flex items-center gap-1.5 font-mono font-bold text-zinc-100">
               <BatteryCharging
-                className={`w-3.5 h-3.5 ${isCharging ? 'text-emerald-400' : 'text-amber-400'}`}
+                className={`w-4 h-4 ${isCharging ? 'text-emerald-400' : 'text-amber-400'}`}
               />
               {battery}%
             </span>
-            <span className="text-zinc-400">{rangeKm} km</span>
-            {telemetry.asleep && (
-              <span className="text-[10px] text-amber-400 font-medium">· {t.asleepLabel}</span>
-            )}
+            <span className="text-zinc-500">·</span>
+            <span className="font-mono font-semibold text-zinc-200">{rangeKm} km</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] font-medium">
+            <span
+              className={`font-mono font-extrabold ${
+                isCharging
+                  ? 'text-zinc-400'
+                  : simState.gear === 'D'
+                  ? 'text-cyan-400'
+                  : simState.gear === 'R'
+                  ? 'text-red-500'
+                  : simState.gear === 'N'
+                  ? 'text-amber-400'
+                  : 'text-zinc-400'
+              }`}
+            >
+              {isCharging ? 'P' : simState.gear}
+            </span>
+            <span className="text-zinc-600">·</span>
+            <span className={locked ? 'text-zinc-400' : 'text-red-400'}>
+              {locked ? t.lockedLabel : t.unlockedLabel}
+            </span>
+            <span className="text-zinc-600">·</span>
+            <span className={telemetry.asleep ? 'text-amber-400' : 'text-emerald-400'}>
+              {telemetry.asleep ? t.asleepLabel : t.awakeLabel}
+            </span>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenCustomize}
-          aria-label={t.customize}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#141418] px-2.5 py-2 text-[11px] font-medium text-zinc-200 hover:border-zinc-600 transition-colors"
+        <h2
+          data-testid="hero-model-title"
+          className="text-xl font-bold tracking-tight text-zinc-100 leading-tight whitespace-nowrap shrink-0"
         >
-          <span
-            className="w-2.5 h-2.5 rounded-full border border-white/20 shrink-0"
-            style={{ backgroundColor: paint.hex }}
-          />
-          <span>{model.name}</span>
-          <Pencil className="w-3 h-3 text-zinc-400" />
-        </button>
+          {model.name}
+        </h2>
       </div>
 
       {/* 3/4 Painted Hero Vehicle Stage with Live Optical & Mechanical Animations */}
@@ -384,7 +395,7 @@ export const VehicleOverviewTab: React.FC<VehicleOverviewTabProps> = ({
               </span>
             </button>
           )}
-          {simState.chargePortOpen && (
+          {simState.chargePortOpen && !isCharging && (
             <button
               type="button"
               onClick={onToggleChargePort}

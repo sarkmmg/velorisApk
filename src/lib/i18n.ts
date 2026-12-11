@@ -67,6 +67,7 @@ export const STRINGS = {
     confirmingCmd: 'დადასტურების მოლოდინში...',
     confirmedCmd: 'დადასტურდა ავტომობილზე',
     asleepLabel: 'სძინავს',
+    awakeLabel: 'გაღვიძებული',
 
     // Climate
     climateTitle: 'კლიმატ-კონტროლი',
@@ -334,6 +335,7 @@ export const STRINGS = {
     confirmingCmd: 'Confirming on vehicle...',
     confirmedCmd: 'Confirmed by vehicle',
     asleepLabel: 'Asleep',
+    awakeLabel: 'Awake',
 
     // Climate
     climateTitle: 'Climate Control',

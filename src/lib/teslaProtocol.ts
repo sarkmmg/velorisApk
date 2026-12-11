@@ -11,6 +11,17 @@ export const ADMIN_USER_KEY = 'sarkmmg';
 export const DEFAULT_TPMS_MIN_BAR = 2.6;
 export const PAIRING_PIN_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * Builds a Firebase Realtime Database REST `.json` URL and appends `?auth={idToken}`
+ * when a Firebase Auth ID token is available (preventing 401 Unauthorized on protected rules).
+ */
+export function buildRtdbJsonUrl(relativePath: string, authToken?: string | null): string {
+  const clean = relativePath.replace(/^\/+/, '');
+  const base = `${RTDB_BASE_URL}/${clean}.json`;
+  const token = typeof authToken === 'string' ? authToken.trim() : '';
+  return token ? `${base}?auth=${encodeURIComponent(token)}` : base;
+}
+
 const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
 const BLE_NAME_REGEX = /^S[0-9a-fA-F]{16}C$/;
 const PIN_4_DIGIT_REGEX = /^\d{4}$/;

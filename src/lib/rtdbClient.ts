@@ -1,9 +1,10 @@
+import { getCurrentFirebaseIdToken } from '../firebase';
 import {
   AppThemeMode,
+  buildRtdbJsonUrl,
   buildRtdbPaths,
   DEFAULT_TPMS_MIN_BAR,
   PAIRING_PIN_TTL_MS,
-  RTDB_BASE_URL,
   TeslaModelId,
   VehicleTelemetryPayload,
 } from './teslaProtocol';
@@ -69,24 +70,29 @@ export interface RtdbRequestResult<T = unknown> {
 // Local mirror for pairing PINs so instant 1-tap verification works even if RTDB rules or offline mode intervene
 const localPinFallback = new Map<string, RtdbPairingPinRecord>();
 
-function toJsonUrl(relativePath: string): string {
-  const clean = relativePath.replace(/^\/+/, '');
-  return `${RTDB_BASE_URL}/${clean}.json`;
-}
-
 async function rtdbRequest<T = unknown>(
   method: 'GET' | 'PUT' | 'PATCH' | 'DELETE',
   relativePath: string,
   body?: unknown
 ): Promise<RtdbRequestResult<T>> {
-  const url = toJsonUrl(relativePath);
   const fullDisplayPath = `/teslamedia/${relativePath.replace(/^\/+/, '')}`;
+  const init: RequestInit = {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  };
   try {
-    const res = await fetch(url, {
-      method,
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    const idToken = await getCurrentFirebaseIdToken(false);
+    let res = await fetch(buildRtdbJsonUrl(relativePath, idToken), init);
+
+    // If token expired and server returned 401, force-refresh Firebase ID token and retry once
+    if (res.status === 401) {
+      const refreshedToken = await getCurrentFirebaseIdToken(true);
+      if (refreshedToken && refreshedToken !== idToken) {
+        res = await fetch(buildRtdbJsonUrl(relativePath, refreshedToken), init);
+      }
+    }
+
     let parsed: T | null = null;
     if (res.ok && method !== 'DELETE') {
       try {

@@ -52,7 +52,7 @@ fun TeslaCircleIconButton(
     icon: @Composable (Color) -> Unit
 ) {
     val tint = when {
-        !enabled -> TextSecondary.copy(alpha = 0.4f)
+        !enabled -> if (active) activeColor.copy(alpha = 0.82f) else TextPrimary.copy(alpha = 0.78f)
         active -> activeColor
         else -> TextPrimary
     }
@@ -104,7 +104,7 @@ fun TeslaGridIconTile(
     icon: @Composable (Color) -> Unit
 ) {
     val tint = when {
-        !enabled -> TextSecondary.copy(alpha = 0.4f)
+        !enabled -> if (active) activeColor.copy(alpha = 0.82f) else TextPrimary.copy(alpha = 0.78f)
         active -> activeColor
         else -> TextPrimary
     }
@@ -141,58 +141,128 @@ fun TeslaGridIconTile(
     }
 }
 
-/** Side-profile car silhouette with lifted front hood (Frunk). */
+/** Sleek Tesla fastback side-profile car silhouette with open front hood (Frunk). */
 @Composable
 fun FrunkIcon(tint: Color, modifier: Modifier = Modifier.size(24.dp)) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val stroke = Stroke(width = w * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val body = Path().apply {
-            // Raised front hood line
-            moveTo(w * 0.08f, h * 0.46f)
-            lineTo(w * 0.36f, h * 0.34f)
-            // Windshield + roof + rear
-            moveTo(w * 0.38f, h * 0.48f)
-            lineTo(w * 0.56f, h * 0.34f)
-            lineTo(w * 0.86f, h * 0.40f)
-            lineTo(w * 0.92f, h * 0.62f)
-            lineTo(w * 0.10f, h * 0.62f)
-            close()
+        val mainStroke = Stroke(width = w * 0.072f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val detailStroke = Stroke(width = w * 0.056f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        // Open front hood hinged upward from the windshield cowl
+        val openHood = Path().apply {
+            moveTo(w * 0.37f, h * 0.46f)
+            lineTo(w * 0.13f, h * 0.25f)
         }
-        drawPath(body, color = tint, style = stroke)
-        drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.27f, h * 0.70f))
-        drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.75f, h * 0.70f))
+        drawPath(openHood, color = tint, style = mainStroke)
+
+        // Small upward accent chevron above open hood tip
+        val openCue = Path().apply {
+            moveTo(w * 0.15f, h * 0.18f)
+            lineTo(w * 0.21f, h * 0.14f)
+            lineTo(w * 0.25f, h * 0.20f)
+        }
+        drawPath(openCue, color = tint.copy(alpha = 0.72f), style = detailStroke)
+
+        // Sleek Tesla fastback body outline (left-facing)
+        val body = Path().apply {
+            // Front bumper & open frunk sill
+            moveTo(w * 0.16f, h * 0.67f)
+            lineTo(w * 0.09f, h * 0.67f)
+            quadraticBezierTo(w * 0.07f, h * 0.56f, w * 0.14f, h * 0.50f)
+            lineTo(w * 0.37f, h * 0.46f)
+            // Sweeping windshield -> fastback roof -> rear deck -> rear bumper
+            cubicTo(w * 0.46f, h * 0.31f, w * 0.56f, h * 0.27f, w * 0.69f, h * 0.28f)
+            cubicTo(w * 0.79f, h * 0.29f, w * 0.87f, h * 0.39f, w * 0.93f, h * 0.48f)
+            quadraticBezierTo(w * 0.95f, h * 0.59f, w * 0.90f, h * 0.67f)
+            lineTo(w * 0.84f, h * 0.67f)
+            // Rocker sill between wheels
+            moveTo(w * 0.36f, h * 0.67f)
+            lineTo(w * 0.64f, h * 0.67f)
+        }
+        drawPath(body, color = tint, style = mainStroke)
+
+        // Side window beltline for unmistakable car silhouette
+        val windowLine = Path().apply {
+            moveTo(w * 0.43f, h * 0.46f)
+            lineTo(w * 0.82f, h * 0.46f)
+        }
+        drawPath(windowLine, color = tint.copy(alpha = 0.65f), style = detailStroke)
+
+        // Hollow sporty wheels with subtle hub center
+        val wheelRadius = w * 0.095f
+        val wheelY = h * 0.67f
+        drawCircle(tint, radius = wheelRadius, center = Offset(w * 0.26f, wheelY), style = mainStroke)
+        drawCircle(tint, radius = wheelRadius, center = Offset(w * 0.74f, wheelY), style = mainStroke)
+        drawCircle(tint, radius = w * 0.025f, center = Offset(w * 0.26f, wheelY))
+        drawCircle(tint, radius = w * 0.025f, center = Offset(w * 0.74f, wheelY))
     }
 }
 
-/** Side-profile car silhouette with lifted rear trunk hatch. */
+/** Sleek Tesla fastback side-profile car silhouette with open rear liftgate (Trunk). */
 @Composable
 fun TrunkIcon(tint: Color, closedMode: Boolean = false, modifier: Modifier = Modifier.size(24.dp)) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val stroke = Stroke(width = w * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val mainStroke = Stroke(width = w * 0.072f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val detailStroke = Stroke(width = w * 0.056f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        // Sleek Tesla fastback body outline (left-facing)
         val body = Path().apply {
-            moveTo(w * 0.08f, h * 0.62f)
-            lineTo(w * 0.14f, h * 0.45f)
-            lineTo(w * 0.42f, h * 0.34f)
-            lineTo(w * 0.66f, h * 0.34f)
+            // Front bumper -> smooth closed aerodynamic hood -> windshield -> roof
+            moveTo(w * 0.16f, h * 0.67f)
+            lineTo(w * 0.09f, h * 0.67f)
+            quadraticBezierTo(w * 0.06f, h * 0.56f, w * 0.14f, h * 0.49f)
+            quadraticBezierTo(w * 0.25f, h * 0.46f, w * 0.36f, h * 0.45f)
+            cubicTo(w * 0.45f, h * 0.31f, w * 0.55f, h * 0.27f, w * 0.67f, h * 0.28f)
             if (closedMode) {
-                lineTo(w * 0.90f, h * 0.48f)
+                cubicTo(w * 0.78f, h * 0.29f, w * 0.87f, h * 0.39f, w * 0.93f, h * 0.48f)
             } else {
-                lineTo(w * 0.82f, h * 0.48f)
-                // Raised hatch
-                moveTo(w * 0.68f, h * 0.34f)
-                lineTo(w * 0.93f, h * 0.22f)
+                // Rear cargo sill when liftgate is raised
+                moveTo(w * 0.75f, h * 0.47f)
+                lineTo(w * 0.91f, h * 0.49f)
             }
-            moveTo(w * 0.90f, h * 0.48f)
-            lineTo(w * 0.90f, h * 0.62f)
-            lineTo(w * 0.08f, h * 0.62f)
+            quadraticBezierTo(w * 0.94f, h * 0.59f, w * 0.90f, h * 0.67f)
+            lineTo(w * 0.84f, h * 0.67f)
+            // Rocker sill between wheels
+            moveTo(w * 0.36f, h * 0.67f)
+            lineTo(w * 0.64f, h * 0.67f)
         }
-        drawPath(body, color = tint, style = stroke)
-        drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.26f, h * 0.70f))
-        drawCircle(tint, radius = w * 0.08f, center = Offset(w * 0.74f, h * 0.70f))
+        drawPath(body, color = tint, style = mainStroke)
+
+        if (!closedMode) {
+            // Open rear liftgate hinged cleanly upward from the rear roofline
+            val openHatch = Path().apply {
+                moveTo(w * 0.67f, h * 0.28f)
+                lineTo(w * 0.92f, h * 0.17f)
+            }
+            drawPath(openHatch, color = tint, style = mainStroke)
+
+            // Small upward accent chevron near open tailgate
+            val openCue = Path().apply {
+                moveTo(w * 0.78f, h * 0.14f)
+                lineTo(w * 0.85f, h * 0.11f)
+                lineTo(w * 0.88f, h * 0.17f)
+            }
+            drawPath(openCue, color = tint.copy(alpha = 0.72f), style = detailStroke)
+        }
+
+        // Side window beltline
+        val windowLine = Path().apply {
+            moveTo(w * 0.42f, h * 0.46f)
+            lineTo(w * 0.73f, h * 0.46f)
+        }
+        drawPath(windowLine, color = tint.copy(alpha = 0.65f), style = detailStroke)
+
+        // Hollow sporty wheels with subtle hub center
+        val wheelRadius = w * 0.095f
+        val wheelY = h * 0.67f
+        drawCircle(tint, radius = wheelRadius, center = Offset(w * 0.26f, wheelY), style = mainStroke)
+        drawCircle(tint, radius = wheelRadius, center = Offset(w * 0.74f, wheelY), style = mainStroke)
+        drawCircle(tint, radius = w * 0.025f, center = Offset(w * 0.26f, wheelY))
+        drawCircle(tint, radius = w * 0.025f, center = Offset(w * 0.74f, wheelY))
     }
 }
 

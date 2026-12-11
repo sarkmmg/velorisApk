@@ -1,6 +1,11 @@
 package com.teslakey.companion.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -61,6 +66,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -142,12 +150,15 @@ fun ClimateScreen(
         )
     }
 
-    val insideStr = vehicleSnapshot.insideTempCelsius?.let { String.format(Locale.US, "%.1f°C", it) }
-        ?: telemetry?.insideTemp?.let { String.format(Locale.US, "%.1f°C", it) }
-        ?: "—"
+    val insideTempValue = vehicleSnapshot.insideTempCelsius ?: telemetry?.insideTemp?.toFloat()
+    val insideStr = insideTempValue?.let { String.format(Locale.US, "%.1f°C", it) } ?: "—"
     val outsideStr = vehicleSnapshot.outsideTempCelsius?.let { String.format(Locale.US, "%.1f°C", it) }
         ?: telemetry?.outsideTemp?.let { String.format(Locale.US, "%.1f°C", it) }
         ?: "—"
+    val isAirflowActive = isClimateOn || defrostOn
+    val isHeatingFlow = defrostOn ||
+        (insideTempValue != null && previewTempC > insideTempValue + 0.5f) ||
+        (insideTempValue == null && previewTempC >= 21.5f)
 
     val animatedSteeringDeg by animateFloatAsState(
         targetValue = (telemetry?.steeringAngleDeg ?: 0.0).toFloat(),
@@ -405,13 +416,25 @@ fun ClimateScreen(
                         text = stringResource(R.string.cabin_zones_title),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
                     )
                     Text(
                         text = insideStr,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = if (isClimateOn) EmeraldNominal else TextSecondary
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            isAirflowActive && isHeatingFlow -> Color(0xFFFB923C)
+                            isAirflowActive -> Color(0xFF38BDF8)
+                            else -> TextSecondary
+                        },
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -437,16 +460,193 @@ fun ClimateScreen(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
-                        if (isClimateOn) {
+                        if (isAirflowActive) {
+                            val airflowTransition = rememberInfiniteTransition(label = "cabinAirflow")
+                            val flowPhase by airflowTransition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 2200, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "airflowDashPhase"
+                            )
+                            val thermalBreath by airflowTransition.animateFloat(
+                                initialValue = 0.65f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 1500, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "thermalBreath"
+                            )
+
                             Canvas(modifier = Modifier.fillMaxSize()) {
-                                val auraColor = if (previewTempC >= 22.5f) TeslaCrimson else Color(0xFF38BDF8)
+                                val w = size.width
+                                val h = size.height
+                                val glowPrimary = if (isHeatingFlow) Color(0xFFFF6B35) else Color(0xFF38BDF8)
+                                val glowCore = if (isHeatingFlow) Color(0xFFFDE047) else Color(0xFFBAE6FD)
+                                val auraTint = if (isHeatingFlow) TeslaCrimson else Color(0xFF0EA5E9)
+
+                                // Soft atmospheric thermal cabin wash
                                 drawRect(
                                     brush = Brush.radialGradient(
-                                        colors = listOf(auraColor.copy(alpha = 0.22f), Color.Transparent),
-                                        center = Offset(size.width * 0.5f, size.height * 0.42f),
-                                        radius = size.width * 0.52f
+                                        colors = listOf(
+                                            auraTint.copy(alpha = 0.24f * thermalBreath),
+                                            glowPrimary.copy(alpha = 0.08f * thermalBreath),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(w * 0.5f, h * 0.48f),
+                                        radius = w * 0.54f
                                     )
                                 )
+
+                                // Dashboard vent emitter bar glow
+                                drawOval(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            glowPrimary.copy(alpha = 0.45f * thermalBreath),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(w * 0.5f, h * 0.34f),
+                                        radius = w * 0.28f
+                                    ),
+                                    topLeft = Offset(w * 0.24f, h * 0.29f),
+                                    size = Size(w * 0.52f, h * 0.11f)
+                                )
+
+                                val dashLen = h * 0.095f
+                                val gapLen = h * 0.065f
+                                val cycleLen = dashLen + gapLen
+
+                                fun drawAnimatedStream(
+                                    path: Path,
+                                    phaseShift: Float,
+                                    alphaScale: Float = 1f
+                                ) {
+                                    val phase = -((flowPhase + phaseShift) % 1f) * cycleLen
+                                    val effect = PathEffect.dashPathEffect(floatArrayOf(dashLen, gapLen), phase)
+                                    val streamBrush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            glowPrimary.copy(alpha = 0.15f * alphaScale),
+                                            glowPrimary.copy(alpha = 0.72f * alphaScale),
+                                            glowCore.copy(alpha = 0.88f * alphaScale),
+                                            glowPrimary.copy(alpha = 0.10f * alphaScale)
+                                        ),
+                                        startY = h * 0.31f,
+                                        endY = h * 0.77f
+                                    )
+                                    drawPath(
+                                        path = path,
+                                        brush = streamBrush,
+                                        style = Stroke(
+                                            width = 7.5f,
+                                            cap = StrokeCap.Round,
+                                            pathEffect = effect
+                                        )
+                                    )
+                                    drawPath(
+                                        path = path,
+                                        color = glowCore.copy(alpha = 0.78f * alphaScale),
+                                        style = Stroke(
+                                            width = 2.4f,
+                                            cap = StrokeCap.Round,
+                                            pathEffect = effect
+                                        )
+                                    )
+                                }
+
+                                // 6 Symmetric curved HVAC airflow ribbons from front dashboard vents across front & rear seats
+                                val streamSpecs = listOf(
+                                    // Outer Left vent -> Driver side -> Rear left
+                                    Triple(
+                                        Path().apply {
+                                            moveTo(w * 0.36f, h * 0.34f)
+                                            cubicTo(w * 0.28f, h * 0.46f, w * 0.30f, h * 0.60f, w * 0.36f, h * 0.74f)
+                                        },
+                                        0.0f,
+                                        0.92f
+                                    ),
+                                    // Inner Left vent -> Driver chest -> Rear left/center
+                                    Triple(
+                                        Path().apply {
+                                            moveTo(w * 0.43f, h * 0.34f)
+                                            cubicTo(w * 0.38f, h * 0.48f, w * 0.40f, h * 0.62f, w * 0.43f, h * 0.76f)
+                                        },
+                                        0.33f,
+                                        1.0f
+                                    ),
+                                    // Center Left -> Center console -> Rear middle
+                                    Triple(
+                                        Path().apply {
+                                            moveTo(w * 0.48f, h * 0.34f)
+                                            cubicTo(w * 0.47f, h * 0.50f, w * 0.47f, h * 0.62f, w * 0.485f, h * 0.77f)
+                                        },
+                                        0.62f,
+                                        0.78f
+                                    ),
+                                    // Center Right -> Center console -> Rear middle
+                                    Triple(
+                                        Path().apply {
+                                            moveTo(w * 0.52f, h * 0.34f)
+                                            cubicTo(w * 0.53f, h * 0.50f, w * 0.53f, h * 0.62f, w * 0.515f, h * 0.77f)
+                                        },
+                                        0.18f,
+                                        0.78f
+                                    ),
+                                    // Inner Right vent -> Passenger -> Rear right
+                                    Triple(
+                                        Path().apply {
+                                            moveTo(w * 0.57f, h * 0.34f)
+                                            cubicTo(w * 0.62f, h * 0.48f, w * 0.60f, h * 0.62f, w * 0.57f, h * 0.76f)
+                                        },
+                                        0.48f,
+                                        1.0f
+                                    ),
+                                    // Outer Right vent -> Passenger side -> Rear right
+                                    Triple(
+                                        Path().apply {
+                                            moveTo(w * 0.64f, h * 0.34f)
+                                            cubicTo(w * 0.72f, h * 0.46f, w * 0.70f, h * 0.60f, w * 0.64f, h * 0.74f)
+                                        },
+                                        0.78f,
+                                        0.92f
+                                    )
+                                )
+                                streamSpecs.forEach { (p, offsetPhase, alphaScale) ->
+                                    drawAnimatedStream(p, offsetPhase, alphaScale)
+                                }
+
+                                // Front Windshield Max Defrost upward warm heat waves
+                                if (defrostOn) {
+                                    drawOval(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                Color(0xFFFF7A2F).copy(alpha = 0.42f * thermalBreath),
+                                                Color.Transparent
+                                            ),
+                                            center = Offset(w * 0.5f, h * 0.27f),
+                                            radius = w * 0.30f
+                                        ),
+                                        topLeft = Offset(w * 0.22f, h * 0.20f),
+                                        size = Size(w * 0.56f, h * 0.14f)
+                                    )
+                                    val defDash = h * 0.045f
+                                    val defGap = h * 0.035f
+                                    val defPhase = -(flowPhase * (defDash + defGap))
+                                    val defEffect = PathEffect.dashPathEffect(floatArrayOf(defDash, defGap), defPhase)
+                                    listOf(0.38f, 0.46f, 0.54f, 0.62f).forEach { xFrac ->
+                                        val wave = Path().apply {
+                                            moveTo(w * xFrac, h * 0.33f)
+                                            quadraticBezierTo(w * (xFrac + 0.015f), h * 0.28f, w * xFrac, h * 0.22f)
+                                        }
+                                        drawPath(
+                                            path = wave,
+                                            color = Color(0xFFFED7AA).copy(alpha = 0.85f),
+                                            style = Stroke(width = 3.2f, cap = StrokeCap.Round, pathEffect = defEffect)
+                                        )
+                                    }
+                                }
                             }
                         }
 

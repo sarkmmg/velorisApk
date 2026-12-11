@@ -14,6 +14,7 @@ import io.github.teslablecontrol.core.ControllerState
 import io.github.teslablecontrol.core.FailureKind
 import io.github.teslablecontrol.core.LinkStatus
 import io.github.teslablecontrol.core.RealVehicleController
+import io.github.teslablecontrol.core.Stage
 import io.github.teslablecontrol.core.VehicleSnapshot
 import io.github.teslablecontrol.data.CarModel
 import io.github.teslablecontrol.data.DiagnosticsLog
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 enum class CommandDomainTag {
@@ -89,6 +91,7 @@ class TeslaBleEngine(private val context: Context) {
     private var autoConnectAttempted: Boolean = false
     @Volatile
     private var onTelemetryUpdatedListener: ((VehicleTelemetryPayload) -> Unit)? = null
+    private val silentPollDepth = AtomicInteger(0)
 
     private var lastLinkStatus: LinkStatus = LinkStatus.DISCONNECTED
     private var confirmWatchdogJob: Job? = null
@@ -461,7 +464,13 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     fun executeCommand(commandId: String, args: Map<String, String> = emptyMap()) {
-        val targetVin = resolveVinForAction(activeVin) ?: return
+        scope.launch {
+            executeCommandAwait(commandId, args)
+        }
+    }
+
+    suspend fun executeCommandAwait(commandId: String, args: Map<String, String> = emptyMap()): Boolean {
+        val targetVin = resolveVinForAction(activeVin) ?: return false
         _lastError.value = null
 
         if (commandId == "flash-lights") {
@@ -481,34 +490,36 @@ class TeslaBleEngine(private val context: Context) {
             null
         }
 
-        scope.launch {
-            val ctrl = ensureController(targetVin)
-            val outcome = ctrl.execute(commandId, args)
-            when (outcome) {
-                is CommandOutcome.Success -> {
-                    _lastError.value = null
-                    if (expectation != null) {
-                        startConfirmationWatchdog(ctrl, commandId, args, expectation)
-                    } else {
-                        // Still refresh quickly after generic command (e.g. wake) so state syncs within 1-2s
+        val ctrl = ensureController(targetVin)
+        val outcome = ctrl.execute(commandId, args)
+        return when (outcome) {
+            is CommandOutcome.Success -> {
+                _lastError.value = null
+                if (expectation != null) {
+                    startConfirmationWatchdog(ctrl, commandId, args, expectation)
+                } else {
+                    // Still refresh quickly after generic command (e.g. wake) so state syncs within 1-2s
+                    scope.launch {
                         delay(800L)
                         ctrl.refreshBodyState()
                         ctrl.refresh(TELEMETRY_CATEGORIES, wake = false)
                     }
                 }
-                is CommandOutcome.Failure -> {
-                    _lastError.value = outcome.message
-                    if (outcome.kind == FailureKind.NOT_PAIRED) {
-                        _sessionReady.value = false
-                        _enrollmentState.value = EnrollmentState.NOT_ENROLLED
-                    }
-                    _commandConfirmation.value = CommandConfirmationState(
-                        domain = domain,
-                        commandId = commandId,
-                        unconfirmed = true,
-                        retrying = false
-                    )
+                true
+            }
+            is CommandOutcome.Failure -> {
+                _lastError.value = outcome.message
+                if (outcome.kind == FailureKind.NOT_PAIRED) {
+                    _sessionReady.value = false
+                    _enrollmentState.value = EnrollmentState.NOT_ENROLLED
                 }
+                _commandConfirmation.value = CommandConfirmationState(
+                    domain = domain,
+                    commandId = commandId,
+                    unconfirmed = true,
+                    retrying = false
+                )
+                false
             }
         }
     }
@@ -573,19 +584,24 @@ class TeslaBleEngine(private val context: Context) {
         val targetVin = activeVin
         if (!VinUtils.isValidVin(targetVin)) return
         if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) return
-        val ctrl = ensureController(targetVin)
-        if (_connectionState.value != BleConnectionState.CONNECTED) {
-            val savedAddress = profileStore.find(targetVin)?.bleAddress ?: return
-            diagnosticsLog.info("Periodic poll reconnecting to $savedAddress")
-            val conn = ctrl.connect()
-            if (conn !is CommandOutcome.Success) return
-        }
-        val bodyRes = ctrl.refreshBodyState()
-        if (bodyRes is CommandOutcome.Success) {
-            val isAwake = _controllerState.value.snapshot.isAsleep != true
-            if (isAwake) {
-                ctrl.refresh(TELEMETRY_CATEGORIES, wake = false)
+        silentPollDepth.incrementAndGet()
+        try {
+            val ctrl = ensureController(targetVin)
+            if (_connectionState.value != BleConnectionState.CONNECTED) {
+                val savedAddress = profileStore.find(targetVin)?.bleAddress ?: return
+                diagnosticsLog.info("Periodic poll reconnecting to $savedAddress")
+                val conn = ctrl.connect()
+                if (conn !is CommandOutcome.Success) return
             }
+            val bodyRes = ctrl.refreshBodyState()
+            if (bodyRes is CommandOutcome.Success) {
+                val isAwake = _controllerState.value.snapshot.isAsleep != true
+                if (isAwake) {
+                    ctrl.refresh(TELEMETRY_CATEGORIES, wake = false)
+                }
+            }
+        } finally {
+            silentPollDepth.decrementAndGet()
         }
     }
 
@@ -675,7 +691,10 @@ class TeslaBleEngine(private val context: Context) {
 
     private fun applyControllerState(state: ControllerState) {
         _controllerState.value = state
-        _activityStage.value = state.activity
+        // Background polling and passive status refreshes stay completely silent so controls never dim or flicker
+        _activityStage.value = state.activity?.takeIf { act ->
+            silentPollDepth.get() == 0 && act.stage != Stage.REFRESHING
+        }
 
         if (scanJob == null) {
             _connectionState.value = when (state.link) {
@@ -706,9 +725,14 @@ class TeslaBleEngine(private val context: Context) {
                 val targetVin = activeVin
                 if (VinUtils.isValidVin(targetVin)) {
                     scope.launch {
-                        val ctrl = ensureController(targetVin)
-                        ctrl.refreshBodyState()
-                        ctrl.refresh(TELEMETRY_CATEGORIES, wake = false)
+                        silentPollDepth.incrementAndGet()
+                        try {
+                            val ctrl = ensureController(targetVin)
+                            ctrl.refreshBodyState()
+                            ctrl.refresh(TELEMETRY_CATEGORIES, wake = false)
+                        } finally {
+                            silentPollDepth.decrementAndGet()
+                        }
                     }
                 }
             }

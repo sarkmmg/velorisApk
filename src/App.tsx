@@ -497,6 +497,15 @@ export default function App() {
         userKey: derivedKey,
         googleAccount: accountObj,
       });
+      void fetchRtdbGlobalDefaultTheme().then((globalRes) => {
+        if (globalRes.theme) {
+          setSimState((prev) => ({ ...prev, globalDefaultTheme: globalRes.theme! }));
+        }
+        appendRtdbLog(
+          globalRes.result,
+          `defaultTheme=${globalRes.theme ?? simStateRef.current.globalDefaultTheme}`
+        );
+      });
     });
     return unsub;
   }, []);

@@ -127,15 +127,17 @@ export const ClimateTab: React.FC<ClimateTabProps> = ({
     }, 600);
   };
 
-  const isCooling = simState.climateOn && draftTemp <= 21;
-  const isHeating = simState.climateOn && draftTemp > 21;
-  const airflowColor = simState.defrostOn
-    ? '#f87171'
-    : isCooling
-    ? '#38bdf8'
-    : isHeating
-    ? '#fb923c'
-    : '#38bdf8';
+  const insideTempValue = telemetry.insideTemp;
+  const isAirflowActive = simState.climateOn || simState.defrostOn;
+  const isHeating =
+    simState.defrostOn ||
+    (insideTempValue !== undefined && insideTempValue !== null
+      ? draftTemp > insideTempValue + 0.5
+      : draftTemp >= 21.5);
+  const isCooling = isAirflowActive && !isHeating;
+  const airflowPrimary = isHeating ? '#ff6b35' : '#38bdf8';
+  const airflowCore = isHeating ? '#fde047' : '#bae6fd';
+  const airflowAura = isHeating ? '#e82127' : '#0ea5e9';
 
   // Exact pixel-verified coordinates locked to the 3:4 cabin cutaway render
   const seatButtons: {
@@ -199,61 +201,120 @@ export const ClimateTab: React.FC<ClimateTabProps> = ({
               className="h-full w-full object-cover object-center"
             />
 
-            {/* Animated Cabin Airflow Waves when Climate or Defrost is ON */}
-            {(simState.climateOn || simState.defrostOn) && (
+            {/* Continuously Animated Cabin HVAC Airflow Streams when Climate or Defrost is ON */}
+            {isAirflowActive && (
               <svg
                 viewBox="0 0 240 320"
+                data-testid="cabin-airflow-svg"
+                data-flow-mode={isHeating ? 'heating' : 'cooling'}
                 className="pointer-events-none absolute inset-0 h-full w-full z-10"
                 aria-hidden="true"
               >
                 <defs>
-                  <linearGradient id="airflowGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={airflowColor} stopOpacity="0.82" />
-                    <stop offset="100%" stopColor={airflowColor} stopOpacity="0" />
+                  <radialGradient id="cabinThermalAura" cx="50%" cy="48%" r="54%">
+                    <stop offset="0%" stopColor={airflowAura} stopOpacity="0.26" />
+                    <stop offset="55%" stopColor={airflowPrimary} stopOpacity="0.09" />
+                    <stop offset="100%" stopColor={airflowPrimary} stopOpacity="0" />
+                  </radialGradient>
+                  <radialGradient id="ventEmitterGlow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stopColor={airflowPrimary} stopOpacity="0.52" />
+                    <stop offset="100%" stopColor={airflowPrimary} stopOpacity="0" />
+                  </radialGradient>
+                  <linearGradient id="airflowRibbonGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={airflowPrimary} stopOpacity="0.18" />
+                    <stop offset="35%" stopColor={airflowPrimary} stopOpacity="0.82" />
+                    <stop offset="72%" stopColor={airflowCore} stopOpacity="0.92" />
+                    <stop offset="100%" stopColor={airflowPrimary} stopOpacity="0.12" />
                   </linearGradient>
+                  <filter id="airflowSoftGlow" x="-25%" y="-25%" width="150%" height="150%">
+                    <feGaussianBlur stdDeviation="2.2" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
                 </defs>
-                <path
-                  d="M 94 104 Q 87 138 92 174"
-                  fill="none"
-                  stroke="url(#airflowGrad)"
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                  className="animate-pulse"
-                />
-                <path
-                  d="M 109 104 Q 105 144 107 186"
-                  fill="none"
-                  stroke="url(#airflowGrad)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  className="animate-pulse"
-                />
-                <path
-                  d="M 131 104 Q 135 144 133 186"
-                  fill="none"
-                  stroke="url(#airflowGrad)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  className="animate-pulse"
-                />
-                <path
-                  d="M 146 104 Q 153 138 148 174"
-                  fill="none"
-                  stroke="url(#airflowGrad)"
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                  className="animate-pulse"
-                />
+
+                {/* Atmospheric cabin thermal aura */}
+                <rect x="0" y="0" width="240" height="320" fill="url(#cabinThermalAura)" />
+
+                {/* Dashboard vent emitter glow */}
+                <ellipse cx="120" cy="108" rx="60" ry="16" fill="url(#ventEmitterGlow)" />
+
+                {/* 6 Symmetric curved HVAC airflow ribbons flowing from front dash vents across cabin */}
+                {[
+                  { d: 'M 86 108 C 68 148 72 192 86 238', begin: '0s', opacity: 0.92 },
+                  { d: 'M 103 108 C 91 154 96 198 103 244', begin: '-0.65s', opacity: 1 },
+                  { d: 'M 115 108 C 113 158 113 200 116 246', begin: '-1.3s', opacity: 0.78 },
+                  { d: 'M 125 108 C 127 158 127 200 124 246', begin: '-0.35s', opacity: 0.78 },
+                  { d: 'M 137 108 C 149 154 144 198 137 244', begin: '-1.0s', opacity: 1 },
+                  { d: 'M 154 108 C 172 148 168 192 154 238', begin: '-1.65s', opacity: 0.92 },
+                ].map((stream, idx) => (
+                  <g key={idx} opacity={stream.opacity} filter="url(#airflowSoftGlow)">
+                    <path
+                      d={stream.d}
+                      fill="none"
+                      stroke="url(#airflowRibbonGrad)"
+                      strokeWidth="5.2"
+                      strokeLinecap="round"
+                      strokeDasharray="28 22"
+                    >
+                      <animate
+                        attributeName="stroke-dashoffset"
+                        from="50"
+                        to="0"
+                        dur="2.1s"
+                        begin={stream.begin}
+                        repeatCount="indefinite"
+                      />
+                    </path>
+                    <path
+                      d={stream.d}
+                      fill="none"
+                      stroke={airflowCore}
+                      strokeOpacity="0.82"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeDasharray="28 22"
+                    >
+                      <animate
+                        attributeName="stroke-dashoffset"
+                        from="50"
+                        to="0"
+                        dur="2.1s"
+                        begin={stream.begin}
+                        repeatCount="indefinite"
+                      />
+                    </path>
+                  </g>
+                ))}
+
+                {/* Front Windshield Max Defrost upward warm waves */}
                 {simState.defrostOn && (
-                  <ellipse
-                    cx="120"
-                    cy="88"
-                    rx="46"
-                    ry="14"
-                    fill="#ef4444"
-                    fillOpacity="0.24"
-                    className="animate-pulse"
-                  />
+                  <g>
+                    <ellipse cx="120" cy="86" rx="56" ry="18" fill="#ff7a2f" fillOpacity="0.28" />
+                    {[92, 110, 130, 148].map((x, idx) => (
+                      <path
+                        key={x}
+                        d={`M ${x} 105 Q ${x + 4} 89 ${x} 70`}
+                        fill="none"
+                        stroke="#fed7aa"
+                        strokeOpacity="0.88"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeDasharray="13 11"
+                      >
+                        <animate
+                          attributeName="stroke-dashoffset"
+                          from="24"
+                          to="0"
+                          dur="1.4s"
+                          begin={`${-idx * 0.25}s`}
+                          repeatCount="indefinite"
+                        />
+                      </path>
+                    ))}
+                  </g>
                 )}
               </svg>
             )}

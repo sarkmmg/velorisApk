@@ -316,6 +316,8 @@
     <string name="pin_invalid_error">შეიყვანეთ 4-ციფრა PIN ან დაასკანერეთ ?pairPin QR კოდი.</string>
     <string name="google_email_label">Google ანგარიშის ელ-ფოსტა (Gmail)</string>
     <string name="google_signin_apply">შესვლა / ანგარიშის შეცვლა</string>
+    <string name="google_signin_btn">Google-ით შესვლა</string>
+    <string name="google_switch_account_btn">ანგარიშის შეცვლა</string>
     <string name="google_signout_btn">გამოსვლა</string>
     <string name="link_new_device_btn">მოწყობილობის დამატება</string>
     <string name="trusted_devices_title">სანდო მოწყობილობები</string>

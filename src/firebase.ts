@@ -105,6 +105,20 @@ export async function signOutGoogleAccount(): Promise<void> {
   await signOut(auth);
 }
 
+export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  try {
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    const user = auth.currentUser;
+    if (!user) return null;
+    const token = await user.getIdToken(forceRefresh);
+    return token ? token.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeAuthState(callback: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, callback);
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   buildPairPinUrl,
+  buildRtdbJsonUrl,
   buildRtdbPaths,
   buildShareIntentUrl,
   DEFAULT_QUICK_CONTROLS_ORDER,
@@ -472,5 +473,25 @@ test('isTirePressureLow respects per-VIN tpmsMinBar setting', () => {
   assert.equal(isTirePressureLow(2.8, 2.5), false);
   assert.equal(isTirePressureLow(null, 2.6), false);
 });
+
+test('buildRtdbJsonUrl appends ?auth={idToken} only when a Firebase Auth ID token is present', () => {
+  assert.equal(
+    buildRtdbJsonUrl('/sarkmmg/profile'),
+    'https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia/sarkmmg/profile.json'
+  );
+  assert.equal(
+    buildRtdbJsonUrl('sarkmmg/profile', null),
+    'https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia/sarkmmg/profile.json'
+  );
+  assert.equal(
+    buildRtdbJsonUrl('sarkmmg/profile', '   '),
+    'https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia/sarkmmg/profile.json'
+  );
+  assert.equal(
+    buildRtdbJsonUrl('/sarkmmg/vehicles/5YJ3E1EA1NF000001/telemetry', 'eyJhbGciOiJSUzI1NiJ9.abc+1/2='),
+    'https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia/sarkmmg/vehicles/5YJ3E1EA1NF000001/telemetry.json?auth=eyJhbGciOiJSUzI1NiJ9.abc%2B1%2F2%3D'
+  );
+});
+
 
 

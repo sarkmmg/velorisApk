@@ -182,7 +182,9 @@ fun TeslaKeyApp(
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
     onUpdateTpmsMinBar: (Double) -> Unit,
     onChangePersonalTheme: (String) -> Unit,
-    onSignInGoogleEmail: (String) -> Unit,
+    isSigningInGoogle: Boolean = false,
+    googleAuthError: String? = null,
+    onSignInWithGoogle: () -> Unit,
     onSignOutAccount: () -> Unit,
     onRefreshTrustedDevices: suspend () -> Unit,
     onDisconnectTrustedDevice: suspend (String) -> RtdbWriteResult,
@@ -489,13 +491,19 @@ fun TeslaKeyApp(
                                 selected = effectiveDestination == TeslaKeyDestination.CONNECTION,
                                 onClick = { navigateFromDrawer(TeslaKeyDestination.CONNECTION) },
                                 icon = {
+                                    val drawerBtTint = when {
+                                        isBluetoothEnabled && connectionState == BleConnectionState.CONNECTED && sessionReady -> EmeraldNominal
+                                        isBluetoothEnabled && (connectionState == BleConnectionState.CONNECTING || connectionState == BleConnectionState.SCANNING || connectionState == BleConnectionState.CONNECTED) -> AmberWarning
+                                        else -> TeslaCrimson
+                                    }
                                     Icon(
-                                        imageVector = if (connectionState == BleConnectionState.CONNECTED) {
-                                            Icons.Rounded.BluetoothConnected
-                                        } else {
-                                            Icons.Rounded.Bluetooth
+                                        imageVector = when {
+                                            !isBluetoothEnabled -> Icons.Rounded.BluetoothDisabled
+                                            connectionState == BleConnectionState.CONNECTED -> Icons.Rounded.BluetoothConnected
+                                            else -> Icons.Rounded.Bluetooth
                                         },
-                                        contentDescription = null
+                                        contentDescription = null,
+                                        tint = drawerBtTint
                                     )
                                 },
                                 label = { Text(stringResource(R.string.connection_setup_title), maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -636,19 +644,33 @@ fun TeslaKeyApp(
                                             }
                                         }
                                         if (isVehicleConfirmed) {
+                                            val isBtConnectedReady = isBluetoothEnabled &&
+                                                connectionState == BleConnectionState.CONNECTED &&
+                                                sessionReady
+                                            val isBtConnecting = isBluetoothEnabled && (
+                                                connectionState == BleConnectionState.CONNECTING ||
+                                                connectionState == BleConnectionState.SCANNING ||
+                                                (connectionState == BleConnectionState.CONNECTED && !sessionReady)
+                                            )
                                             val btTint = when {
-                                                !isBluetoothEnabled -> TextSecondary
-                                                connectionState == BleConnectionState.CONNECTED -> EmeraldNominal
-                                                connectionState == BleConnectionState.CONNECTING || connectionState == BleConnectionState.SCANNING -> AmberWarning
-                                                else -> TextSecondary
+                                                isBtConnectedReady -> EmeraldNominal
+                                                isBtConnecting -> AmberWarning
+                                                else -> TeslaCrimson
+                                            }
+                                            val btContainerColor = when {
+                                                isBtConnectedReady -> EmeraldNominal.copy(alpha = 0.14f)
+                                                isBtConnecting -> AmberWarning.copy(alpha = 0.14f)
+                                                else -> TeslaCrimson.copy(alpha = 0.16f)
+                                            }
+                                            val btBorderColor = when {
+                                                isBtConnectedReady -> EmeraldNominal.copy(alpha = 0.50f)
+                                                isBtConnecting -> AmberWarning.copy(alpha = 0.50f)
+                                                else -> TeslaCrimson.copy(alpha = 0.60f)
                                             }
                                             Surface(
-                                                color = if (connectionState == BleConnectionState.CONNECTED) EmeraldNominal.copy(alpha = 0.14f) else SurfaceCard,
+                                                color = btContainerColor,
                                                 shape = RoundedCornerShape(10.dp),
-                                                border = BorderStroke(
-                                                    1.dp,
-                                                    if (connectionState == BleConnectionState.CONNECTED) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder
-                                                ),
+                                                border = BorderStroke(1.dp, btBorderColor),
                                                 modifier = Modifier
                                                     .size(34.dp)
                                                     .clip(RoundedCornerShape(10.dp))
@@ -674,12 +696,12 @@ fun TeslaKeyApp(
                                                 modifier = Modifier
                                                     .size(34.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = !isSyncingTelemetry && activityStage == null) {
+                                                    .clickable(enabled = !isSyncingTelemetry) {
                                                         onSyncTelemetryNow(true)
                                                     }
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
-                                                    if (isSyncingTelemetry || activityStage != null) {
+                                                    if (isSyncingTelemetry) {
                                                         CircularProgressIndicator(
                                                             modifier = Modifier.size(15.dp),
                                                             strokeWidth = 1.8.dp,
@@ -894,7 +916,9 @@ fun TeslaKeyApp(
                                 onSelectAppearance = onSelectAppearance,
                                 onUpdateTpmsMinBar = onUpdateTpmsMinBar,
                                 onChangePersonalTheme = onChangePersonalTheme,
-                                onSignInGoogleEmail = onSignInGoogleEmail,
+                                isSigningInGoogle = isSigningInGoogle,
+                                googleAuthError = googleAuthError,
+                                onSignInWithGoogle = onSignInWithGoogle,
                                 onSignOutAccount = onSignOutAccount,
                                 onRefreshTrustedDevices = onRefreshTrustedDevices,
                                 onDisconnectTrustedDevice = onDisconnectTrustedDevice,

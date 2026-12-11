@@ -23,6 +23,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.teslakey.companion.auth.FirebaseGoogleAuthHelper
+import com.teslakey.companion.auth.GoogleAuthUser
 import com.teslakey.companion.ble.TeslaBleEngine
 import com.teslakey.companion.ble.TeslaBleForegroundService
 import com.teslakey.companion.ble.VinUtils
@@ -60,6 +62,8 @@ class MainActivity : FragmentActivity() {
     private var telemetryError by mutableStateOf<String?>(null)
     private var currentLanguage by mutableStateOf(LocaleHelper.LANG_KA)
     private var showSplash by mutableStateOf(true)
+    private var isSigningInGoogle by mutableStateOf(false)
+    private var googleAuthError by mutableStateOf<String?>(null)
 
     // Sequential onboarding state (only prompts missing permissions once)
     private var onboardingQueue by mutableStateOf<List<OnboardingPermissionStep>>(emptyList())
@@ -122,6 +126,23 @@ class MainActivity : FragmentActivity() {
         refreshSystemFlags()
         initializeOnboardingQueue()
         handleIncomingIntent(intent)
+        FirebaseGoogleAuthHelper.checkPendingAuthResult(
+            context = this,
+            onSuccess = { user -> handleGoogleSignInSuccess(user) },
+            onError = { err ->
+                isSigningInGoogle = false
+                googleAuthError = err
+            }
+        )
+        FirebaseGoogleAuthHelper.syncExistingUser(this) { user ->
+            if (!user.idToken.isNullOrBlank()) {
+                prefsRepository.saveFirebaseIdToken(user.idToken)
+            }
+            if (!bridgeConfig.googleAccountEmail.equals(user.email, ignoreCase = true)) {
+                bridgeConfig = prefsRepository.saveGoogleAccount(user.email, user.displayName)
+                uploader.refreshFromPrefs()
+            }
+        }
 
         setContent {
             LaunchedEffect(Unit) {
@@ -256,13 +277,23 @@ class MainActivity : FragmentActivity() {
                         bridgeConfig = prefsRepository.savePersonalTheme(theme)
                         uploader.syncAccountAndSettings(currentLanguage)
                     },
-                    onSignInGoogleEmail = { email ->
-                        bridgeConfig = prefsRepository.saveGoogleAccount(email)
-                        uploader.refreshFromPrefs()
-                        uploader.syncAccountAndSettings(currentLanguage)
-                        uploader.syncActiveVehicleSettings()
+                    isSigningInGoogle = isSigningInGoogle,
+                    googleAuthError = googleAuthError,
+                    onSignInWithGoogle = {
+                        isSigningInGoogle = true
+                        googleAuthError = null
+                        FirebaseGoogleAuthHelper.startGoogleSignIn(
+                            activity = this,
+                            onSuccess = { user -> handleGoogleSignInSuccess(user) },
+                            onError = { err ->
+                                isSigningInGoogle = false
+                                googleAuthError = err
+                            }
+                        )
                     },
                     onSignOutAccount = {
+                        FirebaseGoogleAuthHelper.signOut(this)
+                        googleAuthError = null
                         bridgeConfig = prefsRepository.signOutAccount()
                         uploader.refreshFromPrefs()
                     },
@@ -651,6 +682,18 @@ class MainActivity : FragmentActivity() {
             )
             startActivity(intent)
         }
+    }
+
+    private fun handleGoogleSignInSuccess(user: GoogleAuthUser) {
+        isSigningInGoogle = false
+        googleAuthError = null
+        if (!user.idToken.isNullOrBlank()) {
+            prefsRepository.saveFirebaseIdToken(user.idToken)
+        }
+        bridgeConfig = prefsRepository.saveGoogleAccount(user.email, user.displayName)
+        uploader.refreshFromPrefs()
+        uploader.syncAccountAndSettings(currentLanguage)
+        uploader.syncActiveVehicleSettings()
     }
 
     private fun openLocationSettings() {

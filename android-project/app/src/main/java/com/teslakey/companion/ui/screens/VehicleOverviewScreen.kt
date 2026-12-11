@@ -76,7 +76,6 @@ import com.teslakey.companion.ui.components.TeslaGridIconTile
 import com.teslakey.companion.ui.components.TeslaHeroVehicleCard
 import com.teslakey.companion.ui.components.TeslaVehicleSchematicCard
 import com.teslakey.companion.ui.components.TrunkIcon
-import com.teslakey.companion.ui.components.VehicleAppearanceSheet
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.components.WindowIcon
 import com.teslakey.companion.ui.theme.EmeraldNominal
@@ -159,19 +158,9 @@ fun VehicleOverviewScreen(
         else -> null
     }
     val modelPreset = VehicleModelPreset.resolve(modelId, vin)
-    var showCustomizeSheet by rememberSaveable { mutableStateOf(false) }
     var quickControlsExpanded by rememberSaveable { mutableStateOf(false) }
     var isReorderMode by rememberSaveable { mutableStateOf(false) }
     val orderedControlIds = SecurePrefsRepository.sanitizeQuickControlsOrder(quickControlsOrder)
-
-    if (showCustomizeSheet) {
-        VehicleAppearanceSheet(
-            selectedModel = modelPreset,
-            selectedPaintHex = paintHex,
-            onSelectAppearance = onSelectAppearance,
-            onDismiss = { showCustomizeSheet = false }
-        )
-    }
 
     Column(
         modifier = Modifier
@@ -220,7 +209,6 @@ fun VehicleOverviewScreen(
             isAsleep = vehicleSnapshot.isAsleep ?: !closureState.isAwake,
             lastUpdatedEpochMs = lastUpdatedEpochMs,
             confirmationState = confirmationState,
-            onOpenCustomize = { showCustomizeSheet = true },
             onOpenCharging = onOpenCharging
         )
 

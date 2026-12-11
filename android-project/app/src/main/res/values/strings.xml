@@ -316,6 +316,8 @@
     <string name="pin_invalid_error">Enter a valid 4-digit PIN or scan a ?pairPin QR code.</string>
     <string name="google_email_label">Google Account Email (Gmail)</string>
     <string name="google_signin_apply">Sign In / Switch Account</string>
+    <string name="google_signin_btn">Sign in with Google</string>
+    <string name="google_switch_account_btn">Switch Account</string>
     <string name="google_signout_btn">Sign Out</string>
     <string name="link_new_device_btn">Link Device</string>
     <string name="trusted_devices_title">Trusted Devices</string>

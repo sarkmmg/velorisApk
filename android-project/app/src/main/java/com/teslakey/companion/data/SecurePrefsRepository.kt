@@ -298,11 +298,25 @@ class SecurePrefsRepository(context: Context) {
         return loadBridgeConfig()
     }
 
+    fun saveFirebaseIdToken(idToken: String?) {
+        val clean = idToken?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(KEY_FIREBASE_ID_TOKEN).apply()
+        } else {
+            prefs.edit().putString(KEY_FIREBASE_ID_TOKEN, clean).apply()
+        }
+    }
+
+    fun getFirebaseIdToken(): String? {
+        return prefs.getString(KEY_FIREBASE_ID_TOKEN, null)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     fun signOutAccount(): BridgeConfig {
         prefs.edit()
             .putString(KEY_GOOGLE_EMAIL, "")
             .putString(KEY_GOOGLE_NAME, "")
             .putString(KEY_LINKED_USER_KEY, "")
+            .remove(KEY_FIREBASE_ID_TOKEN)
             .apply()
         return loadBridgeConfig()
     }
@@ -492,6 +506,7 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_PERSONAL_THEME = "s3xy_personal_theme"
         private const val KEY_GLOBAL_DEFAULT_THEME = "s3xy_global_default_theme"
         private const val KEY_VEHICLES_JSON = "s3xy_vehicles_garage_json"
+        private const val KEY_FIREBASE_ID_TOKEN = "s3xy_firebase_id_token"
 
         private const val LEGACY_PAIR_CODE = "teslamedia_pair_code"
         private const val LEGACY_PAIR_TOKEN = "teslamedia_pair_token"

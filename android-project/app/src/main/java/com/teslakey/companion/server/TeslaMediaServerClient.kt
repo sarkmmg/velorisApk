@@ -1,5 +1,7 @@
 package com.teslakey.companion.server
 
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.auth.FirebaseAuth
 import com.teslakey.companion.data.ActivePairingPin
 import com.teslakey.companion.data.MediaHistoryRecord
 import com.teslakey.companion.data.SecurePrefsRepository
@@ -66,12 +68,25 @@ private data class RtdbVehicleSettingsBody(
     val updatedAt: Long
 )
 
+data class PendingVehicleCommand(
+    val id: String,
+    val command: String,
+    val status: String,
+    val createdAt: Long
+)
+
 @Serializable
 private data class RtdbVehicleCommandBody(
     val command: String,
     val deviceId: String,
     val createdAt: Long,
     val status: String = "sent"
+)
+
+@Serializable
+private data class RtdbCommandExecutedPatchBody(
+    val status: String = "executed",
+    val executedAt: Long
 )
 
 @Serializable
@@ -95,70 +110,133 @@ class TeslaMediaServerClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val authTokenProvider: (forceRefresh: Boolean) -> String? = { forceRefresh ->
+        fetchFirebaseAuthIdToken(forceRefresh)
+    }
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private fun rtdbUrl(path: String): String {
+    internal fun rtdbUrl(path: String, authToken: String? = null): String {
         val cleanPath = path.trimStart('/')
-        return "${RTDB_BASE_URL}/$cleanPath.json"
+        val base = "$RTDB_BASE_URL/$cleanPath.json"
+        val token = authToken?.trim().orEmpty()
+        return if (token.isNotEmpty()) {
+            "$base?auth=${URLEncoder.encode(token, StandardCharsets.UTF_8.name())}"
+        } else {
+            base
+        }
+    }
+
+    private fun resolveAuthToken(forceRefresh: Boolean): String? {
+        return runCatching { authTokenProvider(forceRefresh) }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
 
     private fun putJson(path: String, bodyJson: String): RtdbWriteResult {
-        val request = Request.Builder()
-            .url(rtdbUrl(path))
-            .put(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .build()
-        return executeWrite(request)
+        return executeWriteWithAuthRetry(path) { url ->
+            Request.Builder()
+                .url(url)
+                .put(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .build()
+        }
     }
 
     private fun patchJson(path: String, bodyJson: String): RtdbWriteResult {
-        val request = Request.Builder()
-            .url(rtdbUrl(path))
-            .patch(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .build()
-        return executeWrite(request)
+        return executeWriteWithAuthRetry(path) { url ->
+            Request.Builder()
+                .url(url)
+                .patch(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .build()
+        }
     }
 
     private fun deletePath(path: String): RtdbWriteResult {
-        val request = Request.Builder()
-            .url(rtdbUrl(path))
-            .delete()
-            .header("Accept", "application/json")
-            .build()
-        return executeWrite(request)
+        return executeWriteWithAuthRetry(path) { url ->
+            Request.Builder()
+                .url(url)
+                .delete()
+                .header("Accept", "application/json")
+                .build()
+        }
     }
 
     private fun getRaw(path: String): String? {
-        val request = Request.Builder()
-            .url(rtdbUrl(path))
+        val initialToken = resolveAuthToken(forceRefresh = false)
+        val initialRequest = Request.Builder()
+            .url(rtdbUrl(path, initialToken))
             .get()
             .header("Accept", "application/json")
             .build()
         return try {
-            httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                resp.body?.string()
+            var retryWithFreshToken = false
+            val firstBody = httpClient.newCall(initialRequest).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    return resp.body?.string()
+                }
+                if (resp.code == 401) {
+                    retryWithFreshToken = true
+                }
+                null
             }
+            if (retryWithFreshToken) {
+                val refreshedToken = resolveAuthToken(forceRefresh = true)
+                if (!refreshedToken.isNullOrEmpty() && refreshedToken != initialToken) {
+                    val retryRequest = Request.Builder()
+                        .url(rtdbUrl(path, refreshedToken))
+                        .get()
+                        .header("Accept", "application/json")
+                        .build()
+                    return httpClient.newCall(retryRequest).execute().use { resp ->
+                        if (!resp.isSuccessful) return null
+                        resp.body?.string()
+                    }
+                }
+            }
+            firstBody
         } catch (_: IOException) {
             null
         }
     }
 
-    private fun executeWrite(request: Request): RtdbWriteResult {
+    private fun executeWriteWithAuthRetry(
+        path: String,
+        requestFactory: (url: String) -> Request
+    ): RtdbWriteResult {
+        val initialToken = resolveAuthToken(forceRefresh = false)
         return try {
-            httpClient.newCall(request).execute().use { response ->
+            var shouldRetry401 = false
+            val firstResult = httpClient.newCall(requestFactory(rtdbUrl(path, initialToken))).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (response.isSuccessful) {
                     RtdbWriteResult.Success
                 } else {
+                    if (response.code == 401) {
+                        shouldRetry401 = true
+                    }
                     RtdbWriteResult.Error(extractErrorMessage(rawBody) ?: "HTTP ${response.code}")
                 }
             }
+            if (shouldRetry401) {
+                val refreshedToken = resolveAuthToken(forceRefresh = true)
+                if (!refreshedToken.isNullOrEmpty() && refreshedToken != initialToken) {
+                    return httpClient.newCall(requestFactory(rtdbUrl(path, refreshedToken))).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        if (response.isSuccessful) {
+                            RtdbWriteResult.Success
+                        } else {
+                            RtdbWriteResult.Error(extractErrorMessage(rawBody) ?: "HTTP ${response.code}")
+                        }
+                    }
+                }
+            }
+            firstResult
         } catch (e: IOException) {
             RtdbWriteResult.Error(e.message ?: "Network error")
         }
@@ -275,6 +353,41 @@ class TeslaMediaServerClient(
         putJson("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/commands/$cmdId", body)
     }
 
+    suspend fun fetchPendingVehicleCommands(
+        userKey: String,
+        vin: String,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): List<PendingVehicleCommand> = withContext(Dispatchers.IO) {
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (userKey.isBlank() || cleanVin.isEmpty()) return@withContext emptyList()
+        val raw = getRaw("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/commands")
+        parsePendingCommandsJson(raw, nowEpochMs = nowEpochMs)
+    }
+
+    suspend fun markVehicleCommandExecuted(
+        userKey: String,
+        vin: String,
+        commandId: String,
+        executedAt: Long = System.currentTimeMillis()
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        val cleanCmdId = commandId.trim()
+        if (userKey.isBlank() || cleanVin.isEmpty() || cleanCmdId.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing command path parameters")
+        }
+        val body = json.encodeToString(
+            RtdbCommandExecutedPatchBody.serializer(),
+            RtdbCommandExecutedPatchBody(
+                status = "executed",
+                executedAt = executedAt
+            )
+        )
+        patchJson(
+            "${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/commands/${encodeSegment(cleanCmdId)}",
+            body
+        )
+    }
+
     suspend fun createPairingPin(
         userKey: String,
         carBrowserBaseUrl: String = SERVER_BASE
@@ -362,9 +475,68 @@ class TeslaMediaServerClient(
         const val SERVER_BASE = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL
         const val RTDB_BASE_URL = SecurePrefsRepository.RTDB_BASE_URL
         const val PAIRING_PIN_TTL_MS = 5 * 60 * 1000L
+        const val PENDING_COMMAND_MAX_AGE_MS = 30_000L
+        private const val MAX_FUTURE_CLOCK_SKEW_MS = 60_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val PIN_REGEX = Regex("^\\d{4}$")
         private val secureRandom = SecureRandom()
+        private val parserJson = Json { ignoreUnknownKeys = true }
+
+        fun parsePendingCommandsJson(
+            rawJson: String?,
+            nowEpochMs: Long = System.currentTimeMillis(),
+            maxAgeMs: Long = PENDING_COMMAND_MAX_AGE_MS
+        ): List<PendingVehicleCommand> {
+            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return emptyList()
+            val rootObj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return emptyList()
+            return rootObj.entries.mapNotNull { (entryKey, element) ->
+                val obj = runCatching { element.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val status = obj["status"]?.jsonPrimitive?.content?.trim().orEmpty()
+                if (!status.equals("pending", ignoreCase = true)) return@mapNotNull null
+                val command = obj["command"]?.jsonPrimitive?.content?.trim().orEmpty()
+                if (command.isEmpty()) return@mapNotNull null
+                val createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+                if (createdAt <= 0L) return@mapNotNull null
+                val ageMs = nowEpochMs - createdAt
+                if (ageMs > maxAgeMs || ageMs < -MAX_FUTURE_CLOCK_SKEW_MS) return@mapNotNull null
+                PendingVehicleCommand(
+                    id = entryKey,
+                    command = command,
+                    status = status,
+                    createdAt = createdAt
+                )
+            }.sortedBy { it.createdAt }
+        }
+
+        fun resolveRemoteBleCommandId(
+            remoteCommand: String,
+            isLocked: Boolean,
+            isClimateOn: Boolean,
+            isTrunkOpen: Boolean,
+            isChargePortOpen: Boolean
+        ): String? = when (remoteCommand.trim().lowercase(java.util.Locale.US)) {
+            "toggle_lock" -> if (isLocked) "unlock" else "lock"
+            "lock" -> "lock"
+            "unlock" -> "unlock"
+            "toggle_climate" -> if (isClimateOn) "climate-off" else "climate-on"
+            "open_frunk" -> "frunk-open"
+            "toggle_trunk" -> if (isTrunkOpen) "trunk-close" else "trunk-open"
+            "toggle_charge_port" -> if (isChargePortOpen) "charge-port-close" else "charge-port-open"
+            else -> null
+        }
+
+        /**
+         * Resolves the current Firebase Auth ID token (`FirebaseAuth.getInstance().currentUser.getIdToken(...)`)
+         * when Firebase Auth is initialized and signed in.
+         */
+        fun fetchFirebaseAuthIdToken(forceRefresh: Boolean = false): String? {
+            return runCatching {
+                val currentUser = FirebaseAuth.getInstance().currentUser ?: return null
+                val tokenResult = Tasks.await(currentUser.getIdToken(forceRefresh), 5L, TimeUnit.SECONDS)
+                tokenResult?.token?.trim()?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }
 
         fun generatePairingPin(): String {
             val number = secureRandom.nextInt(10000)

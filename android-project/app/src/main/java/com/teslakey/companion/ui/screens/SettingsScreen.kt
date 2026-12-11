@@ -17,9 +17,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -84,7 +86,9 @@ fun SettingsScreen(
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
     onUpdateTpmsMinBar: (Double) -> Unit,
     onChangePersonalTheme: (String) -> Unit,
-    onSignInGoogleEmail: (String) -> Unit,
+    isSigningInGoogle: Boolean = false,
+    googleAuthError: String? = null,
+    onSignInWithGoogle: () -> Unit,
     onSignOutAccount: () -> Unit,
     onRefreshTrustedDevices: suspend () -> Unit,
     onDisconnectTrustedDevice: suspend (String) -> RtdbWriteResult,
@@ -102,7 +106,6 @@ fun SettingsScreen(
     var vehicleId by remember(config.vehicleId) { mutableStateOf(config.vehicleId) }
     var vin by remember(config.vin) { mutableStateOf(config.vin) }
     var serverBaseUrl by remember(config.serverBaseUrl) { mutableStateOf(config.serverBaseUrl) }
-    var googleEmailInput by remember(config.googleAccountEmail) { mutableStateOf(config.googleAccountEmail) }
     var tpmsSliderValue by remember(config.vin, config.tpmsMinBar) { mutableFloatStateOf(config.tpmsMinBar.toFloat()) }
     var requireBiometric by remember(config.requireBiometricConfirmation) { mutableStateOf(config.requireBiometricConfirmation) }
     var cacheCleared by remember { mutableStateOf(false) }
@@ -186,39 +189,74 @@ fun SettingsScreen(
                     color = S3xyCyan
                 )
 
-                OutlinedTextField(
-                    value = googleEmailInput,
-                    onValueChange = { googleEmailInput = it },
-                    label = { Text(stringResource(R.string.google_email_label)) },
-                    placeholder = { Text("name@gmail.com") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (config.googleAccountEmail.isNotBlank()) {
+                    Text(
+                        text = config.googleAccountEmail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.rtdb_guest_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+
+                if (!googleAuthError.isNullOrBlank()) {
+                    Surface(
+                        color = TeslaCrimson.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = googleAuthError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = {
-                            if (googleEmailInput.contains("@")) {
-                                onSignInGoogleEmail(googleEmailInput.trim())
-                            }
-                        },
-                        enabled = googleEmailInput.contains("@"),
+                        onClick = onSignInWithGoogle,
+                        enabled = !isSigningInGoogle,
                         colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f).height(42.dp)
                     ) {
-                        Text(stringResource(R.string.google_signin_apply), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (isSigningInGoogle) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = TextPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Login,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (config.googleAccountEmail.isNotBlank()) R.string.google_switch_account_btn
+                                    else R.string.google_signin_btn
+                                ),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
                     }
                     if (config.googleAccountEmail.isNotBlank() || config.linkedUserKey.isNotBlank()) {
                         OutlinedButton(
-                            onClick = {
-                                googleEmailInput = ""
-                                onSignOutAccount()
-                            },
+                            onClick = onSignOutAccount,
+                            enabled = !isSigningInGoogle,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.height(42.dp)
                         ) {

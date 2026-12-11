@@ -348,9 +348,17 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
         <div className="w-16 h-4 rounded-full bg-zinc-900 border border-zinc-800" />
         <div className="flex items-center gap-1.5">
           {bluetoothEnabled ? (
-            <Bluetooth className="w-3 h-3 text-zinc-300" />
+            <Bluetooth
+              className={`w-3 h-3 ${
+                bleConnected
+                  ? 'text-emerald-400'
+                  : bleScanning
+                  ? 'text-amber-400'
+                  : 'text-red-500'
+              }`}
+            />
           ) : (
-            <BluetoothOff className="w-3 h-3 text-amber-400" />
+            <BluetoothOff className="w-3 h-3 text-red-500" />
           )}
           <span className={`tabular-nums ${lowBattery ? 'text-red-400 font-bold' : ''}`}>
             {telemetry.battery ?? 78}%
@@ -399,28 +407,44 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => onSelectScreen('chargers')}
-            aria-label={t.tabChargersGe}
-            className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
-              activeScreen === 'chargers' || lowBattery
-                ? 'border-emerald-500/50 bg-emerald-950/35 text-emerald-300'
-                : 'border-zinc-800 bg-[#121216] text-zinc-300 hover:border-zinc-600'
-            }`}
-          >
-            <MapPin className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
             onClick={() => onSelectScreen('qr_pair')}
             aria-label={t.navQrPair}
             className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
               isCurrentTrusted
-                ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
-                : 'border-zinc-800 bg-[#121216] text-zinc-300 hover:border-zinc-600'
+                ? 'border-cyan-500/40 bg-cyan-950/30 text-cyan-300'
+                : 'border-zinc-800 bg-[#121216] text-cyan-300 hover:border-zinc-600'
             }`}
           >
             <QrCode className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectScreen('ble_key')}
+            aria-label={t.navBleKey}
+            data-testid="topbar-bluetooth-btn"
+            data-bt-status={
+              !bluetoothEnabled
+                ? 'off'
+                : bleConnected
+                ? 'connected'
+                : bleScanning
+                ? 'connecting'
+                : 'disconnected'
+            }
+            className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
+              bluetoothEnabled && bleConnected
+                ? 'border-emerald-500/50 bg-emerald-950/35 text-emerald-400'
+                : bluetoothEnabled && bleScanning
+                ? 'border-amber-500/50 bg-amber-950/35 text-amber-400'
+                : 'border-red-500/60 bg-red-950/40 text-red-500'
+            }`}
+          >
+            {bluetoothEnabled ? (
+              <Bluetooth className="w-3.5 h-3.5" />
+            ) : (
+              <BluetoothOff className="w-3.5 h-3.5" />
+            )}
           </button>
 
           <button
