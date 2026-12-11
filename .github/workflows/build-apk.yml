@@ -29,10 +29,14 @@ jobs:
         run: |
           if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
+            ./gradlew assembleDebug signingReport --no-daemon --stacktrace
           else
-            gradle assembleDebug --no-daemon --stacktrace
+            gradle assembleDebug signingReport --no-daemon --stacktrace
           fi
+
+      - name: Print Debug SHA-1 Fingerprint
+        run: |
+          keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
 
       - name: Prepare APK file
         run: |
@@ -58,7 +62,3 @@ jobs:
           body: ავტომატურად აწყობილი S3XY Drive Android APK. დააჭირე ქვემოთ S3XY-Drive.apk-ს ჩამოსატვირთად.
           files: S3XY-Drive.apk
           make_latest: true
-
-      - name: Print Debug SHA-1 Fingerprint
-        run: |
-          keytool -printcert -jarfile S3XY-Drive.apk | grep -iE "sha-?1" || true
