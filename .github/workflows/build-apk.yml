@@ -58,3 +58,7 @@ jobs:
           body: ავტომატურად აწყობილი S3XY Drive Android APK. დააჭირე ქვემოთ S3XY-Drive.apk-ს ჩამოსატვირთად.
           files: S3XY-Drive.apk
           make_latest: true
+
+      - name: Print Debug SHA-1 Fingerprint
+        run: |
+          keytool -printcert -jarfile S3XY-Drive.apk | grep "SHA1:"
