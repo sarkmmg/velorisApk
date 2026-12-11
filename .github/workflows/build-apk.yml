@@ -61,4 +61,4 @@ jobs:
 
       - name: Print Debug SHA-1 Fingerprint
         run: |
-          keytool -printcert -jarfile S3XY-Drive.apk | grep "SHA1:"
+          keytool -printcert -jarfile S3XY-Drive.apk | grep -iE "sha-?1" || true
