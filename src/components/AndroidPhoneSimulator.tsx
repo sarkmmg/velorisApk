@@ -121,8 +121,7 @@ export interface AndroidPhoneSimulatorProps {
   onToggleSentry: () => void;
   onToggleSleep: () => void;
   onUpdateUserLocation: (point: LatLngPoint) => void;
-  onGeneratePin: () => Promise<void>;
-  onRedeemPin: (pin: string) => Promise<{ ok: boolean; error?: string }>;
+  onLinkByQrOrCode: (rawInput: string) => Promise<{ ok: boolean; error?: string }>;
   onDisconnectTrustedDevice: (deviceId: string) => void;
   onSendNow: () => void;
   onWipeReset: () => void;
@@ -193,8 +192,7 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
   onToggleSentry,
   onToggleSleep,
   onUpdateUserLocation,
-  onGeneratePin,
-  onRedeemPin,
+  onLinkByQrOrCode,
   onDisconnectTrustedDevice,
   onSendNow,
   onWipeReset,
@@ -221,9 +219,9 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
   const model = TESLA_MODELS.find((m) => m.id === simState.modelId) ?? TESLA_MODELS[0];
   const paint = TESLA_PAINTS.find((p) => p.id === simState.paintId) ?? TESLA_PAINTS[0];
   const lowBattery = isLowBatteryWarning(telemetry.battery);
-  const isCurrentTrusted = simState.trustedDevices.some(
-    (d) => d.deviceId === simState.deviceId && d.trusted
-  );
+  const isLinked =
+    Boolean(simState.googleAccount || simState.linkedUserKey) &&
+    !simState.userKey.startsWith('guest_');
   const isClassic = effectiveTheme === 'classic';
 
   const handleProtectedAction = (cmd: 'unlock' | 'trunk' | 'frunk') => {
@@ -309,7 +307,7 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
           id: 'qr_pair',
           label: t.navQrPair,
           icon: <QrCode className="w-4 h-4" />,
-          badge: isCurrentTrusted ? 'PIN' : undefined,
+          badge: isLinked ? 'QR' : undefined,
         },
         { id: 'media', label: t.tabMedia, icon: <Globe className="w-4 h-4" /> },
       ],
@@ -410,7 +408,7 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
             onClick={() => onSelectScreen('qr_pair')}
             aria-label={t.navQrPair}
             className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
-              isCurrentTrusted
+              isLinked
                 ? 'border-cyan-500/40 bg-cyan-950/30 text-cyan-300'
                 : 'border-zinc-800 bg-[#121216] text-cyan-300 hover:border-zinc-600'
             }`}
@@ -570,17 +568,12 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
             {activeScreen === 'qr_pair' && (
               <QrPairTab
                 locale={locale}
+                isLinked={isLinked}
                 userKey={simState.userKey}
-                deviceId={simState.deviceId}
-                isCurrentDeviceTrusted={isCurrentTrusted}
-                activePin={simState.activePin}
-                nowMs={nowMs}
                 googleAccount={simState.googleAccount}
                 authBusy={authBusy}
-                onGeneratePin={onGeneratePin}
-                onRedeemPin={onRedeemPin}
+                onLinkByQrOrCode={onLinkByQrOrCode}
                 onSignInGoogle={onSignInGoogle}
-                onQuickSignInAccount={onQuickSignInAccount}
                 onSignOutGoogle={onSignOutGoogle}
               />
             )}

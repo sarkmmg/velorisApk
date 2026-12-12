@@ -82,12 +82,11 @@ import com.teslakey.companion.ble.CommandConfirmationState
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
 import com.teslakey.companion.ble.VehicleClosureState
-import com.teslakey.companion.data.ActivePairingPin
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
-import com.teslakey.companion.server.PinRedeemResult
+import com.teslakey.companion.server.PairLinkResult
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
@@ -211,8 +210,7 @@ fun TeslaKeyApp(
     onExecuteBleCommand: (String, Map<String, String>) -> Unit,
     onTogglePassivePhoneKey: (Boolean) -> Unit,
     onSyncTelemetryNow: (Boolean) -> Unit,
-    onGeneratePairingPin: suspend () -> Pair<ActivePairingPin?, String?>,
-    onRedeemPinOrQr: suspend (String) -> PinRedeemResult,
+    onLinkByQrOrCode: suspend (String) -> PairLinkResult,
     onToggleUploadTelemetry: (Boolean) -> Unit,
     onSendNow: () -> Unit,
     onSaveConfig: (BridgeConfig) -> Unit,
@@ -866,14 +864,17 @@ fun TeslaKeyApp(
                                 onSyncNow = onSyncTelemetryNow
                             )
                             TeslaKeyDestination.QR_PAIR -> QrPairingScreen(
-                                uploadState = uploadState,
+                                isLinked = config.isLinked,
                                 userKey = config.userKey,
                                 googleAccountEmail = config.googleAccountEmail,
+                                isSigningInGoogle = isSigningInGoogle,
+                                googleAuthError = googleAuthError,
                                 hasCameraPermission = hasCameraPermission,
                                 onRequestCameraPermission = onRequestCameraPermission,
                                 onOpenAppSettings = onOpenAppSettings,
-                                onGeneratePairingPin = onGeneratePairingPin,
-                                onRedeemPinOrQr = onRedeemPinOrQr,
+                                onLinkByQrOrCode = onLinkByQrOrCode,
+                                onSignInWithGoogle = onSignInWithGoogle,
+                                onSignOutAccount = onSignOutAccount,
                                 onOpenSettings = { onSelectDestination(TeslaKeyDestination.SETTINGS) }
                             )
                             TeslaKeyDestination.WEBSHELL -> WebShellScreen(

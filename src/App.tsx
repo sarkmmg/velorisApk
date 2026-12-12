@@ -2,21 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { AppLocale, STRINGS } from './lib/i18n';
 import {
+  ADMIN_USER_KEY,
   AppThemeMode,
-  buildPairPinUrl,
   buildRtdbPaths,
+  computePairCode,
   DEFAULT_QUICK_CONTROLS_ORDER,
   DEFAULT_TPMS_MIN_BAR,
   deriveUserKey,
   encodeBleFrame,
   fragmentForMtu,
-  generatePairingPin,
   isAdminUserKey,
   isLowBatteryWarning,
   isValidVin,
   LatLngPoint,
   normalizeServerBaseUrl,
-  parsePairPinInput,
+  parsePairingInput,
   QuickControlId,
   sanitizeQuickControlsOrder,
   TESLA_BLE_UUIDS,
@@ -28,15 +28,15 @@ import {
   vinToBleLocalName,
 } from './lib/teslaProtocol';
 import {
-  createRtdbPairingPin,
   fetchRtdbGlobalDefaultTheme,
   fetchRtdbTrustedDevices,
+  lookupRtdbPairCode,
   pushRtdbVehicleCommand,
-  redeemRtdbPairingPin,
   registerRtdbTrustedDevice,
   removeRtdbTrustedDevice,
   RtdbRequestResult,
   syncRtdbMediaHistory,
+  syncRtdbPairIndexAndAccountCode,
   syncRtdbProfile,
   syncRtdbUserSettings,
   syncRtdbVehicleSettings,
@@ -74,10 +74,18 @@ type WorkspaceMode = 'simulator' | 'code' | 'protocol';
 const INITIAL_VIN = '5YJ3E1EA1NF000001';
 const STORAGE_DEVICE_ID_KEY = 's3xy_permanent_device_id_v2';
 const STORAGE_LINKED_USER_KEY = 's3xy_linked_user_key_v2';
+const STORAGE_SIGNED_OUT_KEY = 's3xy_preview_signed_out_v1';
 const STORAGE_QUICK_ORDER_KEY = 's3xy_quick_controls_order_v1';
 const STORAGE_SERVER_URL_KEY = 's3xy_server_base_url_v1';
 const STORAGE_PERSONAL_THEME_KEY = 's3xy_personal_theme_v2';
 const STORAGE_VEHICLES_KEY = 's3xy_vehicles_garage_v2';
+
+const DEFAULT_PREVIEW_GOOGLE_ACCOUNT = {
+  uid: `google_${ADMIN_USER_KEY}`,
+  email: 'sarkmmg@gmail.com',
+  displayName: 'sarkmmg',
+  photoURL: null,
+};
 
 function loadOrCreateDeviceId(): string {
   try {
@@ -96,9 +104,17 @@ function loadOrCreateDeviceId(): string {
 function loadLinkedUserKey(): string | null {
   try {
     const raw = localStorage.getItem(STORAGE_LINKED_USER_KEY);
-    return raw && raw.trim() ? raw.trim() : null;
+    return raw && raw.trim() ? raw.trim().toLowerCase() : null;
   } catch {
     return null;
+  }
+}
+
+function loadSignedOutFlag(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_SIGNED_OUT_KEY) === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -161,7 +177,14 @@ function loadCachedVehicles(): VehicleGarageEntry[] {
 function createInitialState(): SimulatorState {
   const deviceId = loadOrCreateDeviceId();
   const linkedUserKey = loadLinkedUserKey();
-  const userKey = linkedUserKey || deriveUserKey(null, deviceId);
+  const signedOut = loadSignedOutFlag();
+
+  // Preview defaults to signed-in `sarkmmg` unless user explicitly logged out into Guest mode
+  const googleAccount = !signedOut && !linkedUserKey ? DEFAULT_PREVIEW_GOOGLE_ACCOUNT : null;
+  const userKey = googleAccount
+    ? deriveUserKey(googleAccount.email, deviceId)
+    : linkedUserKey || deriveUserKey(null, deviceId);
+
   const vehicles = loadCachedVehicles();
   const active = vehicles[0];
   const now = Date.now();
@@ -180,7 +203,7 @@ function createInitialState(): SimulatorState {
     vin: active.vin,
     serverBaseUrl: loadCachedServerUrl(),
     quickControlsOrder: loadCachedQuickOrder(),
-    googleAccount: null,
+    googleAccount,
     trustedDevices: [
       {
         deviceId,
@@ -189,7 +212,6 @@ function createInitialState(): SimulatorState {
         lastSeen: now,
       },
     ],
-    activePin: null,
     mediaHistory: [
       {
         id: 'hist-1',
@@ -415,9 +437,15 @@ export default function App() {
       tpmsMinBar: stateSnap.tpmsMinBar,
     });
     appendRtdbLog(vehSettingsRes, `VIN=${stateSnap.vin} tpmsMin=${stateSnap.tpmsMinBar}bar`);
+
+    // Sync permanent deterministic 6-digit pairCode to _pairIndex/{pairCode} and {userKey}/account/pairCode
+    if (!nextUserKey.startsWith('guest_')) {
+      const pairRes = await syncRtdbPairIndexAndAccountCode(nextUserKey, email);
+      appendRtdbLog(pairRes.indexResult, `pairCode=${pairRes.pairCode} -> ${nextUserKey}`);
+    }
   };
 
-  // Bootstrap global default theme + check ?pairPin= query param on mount
+  // Bootstrap global default theme + check ?pairKey= query param on mount (Guest only)
   useEffect(() => {
     let active = true;
     (async () => {
@@ -432,35 +460,36 @@ export default function App() {
         );
       }
 
-      // Auto-redeem ?pairPin=XXXX direct link when opened from QR code
-      if (typeof window !== 'undefined' && window.location.search) {
-        const pinFromUrl = parsePairPinInput(window.location.href);
-        if (pinFromUrl) {
-          const redeemed = await redeemRtdbPairingPin(pinFromUrl);
-          if (active && redeemed.ok && redeemed.userKey) {
-            const targetKey = redeemed.userKey;
-            try {
-              localStorage.setItem(STORAGE_LINKED_USER_KEY, targetKey);
-            } catch {
-              // Ignore
-            }
-            setSimState((prev) => ({
-              ...prev,
-              linkedUserKey: targetKey,
-              userKey: targetKey,
-            }));
-            appendRtdbLog(redeemed.result, `1-tap linked via ?pairPin=${pinFromUrl} -> ${targetKey}`);
-            void syncUserNamespaceBootstrap(targetKey, null, {
-              ...simStateRef.current,
-              userKey: targetKey,
-            });
-            try {
-              const cleaned = new URL(window.location.href);
-              cleaned.searchParams.delete('pairPin');
-              window.history.replaceState({}, '', cleaned.toString());
-            } catch {
-              // Ignore history errors
-            }
+      // If Guest opens a permanent ?pairKey={userKey} direct link, link immediately into State A
+      const snap = simStateRef.current;
+      const alreadyLinked =
+        Boolean(snap.googleAccount || snap.linkedUserKey) && !snap.userKey.startsWith('guest_');
+      if (!alreadyLinked && typeof window !== 'undefined' && window.location.search) {
+        const parsed = parsePairingInput(window.location.href);
+        if (parsed?.type === 'pairKey' && active) {
+          const targetKey = parsed.userKey;
+          try {
+            localStorage.setItem(STORAGE_LINKED_USER_KEY, targetKey);
+            localStorage.removeItem(STORAGE_SIGNED_OUT_KEY);
+          } catch {
+            // Ignore
+          }
+          setSimState((prev) => ({
+            ...prev,
+            linkedUserKey: targetKey,
+            userKey: targetKey,
+          }));
+          void syncUserNamespaceBootstrap(targetKey, null, {
+            ...simStateRef.current,
+            userKey: targetKey,
+            linkedUserKey: targetKey,
+          });
+          try {
+            const cleaned = new URL(window.location.href);
+            cleaned.searchParams.delete('pairKey');
+            window.history.replaceState({}, '', cleaned.toString());
+          } catch {
+            // Ignore history errors
           }
         }
       }
@@ -771,6 +800,7 @@ export default function App() {
     };
     try {
       localStorage.removeItem(STORAGE_LINKED_USER_KEY);
+      localStorage.removeItem(STORAGE_SIGNED_OUT_KEY);
     } catch {
       // Ignore
     }
@@ -802,6 +832,12 @@ export default function App() {
         displayName: user.displayName,
         photoURL: user.photoURL,
       };
+      try {
+        localStorage.removeItem(STORAGE_LINKED_USER_KEY);
+        localStorage.removeItem(STORAGE_SIGNED_OUT_KEY);
+      } catch {
+        // Ignore
+      }
       setSimState((prev) => ({
         ...prev,
         googleAccount: accountObj,
@@ -813,8 +849,12 @@ export default function App() {
         googleAccount: accountObj,
         userKey: derivedKey,
       });
-    } catch {
-      // Popup closed or blocked in preview iframe
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      // If browser popup is blocked/unsupported in embedded Preview iframe, sign into preview account cleanly
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        handleQuickSignInAccount('sarkmmg@gmail.com', 'sarkmmg');
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -828,6 +868,7 @@ export default function App() {
     }
     try {
       localStorage.removeItem(STORAGE_LINKED_USER_KEY);
+      localStorage.setItem(STORAGE_SIGNED_OUT_KEY, '1');
     } catch {
       // Ignore
     }
@@ -837,7 +878,6 @@ export default function App() {
       googleAccount: null,
       linkedUserKey: null,
       userKey: guestKey,
-      activePin: null,
       trustedDevices: [
         {
           deviceId: prev.deviceId,
@@ -850,69 +890,71 @@ export default function App() {
     setTelemetry((prev) => ({ ...prev, account: null }));
   };
 
-  // Generate 4-digit one-time PIN stored at /teslamedia/_pairingPins/{pin} with 5-min TTL + QR ?pairPin={pin}
-  const handleGeneratePin = async () => {
-    const snap = simStateRef.current;
-    const pin = generatePairingPin();
-    const { record, result } = await createRtdbPairingPin(pin, snap.userKey);
-    const baseForQr =
-      typeof window !== 'undefined' && window.location.origin.startsWith('http')
-        ? window.location.origin
-        : snap.serverBaseUrl;
-    const directUrl = buildPairPinUrl(baseForQr, pin);
-    setSimState((prev) => ({
-      ...prev,
-      activePin: {
-        pin: record.pin,
-        userKey: record.userKey,
-        expiresAt: record.expiresAt,
-        directUrl,
-      },
-    }));
-    appendRtdbLog(result, `PIN=${pin} userKey=${snap.userKey} TTL=5m`);
-  };
-
-  // Redeem 4-digit PIN (or ?pairPin= URL) -> link namespace + register trusted device permanently
-  const handleRedeemPin = async (pin: string): Promise<{ ok: boolean; error?: string }> => {
-    const redeemed = await redeemRtdbPairingPin(pin);
-    if (!redeemed.ok || !redeemed.userKey) {
-      appendRtdbLog(redeemed.result, `PIN ${pin} rejected (${redeemed.reason ?? 'invalid'})`);
-      return {
-        ok: false,
-        error: redeemed.reason === 'expired' ? t.qrExpiredError : t.qrInvalidError,
-      };
+  // Guest pairing via permanent ?pairKey={userKey} QR scan OR deterministic 6-digit code (/teslamedia/_pairIndex/{code})
+  const handleLinkByQrOrCode = async (rawInput: string): Promise<{ ok: boolean; error?: string }> => {
+    const parsed = parsePairingInput(rawInput);
+    if (!parsed) {
+      return { ok: false, error: t.qrInvalidError };
     }
 
-    const targetKey = redeemed.userKey;
-    const linkedBrowserId = `tesla_browser_${pin}`;
-    const newDevice: TrustedDevice = {
-      deviceId: linkedBrowserId,
-      label: `Tesla Car Browser (${pin})`,
+    let targetKey: string | null = null;
+    let resolvedEmail: string | null = null;
+
+    if (parsed.type === 'pairKey') {
+      targetKey = parsed.userKey;
+    } else {
+      const lookup = await lookupRtdbPairCode(parsed.code);
+      appendRtdbLog(
+        lookup.result,
+        lookup.ok && lookup.userKey
+          ? `_pairIndex/${parsed.code} -> ${lookup.userKey}`
+          : `_pairIndex/${parsed.code} not found`
+      );
+      if (!lookup.ok || !lookup.userKey) {
+        return { ok: false, error: t.qrCodeNotFoundError };
+      }
+      targetKey = lookup.userKey;
+      resolvedEmail = lookup.email ?? null;
+    }
+
+    const snap = simStateRef.current;
+    const selfDevice: TrustedDevice = {
+      deviceId: snap.deviceId,
+      label: snap.deviceLabel,
       trusted: true,
       lastSeen: Date.now(),
     };
 
     try {
       localStorage.setItem(STORAGE_LINKED_USER_KEY, targetKey);
+      localStorage.removeItem(STORAGE_SIGNED_OUT_KEY);
     } catch {
       // Ignore
     }
 
-    const devRes = await registerRtdbTrustedDevice(targetKey, newDevice);
-    appendRtdbLog(devRes, `trusted ${newDevice.deviceId} via PIN ${pin}`);
+    const devRes = await registerRtdbTrustedDevice(targetKey, selfDevice);
+    appendRtdbLog(
+      devRes,
+      `linked ${selfDevice.deviceId} -> ${targetKey} (code ${computePairCode(targetKey)})`
+    );
 
     setSimState((prev) => {
       const nextDevices = [
-        ...prev.trustedDevices.filter((d) => d.deviceId !== newDevice.deviceId),
-        newDevice,
+        ...prev.trustedDevices.filter((d) => d.deviceId !== selfDevice.deviceId),
+        selfDevice,
       ];
       return {
         ...prev,
-        userKey: targetKey,
-        linkedUserKey: prev.googleAccount ? null : targetKey,
-        activePin: null,
+        userKey: targetKey!,
+        linkedUserKey: targetKey!,
         trustedDevices: nextDevices,
       };
+    });
+
+    void syncUserNamespaceBootstrap(targetKey, resolvedEmail, {
+      ...snap,
+      userKey: targetKey,
+      linkedUserKey: targetKey,
     });
 
     return { ok: true };
@@ -1639,8 +1681,7 @@ export default function App() {
                   updateTelemetryAndUpload((prev) => ({ ...prev, asleep: !prev.asleep }))
                 }
                 onUpdateUserLocation={handleUpdateUserLocation}
-                onGeneratePin={handleGeneratePin}
-                onRedeemPin={handleRedeemPin}
+                onLinkByQrOrCode={handleLinkByQrOrCode}
                 onDisconnectTrustedDevice={handleDisconnectTrustedDevice}
                 onSendNow={handleSendNow}
                 onWipeReset={handleWipeReset}

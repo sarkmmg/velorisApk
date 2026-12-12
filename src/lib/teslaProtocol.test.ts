@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
-  buildPairPinUrl,
+  buildPermanentPairQrUrl,
   buildRtdbJsonUrl,
   buildRtdbPaths,
   buildShareIntentUrl,
+  computePairCode,
   DEFAULT_QUICK_CONTROLS_ORDER,
   deriveUserKey,
   detectGeorgianEvNetwork,
@@ -15,7 +16,6 @@ import {
   formatDistanceLabel,
   formatRelativeSeconds,
   fragmentForMtu,
-  generatePairingPin,
   GEORGIA_CHARGER_REGIONS,
   getDriveSafetyWarnings,
   haversineDistanceKm,
@@ -28,7 +28,7 @@ import {
   matchesEvChargerFilter,
   normalizeGoogleEvConnector,
   normalizeServerBaseUrl,
-  parsePairPinInput,
+  parsePairingInput,
   reorderQuickControls,
   RTDB_BASE_URL,
   sanitizeQuickControlsOrder,
@@ -113,22 +113,40 @@ test('deriveUserKey, isAdminUserKey, and buildRtdbPaths enforce permanent /tesla
     paths.full.vehicleCommands,
     `${RTDB_BASE_URL}/sarkmmg/vehicles/5YJ3E1EA1NF000001/commands`
   );
+  assert.equal(paths.full.accountPairCode, `${RTDB_BASE_URL}/sarkmmg/account/pairCode`);
   assert.equal(paths.full.globalDefaultTheme, `${RTDB_BASE_URL}/_globalConfig/defaultTheme`);
-  assert.equal(paths.pairingPinUrl('4829'), `${RTDB_BASE_URL}/_pairingPins/4829`);
+  assert.equal(paths.pairIndexUrl('731942'), `${RTDB_BASE_URL}/_pairIndex/731942`);
 });
 
-test('4-digit PIN generator, direct ?pairPin= QR link builder, and parser work cleanly', () => {
-  const pin = generatePairingPin(() => 0.4255);
-  assert.equal(pin.length, 4);
-  assert.match(pin, /^\d{4}$/);
+test('computePairCode matches exact 32-bit unsigned FNV-1a (Kotlin Long parity), and ?pairKey QR / 6-digit parser work cleanly', () => {
+  const referenceKotlinFnv1a = (key: string): string => {
+    let h = 0x811c9dc5n;
+    for (let i = 0; i < key.length; i++) {
+      h = h ^ BigInt(key.charCodeAt(i));
+      h = (h * 0x01000193n) & 0xffffffffn;
+    }
+    return String(100000n + (h % 900000n));
+  };
 
-  const qrUrl = buildPairPinUrl('https://teslamedia.onrender.com', '4829');
-  assert.equal(qrUrl, 'https://teslamedia.onrender.com/?pairPin=4829');
-  assert.equal(parsePairPinInput(qrUrl), '4829');
-  assert.equal(parsePairPinInput('4829'), '4829');
-  assert.equal(parsePairPinInput('?pairPin=9012'), '9012');
-  assert.equal(parsePairPinInput('123'), null);
-  assert.equal(parsePairPinInput('not-a-pin'), null);
+  for (const key of ['sarkmmg', 'john_doe', 'tesla_driver_01', 'a', 'model_y_owner']) {
+    const code = computePairCode(key);
+    assert.match(code, /^\d{6}$/);
+    assert.equal(code, referenceKotlinFnv1a(key));
+  }
+
+  const qrUrl = buildPermanentPairQrUrl('sarkmmg');
+  assert.equal(qrUrl, 'https://teslamedia.onrender.com/?pairKey=sarkmmg');
+  assert.deepEqual(parsePairingInput(qrUrl), { type: 'pairKey', userKey: 'sarkmmg' });
+  assert.deepEqual(parsePairingInput('?pairKey=SarkMMG'), { type: 'pairKey', userKey: 'sarkmmg' });
+  assert.deepEqual(parsePairingInput('731942'), { type: 'sixDigitCode', code: '731942' });
+  assert.deepEqual(parsePairingInput('731 942'), { type: 'sixDigitCode', code: '731942' });
+
+  // Reject invalid inputs, short codes, guest_* keys, and internal _* keys
+  assert.equal(parsePairingInput(''), null);
+  assert.equal(parsePairingInput('1234'), null);
+  assert.equal(parsePairingInput('https://teslamedia.onrender.com/?pairKey=guest_dev123'), null);
+  assert.equal(parsePairingInput('https://teslamedia.onrender.com/?pairKey=_pairIndex'), null);
+  assert.equal(parsePairingInput('https://example.com'), null);
 });
 
 test('formatRelativeSeconds formats Georgian and English elapsed intervals', () => {

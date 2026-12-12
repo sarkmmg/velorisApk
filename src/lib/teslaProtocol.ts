@@ -9,7 +9,6 @@ export const RTDB_BASE_URL =
   'https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia';
 export const ADMIN_USER_KEY = 'sarkmmg';
 export const DEFAULT_TPMS_MIN_BAR = 2.6;
-export const PAIRING_PIN_TTL_MS = 5 * 60 * 1000;
 
 /**
  * Builds a Firebase Realtime Database REST `.json` URL and appends `?auth={idToken}`
@@ -24,7 +23,8 @@ export function buildRtdbJsonUrl(relativePath: string, authToken?: string | null
 
 const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/;
 const BLE_NAME_REGEX = /^S[0-9a-fA-F]{16}C$/;
-const PIN_4_DIGIT_REGEX = /^\d{4}$/;
+const PAIR_CODE_6_DIGIT_REGEX = /^\d{6}$/;
+const PAIR_KEY_REGEX = /^[a-z0-9_-]{2,64}$/i;
 const MILES_TO_KM = 1.60934;
 const PSI_TO_BAR = 0.0689476;
 
@@ -655,38 +655,76 @@ export function sanitizeVinKey(vin: string): string {
   return cleaned || 'UNASSIGNED_VIN';
 }
 
-export function generatePairingPin(randomFn: () => number = Math.random): string {
-  const num = 1000 + Math.floor(Math.min(0.999999, Math.max(0, randomFn())) * 9000);
-  return String(num);
+/**
+ * Deterministic FNV-1a 32-bit permanent 6-digit pair code (100000..999999).
+ * Uses unsigned 32-bit Math.imul to match Android Kotlin Long arithmetic bit-for-bit.
+ */
+export function computePairCode(userKey: string): string {
+  const normalized = userKey.trim();
+  let h = 0x811c9dc5 >>> 0;
+  for (let i = 0; i < normalized.length; i++) {
+    h = (h ^ normalized.charCodeAt(i)) >>> 0;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return String(100000 + (h % 900000));
 }
 
-export function buildPairPinUrl(baseUrl: string, pin: string): string {
-  const cleanPin = pin.trim();
+export function buildPermanentPairQrUrl(
+  userKey: string,
+  baseUrl: string = TESLAMEDIA_BASE_URL
+): string {
+  const cleanKey = userKey.trim().toLowerCase();
   const normalizedBase = normalizeServerBaseUrl(baseUrl);
-  const url = new URL(normalizedBase);
-  url.searchParams.set('pairPin', cleanPin);
-  return url.toString();
+  return `${normalizedBase}/?pairKey=${encodeURIComponent(cleanKey)}`;
 }
+
+export type ParsedPairingInput =
+  | { type: 'pairKey'; userKey: string }
+  | { type: 'sixDigitCode'; code: string };
 
 /**
- * Extracts a 4-digit one-time pairing PIN from either:
- * - Direct 4-digit PIN entry (e.g. "4829")
- * - Direct link or QR URL containing ?pairPin=4829
+ * Parses either:
+ * - Permanent QR URL containing ?pairKey={userKey} (rejects guest_* and internal _* keys)
+ * - Deterministic 6-digit pair code (e.g. "731942" or "731 942")
  */
-export function parsePairPinInput(raw: string): string | null {
+export function parsePairingInput(raw: string): ParsedPairingInput | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (PIN_4_DIGIT_REGEX.test(trimmed)) {
-    return trimmed;
+
+  const digitsOnly = trimmed.replace(/[\s-]+/g, '');
+  if (/^\d+$/.test(digitsOnly)) {
+    return PAIR_CODE_6_DIGIT_REGEX.test(digitsOnly)
+      ? { type: 'sixDigitCode', code: digitsOnly }
+      : null;
   }
+
+  let candidateKey: string | null = null;
   try {
     const parsed = new URL(trimmed);
-    const pin = parsed.searchParams.get('pairPin')?.trim() ?? '';
-    return PIN_4_DIGIT_REGEX.test(pin) ? pin : null;
+    candidateKey = parsed.searchParams.get('pairKey')?.trim() ?? null;
   } catch {
-    const match = trimmed.match(/[?&]pairPin=(\d{4})(?:&|$)/);
-    return match ? match[1] : null;
+    const match = trimmed.match(/[?&]pairKey=([^&#]+)/i);
+    if (match) {
+      try {
+        candidateKey = decodeURIComponent(match[1]).trim();
+      } catch {
+        candidateKey = match[1].trim();
+      }
+    }
   }
+
+  if (candidateKey) {
+    const normalizedKey = candidateKey.toLowerCase();
+    if (
+      PAIR_KEY_REGEX.test(normalizedKey) &&
+      !normalizedKey.startsWith('guest_') &&
+      !normalizedKey.startsWith('_')
+    ) {
+      return { type: 'pairKey', userKey: normalizedKey };
+    }
+  }
+
+  return null;
 }
 
 export function buildRtdbPaths(userKey: string, vin: string = 'UNASSIGNED_VIN', deviceId: string = 'device') {
@@ -702,6 +740,7 @@ export function buildRtdbPaths(userKey: string, vin: string = 'UNASSIGNED_VIN', 
     profile: `${safeUser}/profile`,
     settings: `${safeUser}/settings`,
     history: `${safeUser}/history`,
+    accountPairCode: `${safeUser}/account/pairCode`,
     devices: `${safeUser}/devices`,
     device: `${safeUser}/devices/${safeDevice}`,
     vehicles: `${safeUser}/vehicles`,
@@ -721,6 +760,7 @@ export function buildRtdbPaths(userKey: string, vin: string = 'UNASSIGNED_VIN', 
       profile: `${RTDB_BASE_URL}/${relative.profile}`,
       settings: `${RTDB_BASE_URL}/${relative.settings}`,
       history: `${RTDB_BASE_URL}/${relative.history}`,
+      accountPairCode: `${RTDB_BASE_URL}/${relative.accountPairCode}`,
       devices: `${RTDB_BASE_URL}/${relative.devices}`,
       device: `${RTDB_BASE_URL}/${relative.device}`,
       vehicles: `${RTDB_BASE_URL}/${relative.vehicles}`,
@@ -730,7 +770,7 @@ export function buildRtdbPaths(userKey: string, vin: string = 'UNASSIGNED_VIN', 
       vehicleCommands: `${RTDB_BASE_URL}/${relative.vehicleCommands}`,
       globalDefaultTheme: `${RTDB_BASE_URL}/${relative.globalDefaultTheme}`,
     },
-    pairingPinUrl: (pin: string) => `${RTDB_BASE_URL}/_pairingPins/${pin}`,
+    pairIndexUrl: (code: string) => `${RTDB_BASE_URL}/_pairIndex/${code}`,
   };
 }
 

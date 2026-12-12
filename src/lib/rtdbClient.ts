@@ -1,10 +1,11 @@
 import { getCurrentFirebaseIdToken } from '../firebase';
 import {
+  ADMIN_USER_KEY,
   AppThemeMode,
   buildRtdbJsonUrl,
   buildRtdbPaths,
+  computePairCode,
   DEFAULT_TPMS_MIN_BAR,
-  PAIRING_PIN_TTL_MS,
   TeslaModelId,
   VehicleTelemetryPayload,
 } from './teslaProtocol';
@@ -51,11 +52,10 @@ export interface RtdbMediaHistoryEntry {
   playedAt: number;
 }
 
-export interface RtdbPairingPinRecord {
-  pin: string;
+export interface RtdbPairIndexEntry {
   userKey: string;
-  expiresAt: number;
-  createdAt: number;
+  email: string | null;
+  updatedAt: number;
 }
 
 export interface RtdbRequestResult<T = unknown> {
@@ -67,8 +67,17 @@ export interface RtdbRequestResult<T = unknown> {
   note?: string;
 }
 
-// Local mirror for pairing PINs so instant 1-tap verification works even if RTDB rules or offline mode intervene
-const localPinFallback = new Map<string, RtdbPairingPinRecord>();
+// Local mirror for deterministic 6-digit _pairIndex entries so Preview linking works offline or unauthenticated
+const localPairIndexFallback = new Map<string, RtdbPairIndexEntry>([
+  [
+    computePairCode(ADMIN_USER_KEY),
+    {
+      userKey: ADMIN_USER_KEY,
+      email: 'sarkmmg@gmail.com',
+      updatedAt: Date.now(),
+    },
+  ],
+]);
 
 async function rtdbRequest<T = unknown>(
   method: 'GET' | 'PUT' | 'PATCH' | 'DELETE',
@@ -248,64 +257,66 @@ export async function pushRtdbVehicleCommand(
   return rtdbRequest<RtdbVehicleCommand>('PUT', `${paths.relative.vehicleCommands}/${cmd.id}`, cmd);
 }
 
-export async function createRtdbPairingPin(
-  pin: string,
+export async function syncRtdbPairIndexAndAccountCode(
   userKey: string,
-  nowMs: number = Date.now()
-): Promise<{ record: RtdbPairingPinRecord; result: RtdbRequestResult<RtdbPairingPinRecord> }> {
-  const record: RtdbPairingPinRecord = {
-    pin,
-    userKey,
-    createdAt: nowMs,
-    expiresAt: nowMs + PAIRING_PIN_TTL_MS,
+  email: string | null
+): Promise<{
+  pairCode: string;
+  indexResult: RtdbRequestResult<RtdbPairIndexEntry>;
+  accountResult: RtdbRequestResult<string>;
+}> {
+  const cleanKey = userKey.trim().toLowerCase();
+  const pairCode = computePairCode(cleanKey);
+  const entry: RtdbPairIndexEntry = {
+    userKey: cleanKey,
+    email,
+    updatedAt: Date.now(),
   };
-  localPinFallback.set(pin, record);
-  const result = await rtdbRequest<RtdbPairingPinRecord>('PUT', `_pairingPins/${pin}`, {
-    userKey: record.userKey,
-    expiresAt: record.expiresAt,
-    createdAt: record.createdAt,
-  });
-  return { record, result };
+  localPairIndexFallback.set(pairCode, entry);
+
+  const paths = buildRtdbPaths(cleanKey);
+  const [indexResult, accountResult] = await Promise.all([
+    rtdbRequest<RtdbPairIndexEntry>('PUT', `_pairIndex/${pairCode}`, entry),
+    rtdbRequest<string>('PUT', paths.relative.accountPairCode, pairCode),
+  ]);
+
+  return { pairCode, indexResult, accountResult };
 }
 
-export async function redeemRtdbPairingPin(
-  pin: string,
-  nowMs: number = Date.now()
-): Promise<{
+export async function lookupRtdbPairCode(code: string): Promise<{
   ok: boolean;
   userKey?: string;
-  reason?: 'invalid' | 'expired';
-  result: RtdbRequestResult<{ userKey?: string; expiresAt?: number }>;
+  email?: string | null;
+  result: RtdbRequestResult<RtdbPairIndexEntry | string>;
 }> {
-  const result = await rtdbRequest<{ userKey?: string; expiresAt?: number }>(
-    'GET',
-    `_pairingPins/${pin}`
-  );
-  const remoteRecord =
-    result.ok && result.data && typeof result.data.userKey === 'string'
-      ? {
-          pin,
-          userKey: result.data.userKey,
-          expiresAt: typeof result.data.expiresAt === 'number' ? result.data.expiresAt : nowMs + 1000,
-        }
-      : null;
+  const cleanCode = code.trim();
+  const result = await rtdbRequest<RtdbPairIndexEntry | string>('GET', `_pairIndex/${cleanCode}`);
 
-  const fallbackRecord = localPinFallback.get(pin) ?? null;
-  const record = remoteRecord ?? fallbackRecord;
+  let resolvedKey: string | null = null;
+  let resolvedEmail: string | null = null;
 
-  if (!record || !record.userKey) {
-    return { ok: false, reason: 'invalid', result };
-  }
-  if (record.expiresAt < nowMs) {
-    localPinFallback.delete(pin);
-    void rtdbRequest('DELETE', `_pairingPins/${pin}`);
-    return { ok: false, reason: 'expired', result };
+  if (result.ok && result.data) {
+    if (typeof result.data === 'string' && result.data.trim()) {
+      resolvedKey = result.data.trim().toLowerCase();
+    } else if (typeof result.data === 'object' && typeof result.data.userKey === 'string') {
+      resolvedKey = result.data.userKey.trim().toLowerCase();
+      resolvedEmail = typeof result.data.email === 'string' ? result.data.email : null;
+    }
   }
 
-  // One-time PIN: consume after successful redemption
-  localPinFallback.delete(pin);
-  void rtdbRequest('DELETE', `_pairingPins/${pin}`);
-  return { ok: true, userKey: record.userKey, result };
+  if (!resolvedKey) {
+    const fallback = localPairIndexFallback.get(cleanCode);
+    if (fallback?.userKey) {
+      resolvedKey = fallback.userKey;
+      resolvedEmail = fallback.email;
+    }
+  }
+
+  if (!resolvedKey || resolvedKey.startsWith('guest_') || resolvedKey.startsWith('_')) {
+    return { ok: false, result };
+  }
+
+  return { ok: true, userKey: resolvedKey, email: resolvedEmail, result };
 }
 
 export async function fetchRtdbGlobalDefaultTheme(): Promise<{

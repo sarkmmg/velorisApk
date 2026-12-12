@@ -2,7 +2,6 @@ package com.teslakey.companion.server
 
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
-import com.teslakey.companion.data.ActivePairingPin
 import com.teslakey.companion.data.MediaHistoryRecord
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.TrustedDeviceRecord
@@ -27,17 +26,17 @@ import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
-sealed class PinParseResult {
-    data class Valid(val pin: String) : PinParseResult()
-    data object Invalid : PinParseResult()
+sealed class PairInputResult {
+    data class PairKey(val userKey: String) : PairInputResult()
+    data class SixDigitCode(val code: String) : PairInputResult()
+    data object Invalid : PairInputResult()
 }
 
-sealed class PinRedeemResult {
-    data class Success(val userKey: String, val pin: String) : PinRedeemResult()
-    data class Error(val message: String) : PinRedeemResult()
+sealed class PairLinkResult {
+    data class Success(val userKey: String, val email: String = "") : PairLinkResult()
+    data class Error(val message: String) : PairLinkResult()
 }
 
 sealed class RtdbWriteResult {
@@ -90,19 +89,19 @@ private data class RtdbCommandExecutedPatchBody(
 )
 
 @Serializable
-private data class RtdbPairingPinBody(
+private data class RtdbPairIndexBody(
     val userKey: String,
-    val createdAt: Long,
-    val expiresAt: Long
+    val email: String,
+    val updatedAt: Long
 )
 
 /**
  * Direct Firebase Realtime Database REST client for S3XY Drive.
  *
  * Base URL: https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia
- * - Account-wide data: /teslamedia/{userKey}/{profile, settings, history, devices/{deviceId}}
+ * - Account-wide data: /teslamedia/{userKey}/{profile, settings, history, account/pairCode, devices/{deviceId}}
  * - Per-VIN isolation: /teslamedia/{userKey}/vehicles/{VIN}/{telemetry, settings, commands}
- * - One-time 4-digit PINs: /teslamedia/_pairingPins/{pin}
+ * - Deterministic 6-digit pair index: /teslamedia/_pairIndex/{pairCode}
  * - Global admin config: /teslamedia/_globalConfig/defaultTheme
  */
 class TeslaMediaServerClient(
@@ -388,58 +387,50 @@ class TeslaMediaServerClient(
         )
     }
 
-    suspend fun createPairingPin(
+    suspend fun syncPairIndexAndAccountCode(
         userKey: String,
-        carBrowserBaseUrl: String = SERVER_BASE
-    ): Pair<ActivePairingPin?, String?> = withContext(Dispatchers.IO) {
-        val pin = generatePairingPin()
+        email: String
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty() || cleanKey.startsWith("guest_")) {
+            return@withContext RtdbWriteResult.Error("Guest namespace cannot publish pair code")
+        }
+        val pairCode = computePairCode(cleanKey)
         val now = System.currentTimeMillis()
-        val expiresAt = now + PAIRING_PIN_TTL_MS
-        val body = json.encodeToString(
-            RtdbPairingPinBody.serializer(),
-            RtdbPairingPinBody(
-                userKey = userKey,
-                createdAt = now,
-                expiresAt = expiresAt
+        val indexBody = json.encodeToString(
+            RtdbPairIndexBody.serializer(),
+            RtdbPairIndexBody(
+                userKey = cleanKey,
+                email = email.trim(),
+                updatedAt = now
             )
         )
-        when (val res = putJson("_pairingPins/$pin", body)) {
-            is RtdbWriteResult.Success -> {
-                ActivePairingPin(
-                    pin = pin,
-                    userKey = userKey,
-                    expiresAt = expiresAt,
-                    directUrl = buildPairPinUrl(carBrowserBaseUrl, pin)
-                ) to null
-            }
-            is RtdbWriteResult.Error -> null to res.message
+        val indexRes = putJson("_pairIndex/$pairCode", indexBody)
+        val accountRes = putJson("${encodeSegment(cleanKey)}/account/pairCode", "\"$pairCode\"")
+        when {
+            indexRes is RtdbWriteResult.Error -> indexRes
+            accountRes is RtdbWriteResult.Error -> accountRes
+            else -> RtdbWriteResult.Success
         }
     }
 
-    suspend fun redeemPairingPin(rawInput: String): PinRedeemResult = withContext(Dispatchers.IO) {
-        val parsed = parsePairPinInput(rawInput)
-        if (parsed !is PinParseResult.Valid) {
-            return@withContext PinRedeemResult.Error("Enter a valid 4-digit PIN or scan a ?pairPin QR code")
+    suspend fun lookupPairCode(code: String): PairLinkResult = withContext(Dispatchers.IO) {
+        val cleanCode = code.trim()
+        if (!SIX_DIGIT_CODE_REGEX.matches(cleanCode)) {
+            return@withContext PairLinkResult.Error("Enter a valid 6-digit code")
         }
-        val pin = parsed.pin
-        val raw = getRaw("_pairingPins/$pin")
+        val raw = getRaw("_pairIndex/$cleanCode")
         if (raw.isNullOrBlank() || raw.trim() == "null") {
-            return@withContext PinRedeemResult.Error("PIN $pin not found or already used")
+            return@withContext PairLinkResult.Error("Code $cleanCode was not found")
         }
         val obj: JsonObject = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-            ?: return@withContext PinRedeemResult.Error("Invalid PIN record")
+            ?: return@withContext PairLinkResult.Error("Invalid pair index record")
         val targetUserKey = obj["userKey"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val expiresAt = obj["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L
-        if (targetUserKey.isBlank()) {
-            return@withContext PinRedeemResult.Error("PIN record missing account namespace")
+        val targetEmail = obj["email"]?.jsonPrimitive?.content?.trim().orEmpty()
+        if (targetUserKey.isBlank() || targetUserKey.startsWith("guest_")) {
+            return@withContext PairLinkResult.Error("Code $cleanCode does not map to an account")
         }
-        if (expiresAt > 0L && System.currentTimeMillis() > expiresAt) {
-            deletePath("_pairingPins/$pin")
-            return@withContext PinRedeemResult.Error("PIN $pin expired — generate a new 4-digit PIN")
-        }
-        // One-time use: consume PIN immediately after redeeming
-        deletePath("_pairingPins/$pin")
-        PinRedeemResult.Success(userKey = targetUserKey, pin = pin)
+        PairLinkResult.Success(userKey = targetUserKey, email = targetEmail)
     }
 
     suspend fun fetchGlobalDefaultTheme(): String? = withContext(Dispatchers.IO) {
@@ -474,12 +465,10 @@ class TeslaMediaServerClient(
     companion object {
         const val SERVER_BASE = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL
         const val RTDB_BASE_URL = SecurePrefsRepository.RTDB_BASE_URL
-        const val PAIRING_PIN_TTL_MS = 5 * 60 * 1000L
         const val PENDING_COMMAND_MAX_AGE_MS = 30_000L
         private const val MAX_FUTURE_CLOCK_SKEW_MS = 60_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val PIN_REGEX = Regex("^\\d{4}$")
-        private val secureRandom = SecureRandom()
+        private val SIX_DIGIT_CODE_REGEX = Regex("^\\d{6}$")
         private val parserJson = Json { ignoreUnknownKeys = true }
 
         fun parsePendingCommandsJson(
@@ -538,29 +527,24 @@ class TeslaMediaServerClient(
             }.getOrNull()
         }
 
-        fun generatePairingPin(): String {
-            val number = secureRandom.nextInt(10000)
-            return String.format(java.util.Locale.US, "%04d", number)
-        }
+        fun computePairCode(userKey: String): String =
+            SecurePrefsRepository.computePairCode(userKey)
 
-        fun buildPairPinUrl(baseUrl: String, pin: String): String {
-            val normalizedBase = SecurePrefsRepository.normalizeServerBaseUrl(baseUrl)
-            val separator = if (normalizedBase.contains("?")) "&" else "?"
-            return "$normalizedBase${separator}pairPin=$pin"
-        }
+        fun buildPermanentPairQrUrl(userKey: String): String =
+            SecurePrefsRepository.buildPermanentPairQrUrl(userKey)
 
-        fun parsePairPinInput(raw: String): PinParseResult {
+        fun parsePairingInput(raw: String): PairInputResult {
             val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return PinParseResult.Invalid
-            if (PIN_REGEX.matches(trimmed)) {
-                return PinParseResult.Valid(trimmed)
+            if (trimmed.isEmpty()) return PairInputResult.Invalid
+            if (SIX_DIGIT_CODE_REGEX.matches(trimmed)) {
+                return PairInputResult.SixDigitCode(trimmed)
             }
 
             val queryString = runCatching {
                 URI(trimmed).rawQuery
             }.getOrNull() ?: trimmed.substringAfter('?', missingDelimiterValue = "")
 
-            if (queryString.isBlank()) return PinParseResult.Invalid
+            if (queryString.isBlank()) return PairInputResult.Invalid
 
             for (part in queryString.split('&')) {
                 if (part.isBlank()) continue
@@ -572,11 +556,16 @@ class TeslaMediaServerClient(
                 val value = runCatching {
                     URLDecoder.decode(part.substring(eqIdx + 1), StandardCharsets.UTF_8.name())
                 }.getOrDefault("").trim()
-                if (name.equals("pairPin", ignoreCase = true) && PIN_REGEX.matches(value)) {
-                    return PinParseResult.Valid(value)
+                if (name.equals("pairKey", ignoreCase = true) && value.isNotEmpty()) {
+                    val sanitized = value
+                        .lowercase(java.util.Locale.US)
+                        .replace(Regex("[^a-z0-9_-]"), "_")
+                    if (sanitized.isNotEmpty() && !sanitized.startsWith("guest_")) {
+                        return PairInputResult.PairKey(sanitized)
+                    }
                 }
             }
-            return PinParseResult.Invalid
+            return PairInputResult.Invalid
         }
     }
 }

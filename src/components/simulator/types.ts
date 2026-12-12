@@ -54,13 +54,6 @@ export interface TrustedDevice {
   lastSeen: number;
 }
 
-export interface ActivePairingPin {
-  pin: string;
-  userKey: string;
-  expiresAt: number;
-  directUrl: string;
-}
-
 export interface MediaHistoryItem {
   id: string;
   title: string;
@@ -84,7 +77,6 @@ export interface SimulatorState {
   quickControlsOrder: QuickControlId[];
   googleAccount: SyncedGoogleAccount | null;
   trustedDevices: TrustedDevice[];
-  activePin: ActivePairingPin | null;
   mediaHistory: MediaHistoryItem[];
   passivePhoneKey: boolean;
   requireBiometrics: boolean;

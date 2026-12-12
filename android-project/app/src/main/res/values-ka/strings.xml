@@ -143,20 +143,20 @@
     <string name="biometric_unlock_title">დაადასტურეთ ბრძანება</string>
     <string name="biometric_unlock_subtitle">საჭიროა ბიომეტრიული ან მოწყობილობის პაროლით დადასტურება</string>
 
-    <!-- S3XY Drive მუდმივი RTDB, 4-ციფრა PIN და QR ბმული -->
+    <!-- S3XY Drive მუდმივი RTDB, ერთიანი ?pairKey QR და 6-ნიშნა კოდი -->
     <string name="connect_teslamedia_title">მოწყობილობის დაკავშირება</string>
-    <string name="connect_teslamedia_subtitle">დააგენერირეთ ერთჯერადი 4-ციფრა PIN და QR ბმული ან შეიყვანეთ PIN სანდო მოწყობილობის მუდმივად დასამატებლად.</string>
-    <string name="scan_qr_car_screen">დაასკანერეთ ?pairPin QR კოდი მყისიერი კავშირისთვის</string>
-    <string name="pairing_joining">მიმდინარეობს სანდო მოწყობილობის დამატება…</string>
-    <string name="pairing_success">მოწყობილობა დაკავშირდა (/teslamedia/%1$s)</string>
-    <string name="pairing_expired_notice">PIN-ის ვადა ამოიწურა — შექმენით ახალი 4-ციფრა PIN</string>
-    <string name="pairing_manual_hint">შეიყვანეთ 4-ციფრა PIN (ან ?pairPin ბმული)</string>
-    <string name="pairing_manual_connect">4-ციფრა PIN-ით დაკავშირება</string>
+    <string name="connect_teslamedia_subtitle">ყველა მოწყობილობაზე ერთიანი მუდმივი QR კოდი და 6-ნიშნა კოდი თქვენს ანგარიშზე.</string>
+    <string name="scan_qr_car_screen">QR კოდის სკანირება (?pairKey) მყისიერი მიერთებისთვის</string>
+    <string name="pairing_joining">მიმდინარეობს ანგარიშთან მიერთება…</string>
+    <string name="pairing_success">დაკავშირდა სივრცესთან (/teslamedia/%1$s)</string>
+    <string name="pairing_expired_notice">კოდი ვერ მოიძებნა — გადაამოწმეთ 6-ნიშნა კოდი</string>
+    <string name="pairing_manual_hint">შეიყვანეთ 6-ნიშნა კოდი</string>
+    <string name="pairing_manual_connect">6-ნიშნა კოდით მიერთება</string>
     <string name="scan_qr_again">ახალი მოწყობილობის დამატება</string>
     <string name="status_connected">სინქრონიზებულია</string>
     <string name="status_not_connected">გათიშულია</string>
     <string name="status_expired">ვადაგასულია</string>
-    <string name="pair_code_label">PIN</string>
+    <string name="pair_code_label">კოდი</string>
     <string name="last_upload_label">ბოლო RTDB სინქრონიზაცია</string>
     <string name="last_upload_never">ჯერ არ სინქრონიზებულა</string>
     <string name="send_now">ახლავე სინქრონიზაცია</string>
@@ -305,15 +305,17 @@
     <string name="rtdb_namespace_title">მუდმივი Firebase სივრცე</string>
     <string name="rtdb_guest_hint">აქტიურია სტუმრის სივრცე — შეიყვანეთ Gmail პარამეტრებში /teslamedia/{username}-ზე გადასასვლელად.</string>
     <string name="manage_trusted_devices">სანდო მოწყობილობების მართვა</string>
-    <string name="pin_generate_section_title">ერთჯერადი 4-ციფრა PIN და QR</string>
-    <string name="pin_generate_section_desc">მოქმედებს 5 წუთი. დაასკანერეთ QR ან შეიყვანეთ 4-ციფრა PIN მანქანის ბრაუზერში მუდმივი კავშირისთვის.</string>
-    <string name="pin_expires_in">ვადა იწურება: %1$s</string>
-    <string name="pin_qr_content_desc">4-ციფრა PIN-ის პირდაპირი QR კოდი</string>
+    <string name="pair_qr_content_desc">ანგარიშის მუდმივი ერთიანი QR კოდი</string>
     <string name="pin_link_copied">ბმული დაკოპირდა</string>
     <string name="pin_copy_link">ბმულის კოპირება</string>
-    <string name="pin_regenerate_btn">ახალი PIN</string>
-    <string name="pin_generate_btn">4-ციფრა PIN და QR შექმნა</string>
-    <string name="pin_invalid_error">შეიყვანეთ 4-ციფრა PIN ან დაასკანერეთ ?pairPin QR კოდი.</string>
+    <string name="pair_host_title">მუდმივი ერთიანი QR და 6-ნიშნა კოდი</string>
+    <string name="pair_host_desc">ერთი და იგივეა ყველა მოწყობილობაზე. დაასკანერეთ ან შეიყვანეთ 6-ნიშნა კოდი Tesla Browser-ზე, Android TV-ზე ან სხვა ტელეფონზე.</string>
+    <string name="pair_guest_subtitle">შედით Google-ით, დაასკანერეთ QR კოდი ან შეიყვანეთ 6-ნიშნა კოდი ანგარიშთან მისაერთებლად.</string>
+    <string name="pair_guest_google_desc">შედით Google-ით /teslamedia/{username} სივრცის გასააქტიურებლად და მუდმივი QR კოდის მისაღებად.</string>
+    <string name="pair_join_six_digit_title">6-ნიშნა კოდით მიერთება</string>
+    <string name="pair_code_invalid_error">შეიყვანეთ 6-ნიშნა კოდი ან დაასკანერეთ ?pairKey QR კოდი.</string>
+    <string name="pair_copy_code">კოდის კოპირება</string>
+    <string name="pair_code_copied">კოდი დაკოპირდა</string>
     <string name="google_email_label">Google ანგარიშის ელ-ფოსტა (Gmail)</string>
     <string name="google_signin_apply">შესვლა / ანგარიშის შეცვლა</string>
     <string name="google_signin_btn">Google-ით შესვლა</string>
@@ -321,7 +323,7 @@
     <string name="google_signout_btn">გამოსვლა</string>
     <string name="link_new_device_btn">მოწყობილობის დამატება</string>
     <string name="trusted_devices_title">სანდო მოწყობილობები</string>
-    <string name="trusted_devices_desc">სანდო მოწყობილობები მუდმივად რჩება დაკავშირებული PIN-ის გარეშე, სანამ არ გათიშავთ ქვემოდან.</string>
+    <string name="trusted_devices_desc">სანდო მოწყობილობები მუდმივად რჩება დაკავშირებული, სანამ არ გათიშავთ ქვემოდან.</string>
     <string name="trusted_devices_empty">სანდო მოწყობილობები ჯერ არ არის.</string>
     <string name="this_device_tag">ეს ტელეფონი</string>
     <string name="theme_personal_label">პირადი თემა</string>

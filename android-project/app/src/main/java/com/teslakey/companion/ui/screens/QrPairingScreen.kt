@@ -24,11 +24,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
@@ -42,9 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,6 +62,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -74,11 +76,9 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.teslakey.companion.R
-import com.teslakey.companion.data.ActivePairingPin
-import com.teslakey.companion.server.PinParseResult
-import com.teslakey.companion.server.PinRedeemResult
+import com.teslakey.companion.server.PairInputResult
+import com.teslakey.companion.server.PairLinkResult
 import com.teslakey.companion.server.TeslaMediaServerClient
-import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -87,77 +87,74 @@ import com.teslakey.companion.ui.theme.SurfaceElevated
 import com.teslakey.companion.ui.theme.TeslaCrimson
 import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Strict Host vs. Guest pairing screen:
+ *
+ * State A (`isLinked == true`):
+ * - Displays ONLY the permanent unified QR code (`https://teslamedia.onrender.com/?pairKey={userKey}`)
+ *   and deterministic FNV-1a 6-digit code (`computePairCode(userKey)`).
+ * - Hides and disables the QR scanner & 6-digit join input until Logout.
+ *
+ * State B (`isLinked == false`, Guest):
+ * - NEVER generates or displays a Guest QR code.
+ * - Shows ONLY: Camera QR scanner (`?pairKey=...`), 6-digit code join (`GET /_pairIndex/{code}`),
+ *   and Google Sign-In.
+ */
 @Composable
 fun QrPairingScreen(
-    uploadState: TeslaMediaUploadState,
+    isLinked: Boolean,
     userKey: String,
     googleAccountEmail: String = "",
+    isSigningInGoogle: Boolean = false,
+    googleAuthError: String? = null,
     hasCameraPermission: Boolean,
     onRequestCameraPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onGeneratePairingPin: suspend () -> Pair<ActivePairingPin?, String?>,
-    onRedeemPinOrQr: suspend (String) -> PinRedeemResult,
+    onLinkByQrOrCode: suspend (String) -> PairLinkResult,
+    onSignInWithGoogle: () -> Unit,
+    onSignOutAccount: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    var manualPinOrUrl by rememberSaveable { mutableStateOf("") }
+    var sixDigitCodeInput by rememberSaveable { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isBusy by remember { mutableStateOf(false) }
-    var isGeneratingPin by remember { mutableStateOf(false) }
     var copiedDirectUrl by remember { mutableStateOf(false) }
+    var copiedPairCode by remember { mutableStateOf(false) }
     var lastScannedRaw by remember { mutableStateOf("") }
     val scanLock = remember { AtomicBoolean(false) }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val activePin = uploadState.activePairingPin
-    val pinRemainingSec = if (activePin != null) {
-        ((activePin.expiresAt - nowMs) / 1000L).coerceAtLeast(0L)
-    } else 0L
-
-    LaunchedEffect(activePin?.pin, activePin?.expiresAt) {
-        while (activePin != null && System.currentTimeMillis() < activePin.expiresAt) {
-            nowMs = System.currentTimeMillis()
-            delay(1000L)
-        }
-        nowMs = System.currentTimeMillis()
-    }
-
-    val qrBitmap = remember(activePin?.directUrl) {
-        activePin?.directUrl?.let { generateQrBitmap(it, 480) }
-    }
-
-    val invalidPinText = stringResource(R.string.pin_invalid_error)
+    val invalidInputText = stringResource(R.string.pair_code_invalid_error)
     val linkingText = stringResource(R.string.pairing_joining)
 
-    fun submitPinOrQr(raw: String) {
-        if (isBusy) return
-        when (TeslaMediaServerClient.parsePairPinInput(raw)) {
-            is PinParseResult.Invalid -> {
-                errorMessage = invalidPinText
+    fun submitQrOrCode(raw: String) {
+        if (isLinked || isBusy) return
+        when (TeslaMediaServerClient.parsePairingInput(raw)) {
+            is PairInputResult.Invalid -> {
+                errorMessage = invalidInputText
                 statusMessage = null
                 scanLock.set(false)
             }
-            is PinParseResult.Valid -> {
+            is PairInputResult.PairKey,
+            is PairInputResult.SixDigitCode -> {
                 isBusy = true
                 errorMessage = null
                 statusMessage = linkingText
                 scope.launch {
-                    when (val res = onRedeemPinOrQr(raw)) {
-                        is PinRedeemResult.Success -> {
+                    when (val res = onLinkByQrOrCode(raw)) {
+                        is PairLinkResult.Success -> {
                             isBusy = false
                             statusMessage = res.userKey
                             errorMessage = null
-                            manualPinOrUrl = ""
+                            sixDigitCodeInput = ""
                         }
-                        is PinRedeemResult.Error -> {
+                        is PairLinkResult.Error -> {
                             isBusy = false
                             statusMessage = null
                             errorMessage = res.message
@@ -183,108 +180,153 @@ fun QrPairingScreen(
             color = TextPrimary
         )
 
-        Text(
-            text = stringResource(R.string.connect_teslamedia_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary
-        )
-
-        // Permanent RTDB Namespace Identity Card
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = EmeraldNominal, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = stringResource(R.string.rtdb_namespace_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
-                    )
-                }
-                Text(
-                    text = "/teslamedia/$userKey",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = S3xyCyan
-                )
-                Text(
-                    text = if (googleAccountEmail.isNotBlank()) googleAccountEmail else stringResource(R.string.rtdb_guest_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-                OutlinedButton(
-                    onClick = onOpenSettings,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().height(40.dp)
-                ) {
-                    Text(stringResource(R.string.manage_trusted_devices), color = TextPrimary, fontSize = 12.sp)
+        if (isLinked) {
+            // STATE A (Host): Signed in with Google or linked to a permanent userKey.
+            // Show ONLY permanent unified QR (?pairKey={userKey}) + deterministic 6-digit code.
+            // QR scanner & join code input are completely hidden and disabled until Logout.
+            val permanentQrUrl = remember(userKey) {
+                TeslaMediaServerClient.buildPermanentPairQrUrl(userKey)
+            }
+            val permanentPairCode = remember(userKey) {
+                TeslaMediaServerClient.computePairCode(userKey)
+            }
+            val formattedPairCode = remember(permanentPairCode) {
+                if (permanentPairCode.length == 6) {
+                    "${permanentPairCode.substring(0, 3)} ${permanentPairCode.substring(3)}"
+                } else {
+                    permanentPairCode
                 }
             }
-        }
+            val qrBitmap = remember(permanentQrUrl) {
+                generateQrBitmap(permanentQrUrl, 520)
+            }
 
-        // Section 1: Generate One-Time 4-Digit PIN + Direct Link QR for Car Browser
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HairlineBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            // Linked Account Card
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = S3xyCyan)
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = EmeraldNominal,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
-                            text = stringResource(R.string.pin_generate_section_title),
+                            text = stringResource(R.string.rtdb_namespace_title),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = TextPrimary
                         )
+                    }
+                    Text(
+                        text = "/teslamedia/$userKey",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = S3xyCyan
+                    )
+                    if (googleAccountEmail.isNotBlank()) {
                         Text(
-                            text = stringResource(R.string.pin_generate_section_desc),
+                            text = googleAccountEmail,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenSettings,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f).height(40.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.manage_trusted_devices),
+                                color = TextPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                statusMessage = null
+                                errorMessage = null
+                                lastScannedRaw = ""
+                                scanLock.set(false)
+                                onSignOutAccount()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.6f)),
+                            modifier = Modifier.height(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Logout,
+                                contentDescription = null,
+                                tint = TeslaCrimson,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.google_signout_btn),
+                                color = TeslaCrimson,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
+                        }
+                    }
                 }
+            }
 
-                if (activePin != null && pinRemainingSec > 0L) {
-                    val mins = pinRemainingSec / 60L
-                    val secs = pinRemainingSec % 60L
-                    val countdown = String.format(Locale.US, "%d:%02d", mins, secs)
+            // Permanent Unified QR + Deterministic 6-Digit Code Card
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = S3xyCyan)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.pair_host_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.pair_host_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
 
                     Text(
-                        text = activePin.pin,
+                        text = formattedPairCode,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 36.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 8.sp,
+                        letterSpacing = 6.sp,
                         color = TextPrimary
-                    )
-                    Text(
-                        text = stringResource(R.string.pin_expires_in, countdown),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = EmeraldNominal
                     )
 
                     if (qrBitmap != null) {
@@ -292,12 +334,12 @@ fun QrPairingScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Color.White)
-                                .padding(10.dp)
+                                .padding(12.dp)
                         ) {
                             Image(
                                 bitmap = qrBitmap.asImageBitmap(),
-                                contentDescription = stringResource(R.string.pin_qr_content_desc),
-                                modifier = Modifier.size(188.dp)
+                                contentDescription = stringResource(R.string.pair_qr_content_desc),
+                                modifier = Modifier.size(204.dp)
                             )
                         }
                     }
@@ -309,7 +351,7 @@ fun QrPairingScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = activePin.directUrl,
+                            text = permanentQrUrl,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             color = S3xyCyan,
@@ -323,60 +365,101 @@ fun QrPairingScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                clipboard.setText(AnnotatedString(activePin.directUrl))
-                                copiedDirectUrl = true
+                                clipboard.setText(AnnotatedString(permanentPairCode))
+                                copiedPairCode = true
+                                copiedDirectUrl = false
                             },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f).height(42.dp)
                         ) {
                             Text(
-                                text = if (copiedDirectUrl) stringResource(R.string.pin_link_copied) else stringResource(R.string.pin_copy_link),
+                                text = if (copiedPairCode) stringResource(R.string.pair_code_copied) else stringResource(R.string.pair_copy_code),
                                 color = TextPrimary,
                                 fontSize = 12.sp
                             )
                         }
                         Button(
                             onClick = {
-                                isGeneratingPin = true
-                                copiedDirectUrl = false
-                                errorMessage = null
-                                scope.launch {
-                                    val (_, err) = onGeneratePairingPin()
-                                    isGeneratingPin = false
-                                    if (!err.isNullOrBlank()) errorMessage = err
-                                }
+                                clipboard.setText(AnnotatedString(permanentQrUrl))
+                                copiedDirectUrl = true
+                                copiedPairCode = false
                             },
-                            enabled = !isGeneratingPin,
                             colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f).height(42.dp)
                         ) {
-                            Text(stringResource(R.string.pin_regenerate_btn), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (copiedDirectUrl) stringResource(R.string.pin_link_copied) else stringResource(R.string.pin_copy_link),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
-                } else {
+                }
+            }
+        } else {
+            // STATE B (Guest): Never generate or show a Guest QR code!
+            // Show ONLY: Google Sign-In, 6-digit code join, and Camera QR Scanner (?pairKey=...).
+            Text(
+                text = stringResource(R.string.pair_guest_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+
+            // Option 1: Sign in with Google
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.google_signin_btn),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = stringResource(R.string.pair_guest_google_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (!googleAuthError.isNullOrBlank()) {
+                        Surface(
+                            color = TeslaCrimson.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = googleAuthError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     Button(
-                        onClick = {
-                            isGeneratingPin = true
-                            copiedDirectUrl = false
-                            errorMessage = null
-                            scope.launch {
-                                val (_, err) = onGeneratePairingPin()
-                                isGeneratingPin = false
-                                if (!err.isNullOrBlank()) errorMessage = err
-                            }
-                        },
-                        enabled = !isGeneratingPin,
+                        onClick = onSignInWithGoogle,
+                        enabled = !isSigningInGoogle && !isBusy,
                         colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
-                        if (isGeneratingPin) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = TextPrimary)
+                        if (isSigningInGoogle) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = TextPrimary
+                            )
                         } else {
-                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(
-                                text = stringResource(R.string.pin_generate_btn),
+                                text = stringResource(R.string.google_signin_btn),
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(start = 8.dp)
                             )
@@ -384,161 +467,188 @@ fun QrPairingScreen(
                     }
                 }
             }
-        }
 
-        if (!errorMessage.isNullOrBlank()) {
-            Surface(
-                color = TeslaCrimson.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = errorMessage ?: "",
-                    color = TextPrimary,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-
-        if (!statusMessage.isNullOrBlank()) {
-            Surface(
-                color = EmeraldNominal.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = EmeraldNominal)
-                    } else {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = EmeraldNominal, modifier = Modifier.size(18.dp))
-                    }
-                    Text(
-                        text = if (isBusy) statusMessage.orEmpty() else stringResource(R.string.pairing_success, statusMessage.orEmpty()),
-                        color = TextPrimary,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        }
-
-        // Section 2: Manual 4-Digit PIN Entry (No Long URLs Required)
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HairlineBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = manualPinOrUrl,
-                    onValueChange = { manualPinOrUrl = it },
-                    label = { Text(stringResource(R.string.pairing_manual_hint)) },
-                    placeholder = { Text("4829") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = { submitPinOrQr(manualPinOrUrl) },
-                    enabled = manualPinOrUrl.isNotBlank() && !isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    color = TeslaCrimson.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                    border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(stringResource(R.string.pairing_manual_connect), fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = errorMessage ?: "",
+                        color = TextPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
-        }
 
-        // Section 3: CameraX QR Scanner for ?pairPin=XXXX Direct Links
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, HairlineBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (!hasCameraPermission) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            if (!statusMessage.isNullOrBlank()) {
+                Surface(
+                    color = EmeraldNominal.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CameraAlt,
-                        contentDescription = null,
-                        tint = TeslaCrimson,
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.camera_permission_needed_qr),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = EmeraldNominal
+                            )
+                        } else {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = EmeraldNominal,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isBusy) statusMessage.orEmpty() else stringResource(R.string.pairing_success, statusMessage.orEmpty()),
+                            color = TextPrimary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+
+            // Option 2: Join with 6-Digit Code (GET /teslamedia/_pairIndex/{code}.json)
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Key, contentDescription = null, tint = S3xyCyan, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = stringResource(R.string.pair_join_six_digit_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                    }
+                    OutlinedTextField(
+                        value = sixDigitCodeInput,
+                        onValueChange = { updated ->
+                            sixDigitCodeInput = updated.filter { it.isDigit() }.take(6)
+                        },
+                        label = { Text(stringResource(R.string.pairing_manual_hint)) },
+                        placeholder = { Text("123456") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 4.sp
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Button(
-                        onClick = onRequestCameraPermission,
+                        onClick = { submitQrOrCode(sixDigitCodeInput) },
+                        enabled = sixDigitCodeInput.length == 6 && !isBusy,
                         colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(46.dp)
                     ) {
-                        Text(stringResource(R.string.allow_permission), fontWeight = FontWeight.SemiBold)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenAppSettings,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(42.dp)
-                    ) {
-                        Text(stringResource(R.string.open_app_settings), color = TextPrimary)
+                        Text(stringResource(R.string.pairing_manual_connect), fontWeight = FontWeight.SemiBold)
                     }
                 }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                ) {
-                    QrCameraPreview(
-                        onQrDetected = { raw ->
-                            if (raw != lastScannedRaw && scanLock.compareAndSet(false, true)) {
-                                lastScannedRaw = raw
-                                submitPinOrQr(raw)
-                            }
-                        }
-                    )
+            }
 
-                    Surface(
-                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(12.dp)
+            // Option 3: CameraX QR Scanner (?pairKey={userKey})
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (!hasCameraPermission) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = null,
+                            tint = TeslaCrimson,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.camera_permission_needed_qr),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                        Button(
+                            onClick = onRequestCameraPermission,
+                            colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.QrCodeScanner,
-                                contentDescription = null,
-                                tint = TeslaCrimson,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.scan_qr_car_screen),
-                                fontSize = 11.sp,
-                                color = TextPrimary
-                            )
+                            Text(stringResource(R.string.allow_permission), fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAppSettings,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                        ) {
+                            Text(stringResource(R.string.open_app_settings), color = TextPrimary)
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                    ) {
+                        QrCameraPreview(
+                            onQrDetected = { raw ->
+                                if (raw != lastScannedRaw && scanLock.compareAndSet(false, true)) {
+                                    lastScannedRaw = raw
+                                    submitQrOrCode(raw)
+                                }
+                            }
+                        )
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = null,
+                                    tint = TeslaCrimson,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.scan_qr_car_screen),
+                                    fontSize = 11.sp,
+                                    color = TextPrimary
+                                )
+                            }
                         }
                     }
                 }

@@ -35,13 +35,6 @@ data class MediaHistoryRecord(
     val playedAt: Long = System.currentTimeMillis()
 )
 
-data class ActivePairingPin(
-    val pin: String,
-    val userKey: String,
-    val expiresAt: Long,
-    val directUrl: String
-)
-
 /**
  * Stores permanent Firebase RTDB user namespace, Multi-VIN garage (with per-VIN tpmsMinBar),
  * theme preferences, and BLE Phone Key settings inside EncryptedSharedPreferences.
@@ -291,10 +284,13 @@ class SecurePrefsRepository(context: Context) {
         return loadBridgeConfig()
     }
 
-    fun saveLinkedUserKey(userKey: String): BridgeConfig {
-        prefs.edit()
-            .putString(KEY_LINKED_USER_KEY, userKey.trim())
-            .apply()
+    fun saveLinkedUserKey(userKey: String, email: String = ""): BridgeConfig {
+        val cleanKey = userKey.trim().lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9_-]"), "_")
+        val editor = prefs.edit().putString(KEY_LINKED_USER_KEY, cleanKey)
+        if (email.trim().contains("@")) {
+            editor.putString(KEY_GOOGLE_EMAIL, email.trim())
+        }
+        editor.apply()
         return loadBridgeConfig()
     }
 
@@ -416,14 +412,13 @@ class SecurePrefsRepository(context: Context) {
         fun deriveUserKey(email: String?, deviceId: String): String {
             val trimmedEmail = email?.trim().orEmpty()
             if (trimmedEmail.contains("@")) {
-                val localPart = trimmedEmail.substringBefore("@").lowercase()
-                val sanitized = localPart
-                    .replace(Regex("[^a-z0-9_]"), "_")
-                    .replace(Regex("_+"), "_")
-                    .trim('_')
+                val sanitized = trimmedEmail
+                    .lowercase(java.util.Locale.US)
+                    .substringBefore("@")
+                    .replace(Regex("[^a-z0-9_-]"), "_")
                 if (sanitized.isNotEmpty()) return sanitized
             }
-            val cleanDev = deviceId.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "").ifEmpty { "device" }
+            val cleanDev = deviceId.trim().lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9_-]"), "").ifEmpty { "device" }
             return "guest_$cleanDev"
         }
 
@@ -431,11 +426,25 @@ class SecurePrefsRepository(context: Context) {
             if (!email.isNullOrBlank() && email.contains("@")) {
                 return deriveUserKey(email, deviceId)
             }
-            val cleanLinked = linkedUserKey?.trim()?.lowercase()
-                ?.replace(Regex("[^a-z0-9_-]"), "")
+            val cleanLinked = linkedUserKey?.trim()?.lowercase(java.util.Locale.US)
+                ?.replace(Regex("[^a-z0-9_-]"), "_")
                 .orEmpty()
-            if (cleanLinked.isNotEmpty()) return cleanLinked
+            if (cleanLinked.isNotEmpty() && !cleanLinked.startsWith("guest_")) return cleanLinked
             return deriveUserKey(null, deviceId)
+        }
+
+        fun computePairCode(userKey: String): String {
+            var h = 0x811c9dc5L
+            for (ch in userKey) {
+                h = h xor ch.code.toLong()
+                h = (h * 0x01000193L) and 0xFFFFFFFFL
+            }
+            return (100000L + (h % 900000L)).toString()
+        }
+
+        fun buildPermanentPairQrUrl(userKey: String): String {
+            val clean = userKey.trim().lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9_-]"), "_")
+            return "$DEFAULT_SERVER_BASE_URL/?pairKey=$clean"
         }
 
         fun isAdminUserKey(userKey: String?): Boolean {
@@ -540,6 +549,11 @@ data class BridgeConfig(
 ) {
     val effectiveTheme: String
         get() = personalTheme.ifBlank { globalDefaultTheme }.ifBlank { SecurePrefsRepository.THEME_S3XY }
+
+    val isLinked: Boolean
+        get() = (googleAccountEmail.isNotBlank() || linkedUserKey.isNotBlank()) &&
+            userKey.isNotBlank() &&
+            !userKey.startsWith("guest_")
 
     val isAdmin: Boolean
         get() = SecurePrefsRepository.isAdminUserKey(userKey)

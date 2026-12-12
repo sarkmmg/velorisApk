@@ -31,7 +31,7 @@ import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
-import com.teslakey.companion.server.PinParseResult
+import com.teslakey.companion.server.PairInputResult
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
 import com.teslakey.companion.ui.TeslaKeyApp
@@ -386,11 +386,8 @@ class MainActivity : FragmentActivity() {
                         }
                     },
                     onSyncTelemetryNow = { wake -> syncTelemetryOnce(wake) },
-                    onGeneratePairingPin = {
-                        uploader.generatePairingPin()
-                    },
-                    onRedeemPinOrQr = { rawInput ->
-                        val res = uploader.redeemPinOrQr(rawInput)
+                    onLinkByQrOrCode = { rawInput ->
+                        val res = uploader.linkByQrOrSixDigitCode(rawInput)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                         if (hasPermissions) {
                             startConnectedDeviceServiceSafely()
@@ -560,10 +557,14 @@ class MainActivity : FragmentActivity() {
         if (intent.action == Intent.ACTION_VIEW) {
             val dataUri = intent.data ?: return
             val urlString = dataUri.toString()
-            if (TeslaMediaServerClient.parsePairPinInput(urlString) is PinParseResult.Valid) {
-                lifecycleScope.launch {
-                    uploader.redeemPinOrQr(urlString)
-                    bridgeConfig = prefsRepository.loadBridgeConfig()
+            if (TeslaMediaServerClient.parsePairingInput(urlString) is PairInputResult.PairKey) {
+                if (!bridgeConfig.isLinked) {
+                    lifecycleScope.launch {
+                        uploader.linkByQrOrSixDigitCode(urlString)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        activeDestination = TeslaKeyDestination.QR_PAIR
+                    }
+                } else {
                     activeDestination = TeslaKeyDestination.QR_PAIR
                 }
                 return

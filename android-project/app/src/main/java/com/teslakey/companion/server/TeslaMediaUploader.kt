@@ -1,6 +1,5 @@
 package com.teslakey.companion.server
 
-import com.teslakey.companion.data.ActivePairingPin
 import com.teslakey.companion.data.MediaHistoryRecord
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.TrustedDeviceRecord
@@ -21,7 +20,6 @@ data class TeslaMediaUploadState(
     val activeVin: String = "",
     val isTrusted: Boolean = true,
     val trustedDevices: List<TrustedDeviceRecord> = emptyList(),
-    val activePairingPin: ActivePairingPin? = null,
     val globalDefaultTheme: String = SecurePrefsRepository.THEME_S3XY,
     val uploadEnabled: Boolean = true,
     val isUploading: Boolean = false,
@@ -33,7 +31,8 @@ data class TeslaMediaUploadState(
  * Conflated latest-snapshot Firebase RTDB uploader & permanent account sync manager.
  * - Writes telemetry to /teslamedia/{userKey}/vehicles/{VIN}/telemetry.json
  * - Registers this phone permanently in /teslamedia/{userKey}/devices/{deviceId}.json
- * - Manages 4-digit one-time PIN creation & redemption via /teslamedia/_pairingPins/{pin}.json
+ * - Publishes deterministic FNV-1a 6-digit pairCode to /teslamedia/_pairIndex/{pairCode}.json
+ *   and /teslamedia/{userKey}/account/pairCode.json when linked
  * - Reads/writes /teslamedia/_globalConfig/defaultTheme (write restricted to sarkmmg)
  */
 class TeslaMediaUploader(
@@ -90,11 +89,14 @@ class TeslaMediaUploader(
             trusted = true,
             lastSeen = System.currentTimeMillis()
         )
-        client.registerTrustedDevice(cfg.userKey, deviceRecord)
-        if (cfg.googleAccountEmail.isNotBlank()) {
-            client.syncProfile(cfg.userKey, cfg.googleAccountEmail)
+        if (cfg.isLinked) {
+            client.syncPairIndexAndAccountCode(cfg.userKey, cfg.googleAccountEmail)
+            client.registerTrustedDevice(cfg.userKey, deviceRecord)
+            if (cfg.googleAccountEmail.isNotBlank()) {
+                client.syncProfile(cfg.userKey, cfg.googleAccountEmail)
+            }
         }
-        val remoteDevices = client.fetchTrustedDevices(cfg.userKey)
+        val remoteDevices = if (cfg.isLinked) client.fetchTrustedDevices(cfg.userKey) else emptyList()
         val remoteTheme = client.fetchGlobalDefaultTheme()
         if (remoteTheme != null) {
             prefs.saveGlobalDefaultTheme(remoteTheme)
@@ -103,35 +105,35 @@ class TeslaMediaUploader(
             it.copy(
                 userKey = cfg.userKey,
                 activeVin = cfg.vin,
-                trustedDevices = if (remoteDevices.isNotEmpty()) remoteDevices else listOf(deviceRecord),
+                trustedDevices = if (remoteDevices.isNotEmpty()) remoteDevices else if (cfg.isLinked) listOf(deviceRecord) else emptyList(),
                 globalDefaultTheme = remoteTheme ?: cfg.globalDefaultTheme
             )
         }
     }
 
-    suspend fun generatePairingPin(): Pair<ActivePairingPin?, String?> {
-        val cfg = prefs.loadBridgeConfig()
-        val (pinObj, err) = client.createPairingPin(cfg.userKey, cfg.serverBaseUrl)
-        if (pinObj != null) {
-            _state.update { it.copy(activePairingPin = pinObj, lastError = null) }
-        } else if (!err.isNullOrBlank()) {
-            _state.update { it.copy(lastError = err) }
+    suspend fun linkByQrOrSixDigitCode(rawInput: String): PairLinkResult {
+        val currentCfg = prefs.loadBridgeConfig()
+        if (currentCfg.isLinked) {
+            return PairLinkResult.Error("Sign out first to link a different account")
         }
-        return pinObj to err
-    }
 
-    suspend fun redeemPinOrQr(rawInput: String): PinRedeemResult {
-        val res = client.redeemPairingPin(rawInput)
-        if (res is PinRedeemResult.Success) {
-            val updatedCfg = prefs.saveLinkedUserKey(res.userKey)
+        val resolved: PairLinkResult = when (val parsed = TeslaMediaServerClient.parsePairingInput(rawInput)) {
+            is PairInputResult.PairKey -> PairLinkResult.Success(userKey = parsed.userKey, email = "")
+            is PairInputResult.SixDigitCode -> client.lookupPairCode(parsed.code)
+            is PairInputResult.Invalid -> PairLinkResult.Error("Scan a ?pairKey QR code or enter a 6-digit code")
+        }
+
+        if (resolved is PairLinkResult.Success) {
+            val updatedCfg = prefs.saveLinkedUserKey(resolved.userKey, resolved.email)
             val deviceRecord = TrustedDeviceRecord(
                 deviceId = updatedCfg.deviceId,
                 label = prefs.defaultDeviceLabel(),
                 trusted = true,
                 lastSeen = System.currentTimeMillis()
             )
-            client.registerTrustedDevice(res.userKey, deviceRecord)
-            val devices = client.fetchTrustedDevices(res.userKey)
+            client.syncPairIndexAndAccountCode(updatedCfg.userKey, updatedCfg.googleAccountEmail)
+            client.registerTrustedDevice(updatedCfg.userKey, deviceRecord)
+            val devices = client.fetchTrustedDevices(updatedCfg.userKey)
             _state.update {
                 it.copy(
                     userKey = updatedCfg.userKey,
@@ -144,12 +146,12 @@ class TeslaMediaUploader(
                 triggerUploadLoop(immediate = true)
             }
         }
-        return res
+        return resolved
     }
 
     suspend fun refreshTrustedDevices() {
         val cfg = prefs.loadBridgeConfig()
-        val devices = client.fetchTrustedDevices(cfg.userKey)
+        val devices = if (cfg.isLinked) client.fetchTrustedDevices(cfg.userKey) else emptyList()
         _state.update { it.copy(userKey = cfg.userKey, trustedDevices = devices) }
     }
 
@@ -162,8 +164,7 @@ class TeslaMediaUploader(
             _state.update {
                 it.copy(
                     userKey = fallbackCfg.userKey,
-                    trustedDevices = remaining,
-                    activePairingPin = null
+                    trustedDevices = remaining
                 )
             }
         } else {
@@ -175,6 +176,9 @@ class TeslaMediaUploader(
     fun syncAccountAndSettings(language: String) {
         scope.launch {
             val cfg = prefs.loadBridgeConfig()
+            if (cfg.isLinked) {
+                client.syncPairIndexAndAccountCode(cfg.userKey, cfg.googleAccountEmail)
+            }
             client.syncProfile(cfg.userKey, cfg.googleAccountEmail)
             client.syncUserSettings(
                 userKey = cfg.userKey,
@@ -189,7 +193,7 @@ class TeslaMediaUploader(
                 lastSeen = System.currentTimeMillis()
             )
             client.registerTrustedDevice(cfg.userKey, deviceRecord)
-            val devices = client.fetchTrustedDevices(cfg.userKey)
+            val devices = if (cfg.isLinked) client.fetchTrustedDevices(cfg.userKey) else emptyList()
             _state.update {
                 it.copy(
                     userKey = cfg.userKey,

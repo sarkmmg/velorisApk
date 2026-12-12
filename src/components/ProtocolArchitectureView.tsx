@@ -28,11 +28,11 @@ export const ProtocolArchitectureView: React.FC<ProtocolArchitectureViewProps> =
     {
       index: '03.',
       title: isKa
-        ? 'სანდო მოწყობილობები, ერთჯერადი 4-ნიშნა PIN + QR ბმული და StrongBox'
-        : 'Trusted Devices, One-Time 4-Digit PIN + Direct QR Link & StrongBox',
+        ? 'სანდო მოწყობილობები, მუდმივი ?pairKey QR + 6-ნიშნა კოდი და StrongBox'
+        : 'Trusted Devices, Permanent ?pairKey QR + 6-Digit Code & StrongBox',
       body: isKa
-        ? 'ახალი მოწყობილობის დასაკავშირებლად გენერირდება 5-წუთიანი ერთჯერადი 4-ნიშნა PIN (/teslamedia/_pairingPins/{pin}) და პირდაპირი ?pairPin={pin} QR ბმული. დაკავშირების შემდეგ მოწყობილობა მუდმივად ინახება /devices/{deviceId}-ში, ხოლო EC P-256 BLE გასაღები დაცულია Android Keystore StrongBox-ით.'
-        : 'Linking a new car browser or phone generates a 5-minute one-time 4-digit PIN (/teslamedia/_pairingPins/{pin}) and a scannable ?pairPin={pin} QR code. Once linked, the device is trusted permanently under /devices/{deviceId} until disconnected in Settings, while the EC P-256 BLE key lives in Android Keystore StrongBox.',
+        ? 'ავტორიზებული ანგარიში ავტომატურად აჩვენებს მუდმივ QR კოდს (?pairKey={userKey}) და დეტერმინისტულ 6-ნიშნა FNV-1a კოდს (/teslamedia/_pairIndex/{code}). სტუმარი მოწყობილობა უკავშირდება QR სკანირებით, 6-ნიშნა კოდით ან Google-ით შესვლით, ხოლო EC P-256 BLE გასაღები დაცულია Android Keystore StrongBox-ით.'
+        : 'Signed-in accounts automatically display a permanent ?pairKey={userKey} QR code and deterministic FNV-1a 6-digit code (/teslamedia/_pairIndex/{code}). Guest devices link via QR scan, 6-digit code lookup, or Google Sign-In, while the EC P-256 BLE key lives in Android Keystore StrongBox.',
     },
     {
       index: '04.',
