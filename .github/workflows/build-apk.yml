@@ -21,6 +21,18 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Restore google-services.json from Secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            mkdir -p android-project/app
+            printf "%s\n" "$GOOGLE_SERVICES_JSON" > android-project/app/google-services.json
+            echo "Loaded google-services.json from GOOGLE_SERVICES_JSON secret."
+          else
+            echo "WARNING: GOOGLE_SERVICES_JSON secret is not set."
+          fi
+
       - name: Setup Permanent Debug Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
