@@ -137,9 +137,10 @@ fun VehicleOverviewScreen(
     val batteryPct = vehicleSnapshot.batteryLevel ?: telemetry?.battery
     val lowBattery = batteryPct != null && batteryPct <= 20
     val isClimateOn = vehicleSnapshot.isClimateOn == true
-    val isCharging = vehicleSnapshot.isCharging == true ||
+    val isCharging = vehicleSnapshot.isCharging ?: (
         telemetry?.charging?.state.equals("Charging", ignoreCase = true) ||
-        (telemetry?.charging?.powerKw ?: 0.0) > 0.0
+            (telemetry?.charging?.powerKw ?: 0.0) > 0.0
+    )
     val sentryOn = vehicleSnapshot.isSentryOn ?: telemetry?.sentry ?: false
     val gear = if (isCharging) "P" else (telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P")
     val speedKmh = if (isCharging) 0.0 else (telemetry?.speed ?: 0.0)

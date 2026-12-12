@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -111,19 +110,18 @@ fun ClimateScreen(
     activityStage: Stage?,
     onExecuteBleCommand: (String, Map<String, String>) -> Unit
 ) {
-    val climate = vehicleSnapshot.climate
     val isClimateOn = vehicleSnapshot.isClimateOn == true
-    val defrostOn = climate?.takeIf { it.hasIsFrontDefrosterOn() }?.isFrontDefrosterOn == true
-    val bioweaponOn = climate?.takeIf { it.hasBioweaponModeOn() }?.bioweaponModeOn == true
-    val wheelHeatOn = climate?.takeIf { it.hasSteeringWheelHeater() }?.steeringWheelHeater == true
+    val defrostOn = vehicleSnapshot.isFrontDefrosterOn == true
+    val bioweaponOn = vehicleSnapshot.isBioweaponOn == true
+    val wheelHeatOn = vehicleSnapshot.isSteeringWheelHeaterOn == true
 
-    val frontLeftLvl = climate?.takeIf { it.hasSeatHeaterLeft() }?.seatHeaterLeft ?: 0
-    val frontRightLvl = climate?.takeIf { it.hasSeatHeaterRight() }?.seatHeaterRight ?: 0
-    val rearLeftLvl = climate?.takeIf { it.hasSeatHeaterRearLeft() }?.seatHeaterRearLeft ?: 0
-    val rearCenterLvl = climate?.takeIf { it.hasSeatHeaterRearCenter() }?.seatHeaterRearCenter ?: 0
-    val rearRightLvl = climate?.takeIf { it.hasSeatHeaterRearRight() }?.seatHeaterRearRight ?: 0
+    val frontLeftLvl = vehicleSnapshot.seatHeaterLevel("front-left")
+    val frontRightLvl = vehicleSnapshot.seatHeaterLevel("front-right")
+    val rearLeftLvl = vehicleSnapshot.seatHeaterLevel("2nd-row-left")
+    val rearCenterLvl = vehicleSnapshot.seatHeaterLevel("2nd-row-center")
+    val rearRightLvl = vehicleSnapshot.seatHeaterLevel("2nd-row-right")
 
-    val activeKeeper = climate?.takeIf { it.hasClimateKeeperMode() }?.climateKeeperMode?.typeCase
+    val activeKeeper = vehicleSnapshot.climateKeeperType
     val confirmedTemp = vehicleSnapshot.driverTempSetting ?: telemetry?.targetTemp?.toFloat()
     val initialTemp = ((confirmedTemp ?: 21.5f) * 2f).roundToInt() / 2f
 
@@ -170,8 +168,7 @@ fun ClimateScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 32.dp),
+            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Cabin & Outside Temperatures + updated timestamp
@@ -239,76 +236,91 @@ fun ClimateScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Header row: icon + title on left, confirmation pill on right (never collides with stepper)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Thermostat,
-                                contentDescription = null,
-                                tint = if (isClimateOn) EmeraldNominal else TextSecondary
-                            )
-                            Text(
-                                text = stringResource(R.string.target_temp_label),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary
-                            )
-                            CommandConfirmationBadge(confirmationState, CommandDomainTag.CLIMATE_TEMP)
-                        }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Thermostat,
+                            contentDescription = null,
+                            tint = if (isClimateOn) EmeraldNominal else TextSecondary
+                        )
+                        Text(
+                            text = stringResource(R.string.target_temp_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    CommandConfirmationBadge(confirmationState, CommandDomainTag.CLIMATE_TEMP)
+                }
+
+                // Dedicated full-width stepper row so temperature & +/- buttons never wrap or clip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val next = (previewTempC - 0.5f).coerceAtLeast(15.0f)
+                            val rounded = ((next * 2f).roundToInt() / 2f)
+                            previewTempC = rounded
+                            stepperPendingTemp = rounded
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.Remove, contentDescription = null, tint = TextPrimary)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%.1f°C", previewTempC),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                         if (confirmedTemp != null && abs(confirmedTemp - previewTempC) >= 0.35f) {
                             Text(
                                 text = "BLE: ${String.format(Locale.US, "%.1f°C", confirmedTemp)}",
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
-                                color = TextSecondary
+                                color = TextSecondary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    OutlinedButton(
+                        onClick = {
+                            val next = (previewTempC + 0.5f).coerceAtMost(28.0f)
+                            val rounded = ((next * 2f).roundToInt() / 2f)
+                            previewTempC = rounded
+                            stepperPendingTemp = rounded
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(46.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = {
-                                val next = (previewTempC - 0.5f).coerceAtLeast(15.0f)
-                                val rounded = ((next * 2f).roundToInt() / 2f)
-                                previewTempC = rounded
-                                stepperPendingTemp = rounded
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Icon(Icons.Rounded.Remove, contentDescription = null, tint = TextPrimary)
-                        }
-                        Text(
-                            text = String.format(Locale.US, "%.1f°C", previewTempC),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                val next = (previewTempC + 0.5f).coerceAtMost(28.0f)
-                                val rounded = ((next * 2f).roundToInt() / 2f)
-                                previewTempC = rounded
-                                stepperPendingTemp = rounded
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = TextPrimary)
-                        }
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = TextPrimary)
                     }
                 }
 
@@ -336,7 +348,7 @@ fun ClimateScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Power On / Off row with confirmation badge
+                // Power On / Off row with compact padding so Georgian labels fit cleanly
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -348,6 +360,7 @@ fun ClimateScreen(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isClimateOn) EmeraldNominal else SurfaceElevated
                         ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).height(46.dp)
                     ) {
@@ -355,35 +368,48 @@ fun ClimateScreen(
                             Icons.Rounded.AcUnit,
                             contentDescription = null,
                             tint = if (isClimateOn) ObsidianBackground else TextPrimary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = stringResource(R.string.state_on),
                             color = if (isClimateOn) ObsidianBackground else TextPrimary,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 6.dp)
+                            modifier = Modifier.padding(start = 5.dp)
                         )
                     }
                     OutlinedButton(
                         onClick = { onExecuteBleCommand("climate-off", emptyMap()) },
                         enabled = activityStage == null,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (!isClimateOn) TeslaCrimson.copy(alpha = 0.7f) else HairlineBorder
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (!isClimateOn) TeslaCrimson.copy(alpha = 0.16f) else Color.Transparent
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).height(46.dp)
                     ) {
                         Icon(
                             Icons.Rounded.PowerSettingsNew,
                             contentDescription = null,
-                            tint = TextPrimary,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (!isClimateOn) TeslaCrimson else TextPrimary,
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = stringResource(R.string.state_off),
-                            color = TextPrimary,
+                            color = if (!isClimateOn) TextPrimary else TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = if (!isClimateOn) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 6.dp)
+                            modifier = Modifier.padding(start = 5.dp)
                         )
                     }
                 }

@@ -78,4 +78,29 @@ class AppUpdaterTest {
         assertFalse(AppUpdater.isTrustedGithubDownloadUrl("http://github.com/sarkmmg/velorisApk/releases/download/v1.0.18/S3XY-Drive.apk"))
         assertFalse(AppUpdater.isTrustedGithubDownloadUrl("https://evil.example.com/S3XY-Drive.apk"))
     }
+
+    @Test
+    fun `parseRedirectLocation resolves tag and direct APK URL without GitHub API`() {
+        val location = "https://github.com/sarkmmg/velorisApk/releases/tag/v1.0.21"
+        assertEquals("v1.0.21", AppUpdater.extractTagFromRedirectLocation(location))
+
+        val available = AppUpdater.parseRedirectLocation(location, currentVersionCode = 18)
+        assertTrue(available is UpdateCheckResult.UpdateAvailable)
+        val info = (available as UpdateCheckResult.UpdateAvailable).info
+        assertEquals("v1.0.21", info.versionName)
+        assertEquals(21, info.versionCode)
+        assertEquals(
+            "https://github.com/sarkmmg/velorisApk/releases/download/v1.0.21/S3XY-Drive.apk",
+            info.downloadUrl
+        )
+
+        val upToDate = AppUpdater.parseRedirectLocation(location, currentVersionCode = 21)
+        assertTrue(upToDate is UpdateCheckResult.UpToDate)
+    }
+
+    @Test
+    fun `formatShortNetworkError maps common network exceptions cleanly`() {
+        assertEquals("timeout", AppUpdater.formatShortNetworkError(java.net.SocketTimeoutException("Read timed out")))
+        assertEquals("DNS / offline", AppUpdater.formatShortNetworkError(java.net.UnknownHostException("api.github.com")))
+    }
 }

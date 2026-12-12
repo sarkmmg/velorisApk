@@ -831,7 +831,10 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = stringResource(R.string.update_up_to_date),
+                            text = stringResource(
+                                R.string.update_up_to_date,
+                                BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = EmeraldNominal,

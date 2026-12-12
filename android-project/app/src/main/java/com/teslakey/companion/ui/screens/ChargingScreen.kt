@@ -109,7 +109,7 @@ fun ChargingScreen(
     onOpenGeorgiaChargers: () -> Unit = {}
 ) {
     val charge = vehicleSnapshot.charge
-    val isCharging = vehicleSnapshot.isCharging == true ||
+    val isCharging = vehicleSnapshot.isCharging ?:
         telemetry?.charging?.state.equals("Charging", ignoreCase = true)
     val batteryPct = vehicleSnapshot.batteryLevel ?: telemetry?.battery
     val lowBattery = batteryPct != null && batteryPct <= 20
@@ -654,7 +654,12 @@ fun ChargingScreen(
                         text = stringResource(R.string.charge_amps_label),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -677,7 +682,9 @@ fun ChargingScreen(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
-                            color = EmeraldNominal
+                            color = EmeraldNominal,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         OutlinedButton(
                             onClick = {

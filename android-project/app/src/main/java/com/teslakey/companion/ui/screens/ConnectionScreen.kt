@@ -84,6 +84,12 @@ fun ConnectionScreen(
     onDisconnect: () -> Unit,
     onRefreshSession: () -> Unit,
     onEnrollKey: () -> Unit,
+    isScanning: Boolean = false,
+    isConnecting: Boolean = false,
+    isPairing: Boolean = false,
+    rememberedBleAddress: String? = null,
+    onReconnectBle: () -> Unit = {},
+    onForgetBle: () -> Unit = {},
     nearbyBleCount: Int = 0,
     showAllBleDevices: Boolean = false,
     onToggleShowAllBle: (Boolean) -> Unit = {}
@@ -157,6 +163,88 @@ fun ConnectionScreen(
                             Text(
                                 text = stringResource(R.string.verify_key_status),
                                 color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Remembered / Active Vehicle Recovery Card — ALWAYS enabled even if a BLE job is busy
+        val hasSavedBleCar = !rememberedBleAddress.isNullOrBlank() ||
+            connectionState == BleConnectionState.CONNECTED ||
+            isVehicleConfirmed ||
+            enrollmentState != EnrollmentState.NOT_ENROLLED
+        if (hasSavedBleCar) {
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ble_remembered_vehicle_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!rememberedBleAddress.isNullOrBlank()) {
+                            Text(
+                                text = rememberedBleAddress,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = EmeraldNominal
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onReconnectBle,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.65f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ble_reconnect_button),
+                                color = EmeraldNominal,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                selectedDeviceAddress = null
+                                macInput = ""
+                                onForgetBle()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ble_forget_reset_button),
+                                color = TeslaCrimson,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -261,7 +349,7 @@ fun ConnectionScreen(
                 ) {
                     Button(
                         onClick = {
-                            if (connectionState == BleConnectionState.SCANNING) onStopScan() else onStartScan()
+                            if (isScanning || connectionState == BleConnectionState.SCANNING) onStopScan() else onStartScan()
                         },
                         enabled = hasRequiredPermissions && isBluetoothEnabled && isBleSupported,
                         colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
@@ -275,7 +363,7 @@ fun ConnectionScreen(
                         )
                         Text(
                             text = stringResource(
-                                if (connectionState == BleConnectionState.SCANNING) R.string.stop_scan else R.string.scan_vehicles
+                                if (isScanning || connectionState == BleConnectionState.SCANNING) R.string.stop_scan else R.string.scan_vehicles
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -467,6 +555,7 @@ fun ConnectionScreen(
                                 fontSize = 11.sp,
                                 color = if (highlighted || car.alreadyConnected) TextPrimary else TextSecondary
                             )
+                            val isBusyAction = isConnecting || isPairing
                             Button(
                                 onClick = {
                                     selectedDeviceAddress = car.address
@@ -476,16 +565,27 @@ fun ConnectionScreen(
                                         onConnectCar(car)
                                     }
                                 },
-                                enabled = connectionState != BleConnectionState.CONNECTING,
+                                enabled = !isBusyAction,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (highlighted) EmeraldNominal else SurfaceElevated
                                 ),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth().height(44.dp)
                             ) {
+                                if (isBusyAction && highlighted) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = ObsidianBackground,
+                                        modifier = Modifier.size(16.dp).padding(end = 6.dp)
+                                    )
+                                }
                                 Text(
                                     text = stringResource(
-                                        if (highlighted) R.string.confirm_and_request_key else R.string.connect_device
+                                        when {
+                                            isBusyAction && highlighted -> R.string.ble_connecting_progress
+                                            highlighted -> R.string.confirm_and_request_key
+                                            else -> R.string.connect_device
+                                        }
                                     ),
                                     color = if (highlighted) ObsidianBackground else TextPrimary,
                                     fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
@@ -493,6 +593,52 @@ fun ConnectionScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     fontSize = 13.sp
                                 )
+                            }
+                            if (highlighted) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedDeviceAddress = car.address
+                                            onConnectCar(car)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.65f)),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(40.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.ble_reconnect_button),
+                                            color = EmeraldNominal,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedDeviceAddress = null
+                                            macInput = ""
+                                            onForgetBle()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(40.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.ble_forget_reset_button),
+                                            color = TeslaCrimson,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -19,8 +19,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.URL
+import java.net.URLDecoder
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 data class UpdateInfo(
     val versionName: String,
@@ -64,8 +72,11 @@ data class AppUpdateUiState(
 /**
  * In-App Auto-Updater powered by GitHub Releases (`sarkmmg/velorisApk`).
  *
- * - Checks `releases/latest`, parses the trailing numeric version code from `tag_name`
- *   (e.g. `"v1.0.18"` -> `18`), and compares against `BuildConfig.VERSION_CODE`.
+ * - Primary check: `https://api.github.com/repos/sarkmmg/velorisApk/releases/latest` with
+ *   explicit GitHub API headers (`User-Agent: S3XY-Drive-Android`, `Accept`, `X-GitHub-Api-Version`).
+ * - Rate-limit-free fallback: if `api.github.com` returns 403/429 or any error, checks
+ *   `https://github.com/sarkmmg/velorisApk/releases/latest` with `instanceFollowRedirects = false`
+ *   and parses the `Location` header (`/releases/tag/v1.0.21`).
  * - Downloads `S3XY-Drive.apk` into `cacheDir/updates/S3XY-Drive.apk` with 0..100% progress.
  * - Verifies `canRequestPackageInstalls()` before launching the Android package installer
  *   via `FileProvider`.
@@ -87,28 +98,92 @@ class AppUpdater(
     suspend fun checkForUpdateDetailed(
         currentVersionCode: Int = BuildConfig.VERSION_CODE
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
-        try {
-            val request = Request.Builder()
-                .url(LATEST_RELEASE_URL)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "S3XY-Drive-Android/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
+        val primaryResult = checkViaGithubApi(currentVersionCode)
+        if (primaryResult !is UpdateCheckResult.Error) {
+            return@withContext primaryResult
+        }
 
-            httpClient.newCall(request).execute().use { response ->
-                val bodyText = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext UpdateCheckResult.Error("GitHub HTTP ${response.code}")
-                }
-                if (bodyText.isBlank()) {
-                    return@withContext UpdateCheckResult.Error("Empty release response")
-                }
-                parseLatestReleaseJson(bodyText, currentVersionCode)
+        val fallbackResult = checkViaHtmlRedirectFallback(currentVersionCode)
+        if (fallbackResult !is UpdateCheckResult.Error) {
+            return@withContext fallbackResult
+        }
+
+        // Prefer primary diagnostic reason (e.g. HTTP 403 / timeout) if informative, else fallback reason
+        val reason = primaryResult.message.ifBlank { fallbackResult.message }.ifBlank { "network error" }
+        UpdateCheckResult.Error(reason)
+    }
+
+    private fun checkViaGithubApi(currentVersionCode: Int): UpdateCheckResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = API_TIMEOUT_MS
+                readTimeout = API_TIMEOUT_MS
+                instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", GITHUB_API_VERSION)
             }
+
+            val statusCode = conn.responseCode
+            if (statusCode !in 200..299) {
+                return UpdateCheckResult.Error("HTTP $statusCode")
+            }
+
+            val bodyText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (bodyText.isBlank()) {
+                return UpdateCheckResult.Error("empty response")
+            }
+            parseLatestReleaseJson(bodyText, currentVersionCode)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            UpdateCheckResult.Error(e.message ?: "Network error")
+            UpdateCheckResult.Error(formatShortNetworkError(e))
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Rate-limit-free fallback: queries GitHub's HTML `/releases/latest` endpoint with
+     * `instanceFollowRedirects = false` and reads the `Location` header
+     * (e.g. `https://github.com/sarkmmg/velorisApk/releases/tag/v1.0.21`).
+     */
+    private fun checkViaHtmlRedirectFallback(currentVersionCode: Int): UpdateCheckResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(HTML_LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = API_TIMEOUT_MS
+                readTimeout = API_TIMEOUT_MS
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml")
+            }
+
+            val statusCode = conn.responseCode
+            val locationHeader = conn.getHeaderField("Location")
+                ?: conn.getHeaderField("location")
+                ?: conn.url?.toString()
+
+            if (statusCode in 300..399 || statusCode in 200..299) {
+                val parsed = parseRedirectLocation(locationHeader, currentVersionCode)
+                if (parsed != null) {
+                    return parsed
+                }
+                return UpdateCheckResult.Error("HTTP $statusCode")
+            }
+
+            UpdateCheckResult.Error("HTTP $statusCode")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            UpdateCheckResult.Error(formatShortNetworkError(e))
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -134,7 +209,7 @@ class AppUpdater(
             val request = Request.Builder()
                 .url(downloadUrl)
                 .header("Accept", "application/octet-stream")
-                .header("User-Agent", "S3XY-Drive-Android/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", USER_AGENT)
                 .get()
                 .build()
 
@@ -259,8 +334,14 @@ class AppUpdater(
     }
 
     companion object {
-        const val LATEST_RELEASE_URL = "https://api.github.com/repos/sarkmmg/velorisApk/releases/latest"
+        const val REPO_SLUG = "sarkmmg/velorisApk"
+        const val LATEST_RELEASE_URL = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
+        const val HTML_LATEST_RELEASE_URL = "https://github.com/$REPO_SLUG/releases/latest"
         const val TARGET_APK_NAME = "S3XY-Drive.apk"
+        const val USER_AGENT = "S3XY-Drive-Android"
+        const val GITHUB_API_VERSION = "2022-11-28"
+
+        private const val API_TIMEOUT_MS = 15_000
         private const val UPDATES_DIR_NAME = "updates"
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val DOWNLOAD_BUFFER_BYTES = 8 * 1024
@@ -274,6 +355,75 @@ class AppUpdater(
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+
+        internal fun buildDirectApkDownloadUrl(tag: String): String {
+            return "https://github.com/$REPO_SLUG/releases/download/$tag/$TARGET_APK_NAME"
+        }
+
+        internal fun formatShortNetworkError(error: Throwable): String {
+            return when (error) {
+                is SocketTimeoutException -> "timeout"
+                is UnknownHostException -> "DNS / offline"
+                is ConnectException -> "connection refused"
+                is SSLException -> "SSL error"
+                is IOException -> {
+                    val msg = error.message?.trim().orEmpty()
+                    when {
+                        msg.contains("timeout", ignoreCase = true) -> "timeout"
+                        msg.isNotEmpty() -> msg.take(48)
+                        else -> "I/O error"
+                    }
+                }
+                else -> error.message?.trim()?.take(48)?.ifEmpty { error.javaClass.simpleName } ?: "network error"
+            }
+        }
+
+        /**
+         * Extracts release tag (e.g. `"v1.0.21"`) from a GitHub redirect `Location` header
+         * such as `https://github.com/sarkmmg/velorisApk/releases/tag/v1.0.21`.
+         */
+        internal fun extractTagFromRedirectLocation(location: String?): String? {
+            val raw = location?.trim().orEmpty()
+            if (raw.isEmpty()) return null
+            val marker = "/releases/tag/"
+            val idx = raw.indexOf(marker, ignoreCase = true)
+            if (idx < 0) return null
+            val after = raw.substring(idx + marker.length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .substringBefore('/')
+                .trim()
+            if (after.isEmpty()) return null
+            return runCatching { URLDecoder.decode(after, "UTF-8") }.getOrDefault(after).trim().ifEmpty { null }
+        }
+
+        /**
+         * Pure JVM parser for GitHub HTML `/releases/latest` redirect `Location` header.
+         */
+        internal fun parseRedirectLocation(
+            location: String?,
+            currentVersionCode: Int
+        ): UpdateCheckResult? {
+            val tag = extractTagFromRedirectLocation(location) ?: return null
+            val remoteCode = extractVersionCodeFromTag(tag) ?: return null
+            if (remoteCode > currentVersionCode) {
+                val downloadUrl = buildDirectApkDownloadUrl(tag)
+                if (isTrustedGithubDownloadUrl(downloadUrl)) {
+                    return UpdateCheckResult.UpdateAvailable(
+                        UpdateInfo(
+                            versionName = normalizeVersionLabel(tag),
+                            versionCode = remoteCode,
+                            downloadUrl = downloadUrl,
+                            releaseNotes = ""
+                        )
+                    )
+                }
+            }
+            return UpdateCheckResult.UpToDate(
+                latestTag = tag,
+                remoteCode = remoteCode
+            )
+        }
 
         /**
          * Extracts the trailing numeric version code from a GitHub release tag.
@@ -323,7 +473,7 @@ class AppUpdater(
         ): UpdateCheckResult {
             val root = runCatching { jsonParser.parseToJsonElement(jsonBody) as? JsonObject }
                 .getOrNull()
-                ?: return UpdateCheckResult.Error("Invalid GitHub release JSON")
+                ?: return UpdateCheckResult.Error("invalid JSON")
 
             val tagName = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val releaseNotes = root["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -346,7 +496,9 @@ class AppUpdater(
                 }
             }
 
-            val apkDownloadUrl = preferredApkUrl ?: fallbackApkUrl
+            val apkDownloadUrl = preferredApkUrl
+                ?: fallbackApkUrl
+                ?: tagName.takeIf { it.isNotBlank() }?.let { buildDirectApkDownloadUrl(it) }
 
             if (remoteCode != null && remoteCode > currentVersionCode && !apkDownloadUrl.isNullOrBlank()) {
                 return UpdateCheckResult.UpdateAvailable(

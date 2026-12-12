@@ -350,7 +350,14 @@
     <string name="update_permission_needed">Allow "Install unknown apps" for S3XY Drive in Settings, then return to finish installing.</string>
     <string name="update_check_button">🔄 Check for Updates</string>
     <string name="update_checking_label">Checking for updates…</string>
-    <string name="update_up_to_date">✅ You are on the latest version</string>
+    <string name="update_up_to_date">✅ You are on the latest version (v%1$s)</string>
     <string name="update_check_failed">Could not check for updates. Check your internet connection.</string>
+    <string name="update_check_failed_with_reason">Could not check for updates. Check your internet connection (%1$s).</string>
     <string name="update_download_failed">Download failed. Please try again.</string>
+
+    <!-- BLE Recovery & Reset -->
+    <string name="ble_remembered_vehicle_title">Remembered BLE Vehicle</string>
+    <string name="ble_reconnect_button">🔄 Reconnect</string>
+    <string name="ble_forget_reset_button">🗑️ Forget (Reset BLE)</string>
+    <string name="ble_connecting_progress">Connecting…</string>
 </resources>

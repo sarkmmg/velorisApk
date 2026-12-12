@@ -82,36 +82,74 @@ async function startServer() {
     }
   });
 
+  const port = resolvePort();
+  const host = resolveHost();
+
   let viteServer: { close: () => Promise<void>; middlewares: express.RequestHandler } | null = null;
   const useStaticProd =
     process.env.NODE_ENV === 'production' && fs.existsSync(path.join(DIST_DIR, 'index.html'));
+
+  let httpServer: ReturnType<typeof app.listen>;
 
   if (useStaticProd) {
     app.use(express.static(DIST_DIR));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(DIST_DIR, 'index.html'));
     });
-  } else {
-    const hmrDisabled = process.env.DISABLE_HMR === 'true';
-    const { createServer: createViteServer } = await import('vite');
-    viteServer = await createViteServer({
-      server: {
-        middlewareMode: true,
-        allowedHosts: true,
-        hmr: !hmrDisabled,
-        ws: hmrDisabled ? (false as const) : undefined,
-        watch: hmrDisabled ? null : {},
-      },
-      appType: 'spa',
+    httpServer = app.listen(port, host, () => {
+      console.log(`S3XY Drive server running at http://${host}:${port}`);
     });
-    app.use(viteServer.middlewares);
-  }
+  } else {
+    let viteReadyResolve!: () => void;
+    let viteReadyReject!: (err: unknown) => void;
+    const viteReady = new Promise<void>((resolve, reject) => {
+      viteReadyResolve = resolve;
+      viteReadyReject = reject;
+    });
 
-  const port = resolvePort();
-  const host = resolveHost();
-  const httpServer = app.listen(port, host, () => {
-    console.log(`S3XY Drive server running at http://${host}:${port}`);
-  });
+    app.use(async (req, res, next) => {
+      try {
+        await viteReady;
+        if (viteServer) {
+          viteServer.middlewares(req, res, next);
+          return;
+        }
+        next();
+      } catch (err) {
+        next(err);
+      }
+    });
+
+    httpServer = app.listen(port, host, () => {
+      console.log(`S3XY Drive server running at http://${host}:${port}`);
+    });
+
+    try {
+      const hmrDisabled = process.env.DISABLE_HMR === 'true';
+      const { createServer: createViteServer } = await import('vite');
+      viteServer = await createViteServer({
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          hmr: hmrDisabled ? false : { server: httpServer },
+          ws: hmrDisabled ? (false as const) : undefined,
+          watch: hmrDisabled
+            ? null
+            : {
+                ignored: ['**/android-project/**', '**/.git/**', '**/dist/**'],
+              },
+        },
+        optimizeDeps: {
+          entries: ['index.html'],
+        },
+        appType: 'spa',
+      });
+      viteReadyResolve();
+    } catch (err) {
+      viteReadyReject(err);
+      throw err;
+    }
+  }
 
   const shutdown = async () => {
     httpServer.close();

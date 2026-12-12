@@ -41,16 +41,20 @@ object VehicleSnapshotMapper {
             ?.let { ((it.odometerInHundredthsOfAMile / 100.0) * MILES_TO_KM).roundToInt() }
             ?: fallback?.odometerKm
 
-        val chargingStateStr = charge?.takeIf { it.hasChargingState() }?.chargingState?.typeCase?.let { type ->
-            when (type) {
-                Vehicle.ChargeState.ChargingState.TypeCase.CHARGING -> "Charging"
-                Vehicle.ChargeState.ChargingState.TypeCase.STARTING -> "Starting"
-                Vehicle.ChargeState.ChargingState.TypeCase.COMPLETE -> "Complete"
-                Vehicle.ChargeState.ChargingState.TypeCase.STOPPED -> "Stopped"
-                Vehicle.ChargeState.ChargingState.TypeCase.DISCONNECTED -> "Disconnected"
-                Vehicle.ChargeState.ChargingState.TypeCase.NOPOWER -> "No Power"
-                Vehicle.ChargeState.ChargingState.TypeCase.CALIBRATING -> "Calibrating"
-                else -> null
+        val chargingStateStr = when (snapshot.optimistic.isCharging) {
+            true -> "Charging"
+            false -> "Stopped"
+            null -> charge?.takeIf { it.hasChargingState() }?.chargingState?.typeCase?.let { type ->
+                when (type) {
+                    Vehicle.ChargeState.ChargingState.TypeCase.CHARGING -> "Charging"
+                    Vehicle.ChargeState.ChargingState.TypeCase.STARTING -> "Starting"
+                    Vehicle.ChargeState.ChargingState.TypeCase.COMPLETE -> "Complete"
+                    Vehicle.ChargeState.ChargingState.TypeCase.STOPPED -> "Stopped"
+                    Vehicle.ChargeState.ChargingState.TypeCase.DISCONNECTED -> "Disconnected"
+                    Vehicle.ChargeState.ChargingState.TypeCase.NOPOWER -> "No Power"
+                    Vehicle.ChargeState.ChargingState.TypeCase.CALIBRATING -> "Calibrating"
+                    else -> null
+                }
             }
         } ?: fallback?.charging?.state
 

@@ -84,7 +84,9 @@ class ProfileStore(
         list.map { if (it.vin.equals(vin, ignoreCase = true)) transform(it) else it }
     }
 
-    suspend fun remove(vin: String): List<VehicleProfile> = edit { list ->
+    suspend fun remove(vin: String): List<VehicleProfile> = removeNow(vin)
+
+    fun removeNow(vin: String): List<VehicleProfile> = edit { list ->
         list.filterNot { it.vin.equals(vin, ignoreCase = true) }
     }
 

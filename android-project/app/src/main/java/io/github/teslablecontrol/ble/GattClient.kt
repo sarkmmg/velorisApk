@@ -18,8 +18,10 @@ import io.github.teslablecontrol.data.DiagnosticsLog
 import io.github.teslablecontrol.protocol.transport.BleFraming
 import io.github.teslablecontrol.protocol.transport.TeslaBle
 import io.github.teslablecontrol.protocol.transport.TransportException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -61,11 +63,12 @@ internal class GattClient(
             log.info("Bluetooth state $newState (status $status)")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 connected.complete(Unit)
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 val error = LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed (status $status)")
                 connected.completeExceptionally(error)
                 pending?.completeExceptionally(error)
-                runCatching { g.close() }
+                closeGattSafely(g)
+                if (gatt === g) gatt = null
                 markClosed()
             }
         }
@@ -101,16 +104,39 @@ internal class GattClient(
     }
 
     /**
-     * Connects and prepares the vehicle service. With [autoConnect] Android waits in the background
-     * until the car is in range ([timeout] null waits indefinitely).
+     * Connects and prepares the vehicle service. Always closes any stale [BluetoothGatt] and waits
+     * 300ms before calling `device.connectGatt(..., TRANSPORT_LE)` so Android's BLE stack releases
+     * prior GATT handles cleanly (prevents status 133 / 8 / 19 deadlocks).
      */
     suspend fun open(autoConnect: Boolean, timeout: Duration?) {
         try {
+            val closedPrior = releaseAnyStaleGatt()
+            val previousLocal = gatt
+            if (previousLocal != null) {
+                gatt = null
+                closeGattSafely(previousLocal)
+            }
+            if (closedPrior || previousLocal != null) {
+                delay(GATT_CLOSE_SETTLE_MS)
+            } else {
+                // Brief settle pause before opening a fresh GATT client
+                delay(GATT_CLOSE_SETTLE_MS)
+            }
+
             // Deprecated in API 37 for a settings-object overload that older Android versions don't have.
             @Suppress("DEPRECATION")
-            val g = device.connectGatt(context, autoConnect, callback, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, handler)
-                ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth refused to connect")
+            val g = device.connectGatt(
+                context,
+                autoConnect,
+                callback,
+                BluetoothDevice.TRANSPORT_LE,
+                BluetoothDevice.PHY_LE_1M_MASK,
+                handler
+            ) ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth refused to connect")
             gatt = g
+            synchronized(activeGattLock) {
+                activeGatt = g
+            }
             if (timeout == null) connected.await() else withTimeout(timeout) { connected.await() }
 
             // A larger MTU means fewer writes per message; 23 bytes still works if refused.
@@ -125,7 +151,7 @@ internal class GattClient(
             if (service == null) {
                 log.warn("Tesla service 0x0211 not in initial GATT cache; refreshing cache and retrying discovery")
                 refreshGattCache(g)
-                kotlinx.coroutines.delay(300L)
+                delay(GATT_CLOSE_SETTLE_MS)
                 if (operation(10.seconds) { g.discoverServices() } == BluetoothGatt.GATT_SUCCESS) {
                     service = g.getService(SERVICE)
                 }
@@ -138,11 +164,16 @@ internal class GattClient(
                 ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "vehicle read characteristic missing")
             subscribe(g, fromVehicle)
             g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+            delay(100L)
+        } catch (e: TimeoutCancellationException) {
+            close()
+            throw LinkException(LinkFailure.CONNECTION_FAILED, "timed out connecting to the car", e)
+        } catch (e: CancellationException) {
+            close()
+            throw e
         } catch (e: Throwable) {
-            // Including cancellation: an abandoned connection attempt must not stay registered.
             close()
             throw when (e) {
-                is TimeoutCancellationException -> LinkException(LinkFailure.CONNECTION_FAILED, "timed out connecting to the car", e)
                 is SecurityException -> LinkException(LinkFailure.PERMISSION_MISSING, "Bluetooth permission missing", e)
                 else -> e
             }
@@ -193,21 +224,60 @@ internal class GattClient(
                 }
             }
         } catch (e: TimeoutCancellationException) {
+            close()
             throw TransportException("Bluetooth write timed out", e)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: LinkException) {
+            close()
             throw TransportException(e.message ?: "Bluetooth link closed", e)
         }
-        if (status != BluetoothGatt.GATT_SUCCESS) throw TransportException("Bluetooth write failed (status $status)")
+        if (status != BluetoothGatt.GATT_SUCCESS) {
+            close()
+            throw TransportException("Bluetooth write failed (status $status)")
+        }
     }
 
-    /** Runs one GATT operation; [start] returns false if Android refused to start it. */
+    /**
+     * Runs one GATT operation; [start] returns false if Android refused to start it (e.g.
+     * ERROR_GATT_WRITE_REQUEST_BUSY). Retries brief transient busy states, and closes the GATT
+     * handle if Android's internal busy flag stays wedged or an in-flight op times out / cancels
+     * so subsequent commands transparently open a clean connection instead of failing forever.
+     */
     private suspend fun operation(timeout: Duration, start: () -> Boolean): Int = operationLock.withLock {
         if (closed.isCompleted) throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed")
         val result = CompletableDeferred<Int>()
         pending = result
+        var started = false
         try {
-            if (!start()) throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth was busy")
+            for (attempt in 0..BUSY_RETRY_DELAYS_MS.size) {
+                if (closed.isCompleted) throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed")
+                if (start()) {
+                    started = true
+                    break
+                }
+                if (attempt < BUSY_RETRY_DELAYS_MS.size) {
+                    val waitMs = BUSY_RETRY_DELAYS_MS[attempt]
+                    log.warn("Bluetooth GATT busy (attempt ${attempt + 1}); retrying in ${waitMs}ms")
+                    delay(waitMs)
+                }
+            }
+            if (!started) {
+                log.warn("Bluetooth GATT remained busy after retries; closing stale GATT handle")
+                close()
+                throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth was busy")
+            }
             withTimeout(timeout) { result.await() }
+        } catch (e: TimeoutCancellationException) {
+            log.warn("Bluetooth GATT operation timed out; closing GATT handle to prevent busy deadlock")
+            close()
+            throw e
+        } catch (e: CancellationException) {
+            if (started && !result.isCompleted) {
+                log.warn("Bluetooth GATT operation cancelled mid-flight; closing GATT handle")
+                close()
+            }
+            throw e
         } finally {
             pending = null
         }
@@ -215,15 +285,22 @@ internal class GattClient(
 
     suspend fun awaitClosed() = closed.await()
 
-    /** Disconnects and releases the connection. Idempotent. */
+    /** Disconnects and releases the connection cleanly. Idempotent. */
     fun close() {
         val g = gatt
         gatt = null
         if (g != null) {
-            runCatching { g.disconnect() }
-            runCatching { g.close() }
+            closeGattSafely(g)
         }
         markClosed()
+    }
+
+    private fun closeGattSafely(g: BluetoothGatt) {
+        synchronized(activeGattLock) {
+            if (activeGatt === g) activeGatt = null
+        }
+        runCatching { g.disconnect() }
+        runCatching { g.close() }
     }
 
     private fun refreshGattCache(g: BluetoothGatt) {
@@ -242,9 +319,28 @@ internal class GattClient(
     }
 
     companion object {
+        private const val GATT_CLOSE_SETTLE_MS = 300L
+        private val BUSY_RETRY_DELAYS_MS = longArrayOf(60L, 120L, 220L, 350L)
+        private val activeGattLock = Any()
+        @Volatile
+        private var activeGatt: BluetoothGatt? = null
+
         val SERVICE: UUID = UUID.fromString(TeslaBle.SERVICE_UUID)
         val TO_VEHICLE: UUID = UUID.fromString(TeslaBle.TO_VEHICLE_UUID)
         val FROM_VEHICLE: UUID = UUID.fromString(TeslaBle.FROM_VEHICLE_UUID)
         val CCCD: UUID = UUID.fromString(TeslaBle.CLIENT_CHARACTERISTIC_CONFIG_UUID)
+
+        @SuppressLint("MissingPermission")
+        internal fun releaseAnyStaleGatt(): Boolean {
+            val prior = synchronized(activeGattLock) {
+                activeGatt.also { activeGatt = null }
+            }
+            if (prior != null) {
+                runCatching { prior.disconnect() }
+                runCatching { prior.close() }
+                return true
+            }
+            return false
+        }
     }
 }

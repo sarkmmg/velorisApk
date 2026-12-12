@@ -4,11 +4,83 @@ import com.tesla.generated.carserver.vehicle.Vehicle
 import com.tesla.generated.vcsec.Vcsec
 import io.github.teslablecontrol.protocol.vehicle.StateCategory
 
+/**
+ * Short-lived optimistic overrides applied the millisecond a user taps a control.
+ * Cleared automatically as soon as real BLE confirmation arrives from the vehicle,
+ * or rolled back immediately if the BLE command fails.
+ */
+data class OptimisticOverlay(
+    val isLocked: Boolean? = null,
+    val isClimateOn: Boolean? = null,
+    val driverTempSetting: Float? = null,
+    val isFrontDefrosterOn: Boolean? = null,
+    val isBioweaponOn: Boolean? = null,
+    val isSteeringWheelHeaterOn: Boolean? = null,
+    val seatHeaterLevels: Map<String, Int> = emptyMap(),
+    val climateKeeperMode: Vehicle.ClimateState.ClimateKeeperMode.TypeCase? = null,
+    val isCharging: Boolean? = null,
+    val chargeLimit: Int? = null,
+    val isSentryOn: Boolean? = null,
+    val isChargePortOpen: Boolean? = null,
+    val isTrunkOpen: Boolean? = null,
+    val isFrunkOpen: Boolean? = null,
+    val areWindowsOpen: Boolean? = null,
+) {
+    val isEmpty: Boolean
+        get() = isLocked == null &&
+            isClimateOn == null &&
+            driverTempSetting == null &&
+            isFrontDefrosterOn == null &&
+            isBioweaponOn == null &&
+            isSteeringWheelHeaterOn == null &&
+            seatHeaterLevels.isEmpty() &&
+            climateKeeperMode == null &&
+            isCharging == null &&
+            chargeLimit == null &&
+            isSentryOn == null &&
+            isChargePortOpen == null &&
+            isTrunkOpen == null &&
+            isFrunkOpen == null &&
+            areWindowsOpen == null
+
+    fun clearBodyFields(): OptimisticOverlay = copy(
+        isLocked = null,
+        isFrunkOpen = null,
+        isTrunkOpen = null,
+        isChargePortOpen = null,
+    )
+
+    fun clearForCategory(category: StateCategory): OptimisticOverlay = when (category) {
+        StateCategory.CLIMATE -> copy(
+            isClimateOn = null,
+            driverTempSetting = null,
+            isFrontDefrosterOn = null,
+            isBioweaponOn = null,
+            isSteeringWheelHeaterOn = null,
+            seatHeaterLevels = emptyMap(),
+            climateKeeperMode = null,
+        )
+        StateCategory.CHARGE -> copy(
+            isCharging = null,
+            chargeLimit = null,
+            isChargePortOpen = null,
+        )
+        StateCategory.CLOSURES -> copy(
+            isSentryOn = null,
+            areWindowsOpen = null,
+            isFrunkOpen = null,
+            isTrunkOpen = null,
+        )
+        else -> this
+    }
+}
+
 /** Everything known about the vehicle, with when each piece was read. */
 data class VehicleSnapshot(
     val body: Vcsec.VehicleStatus? = null,
     val bodyUpdatedAtMillis: Long? = null,
     val categories: Map<StateCategory, Fetched> = emptyMap(),
+    val optimistic: OptimisticOverlay = OptimisticOverlay(),
 ) {
     data class Fetched(val data: Vehicle.VehicleData, val atMillis: Long)
 
@@ -16,6 +88,10 @@ data class VehicleSnapshot(
 
     fun withCategory(category: StateCategory, data: Vehicle.VehicleData, atMillis: Long) =
         copy(categories = categories + (category to Fetched(data, atMillis)))
+
+    fun withOptimistic(overlay: OptimisticOverlay): VehicleSnapshot = copy(optimistic = overlay)
+
+    fun withoutOptimistic(): VehicleSnapshot = if (optimistic.isEmpty) this else copy(optimistic = OptimisticOverlay())
 
     private fun data(category: StateCategory): Vehicle.VehicleData? = categories[category]?.data
 
@@ -44,9 +120,9 @@ data class VehicleSnapshot(
             else -> null
         }
 
-    /** Lock state, preferring the body controller (it's cheaper to refresh and always current). */
+    /** Lock state, preferring optimistic overlay then the body controller. */
     val isLocked: Boolean?
-        get() = when (body?.vehicleLockState) {
+        get() = optimistic.isLocked ?: when (body?.vehicleLockState) {
             Vcsec.VehicleLockState_E.VEHICLELOCKSTATE_LOCKED, Vcsec.VehicleLockState_E.VEHICLELOCKSTATE_INTERNAL_LOCKED -> true
             Vcsec.VehicleLockState_E.VEHICLELOCKSTATE_UNLOCKED, Vcsec.VehicleLockState_E.VEHICLELOCKSTATE_SELECTIVE_UNLOCKED -> false
             else -> closures?.takeIf { it.hasLocked() }?.locked
@@ -60,38 +136,59 @@ data class VehicleSnapshot(
         }
 
     val batteryLevel: Int? get() = charge?.takeIf { it.hasBatteryLevel() }?.batteryLevel
-    val chargeLimit: Int? get() = charge?.takeIf { it.hasChargeLimitSoc() }?.chargeLimitSoc
+    val chargeLimit: Int? get() = optimistic.chargeLimit ?: charge?.takeIf { it.hasChargeLimitSoc() }?.chargeLimitSoc
 
     /** Rated range in miles, as reported by the car. */
     val rangeMiles: Float? get() = charge?.takeIf { it.hasBatteryRange() }?.batteryRange
 
     val isCharging: Boolean?
-        get() = charge?.takeIf { it.hasChargingState() }?.chargingState?.typeCase?.let {
+        get() = optimistic.isCharging ?: charge?.takeIf { it.hasChargingState() }?.chargingState?.typeCase?.let {
             it == Vehicle.ChargeState.ChargingState.TypeCase.CHARGING || it == Vehicle.ChargeState.ChargingState.TypeCase.STARTING
         }
 
     val insideTempCelsius: Float? get() = climate?.takeIf { it.hasInsideTempCelsius() }?.insideTempCelsius
     val outsideTempCelsius: Float? get() = climate?.takeIf { it.hasOutsideTempCelsius() }?.outsideTempCelsius
-    val isClimateOn: Boolean? get() = climate?.takeIf { it.hasIsClimateOn() }?.isClimateOn
-    val driverTempSetting: Float? get() = climate?.takeIf { it.hasDriverTempSetting() }?.driverTempSetting
-    val passengerTempSetting: Float? get() = climate?.takeIf { it.hasPassengerTempSetting() }?.passengerTempSetting
+    val isClimateOn: Boolean? get() = optimistic.isClimateOn ?: climate?.takeIf { it.hasIsClimateOn() }?.isClimateOn
+    val driverTempSetting: Float? get() = optimistic.driverTempSetting ?: climate?.takeIf { it.hasDriverTempSetting() }?.driverTempSetting
+    val passengerTempSetting: Float? get() = optimistic.driverTempSetting ?: climate?.takeIf { it.hasPassengerTempSetting() }?.passengerTempSetting
+    val isFrontDefrosterOn: Boolean? get() = optimistic.isFrontDefrosterOn ?: climate?.takeIf { it.hasIsFrontDefrosterOn() }?.isFrontDefrosterOn
+    val isBioweaponOn: Boolean? get() = optimistic.isBioweaponOn ?: climate?.takeIf { it.hasBioweaponModeOn() }?.bioweaponModeOn
+    val isSteeringWheelHeaterOn: Boolean? get() = optimistic.isSteeringWheelHeaterOn ?: climate?.takeIf { it.hasSteeringWheelHeater() }?.steeringWheelHeater
+    val climateKeeperType: Vehicle.ClimateState.ClimateKeeperMode.TypeCase?
+        get() = optimistic.climateKeeperMode ?: climate?.takeIf { it.hasClimateKeeperMode() }?.climateKeeperMode?.typeCase
+
+    fun seatHeaterLevel(seat: String): Int {
+        optimistic.seatHeaterLevels[seat]?.let { return it }
+        val c = climate ?: return 0
+        return when (seat) {
+            "front-left" -> c.takeIf { it.hasSeatHeaterLeft() }?.seatHeaterLeft ?: 0
+            "front-right" -> c.takeIf { it.hasSeatHeaterRight() }?.seatHeaterRight ?: 0
+            "2nd-row-left" -> c.takeIf { it.hasSeatHeaterRearLeft() }?.seatHeaterRearLeft ?: 0
+            "2nd-row-center" -> c.takeIf { it.hasSeatHeaterRearCenter() }?.seatHeaterRearCenter ?: 0
+            "2nd-row-right" -> c.takeIf { it.hasSeatHeaterRearRight() }?.seatHeaterRearRight ?: 0
+            else -> 0
+        }
+    }
 
     val isFrunkOpen: Boolean?
-        get() = body?.closureStatuses?.frontTrunk?.let { it.isOpenish() }
+        get() = optimistic.isFrunkOpen
+            ?: body?.closureStatuses?.frontTrunk?.let { it.isOpenish() }
             ?: closures?.takeIf { it.hasDoorOpenTrunkFront() }?.doorOpenTrunkFront
 
     val isTrunkOpen: Boolean?
-        get() = body?.closureStatuses?.rearTrunk?.let { it.isOpenish() }
+        get() = optimistic.isTrunkOpen
+            ?: body?.closureStatuses?.rearTrunk?.let { it.isOpenish() }
             ?: closures?.takeIf { it.hasDoorOpenTrunkRear() }?.doorOpenTrunkRear
 
     val isChargePortOpen: Boolean?
-        get() = body?.closureStatuses?.chargePort?.let { it.isOpenish() }
+        get() = optimistic.isChargePortOpen
+            ?: body?.closureStatuses?.chargePort?.let { it.isOpenish() }
             ?: charge?.takeIf { it.hasChargePortDoorOpen() }?.chargePortDoorOpen
 
     val isTonneauOpen: Boolean? get() = body?.closureStatuses?.tonneau?.let { it.isOpenish() }
 
     val areWindowsOpen: Boolean?
-        get() = closures?.let {
+        get() = optimistic.areWindowsOpen ?: closures?.let {
             (it.hasWindowOpenDriverFront() && it.windowOpenDriverFront) ||
                 (it.hasWindowOpenPassengerFront() && it.windowOpenPassengerFront) ||
                 (it.hasWindowOpenDriverRear() && it.windowOpenDriverRear) ||
@@ -99,7 +196,7 @@ data class VehicleSnapshot(
         }
 
     val isSentryOn: Boolean?
-        get() = closures?.takeIf { it.hasSentryModeState() }?.sentryModeState?.typeCase?.let {
+        get() = optimistic.isSentryOn ?: closures?.takeIf { it.hasSentryModeState() }?.sentryModeState?.typeCase?.let {
             it != Vehicle.ClosuresState.SentryModeState.TypeCase.OFF && it != Vehicle.ClosuresState.SentryModeState.TypeCase.TYPE_NOT_SET
         }
 

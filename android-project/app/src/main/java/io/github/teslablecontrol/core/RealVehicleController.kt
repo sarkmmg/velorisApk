@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -48,6 +49,10 @@ data class ControllerConfig(
      * to finish; without them the screen would keep showing the state from just after the command.
      */
     val movingFollowUps: List<Duration> = listOf(2.seconds, 4.seconds, 7.seconds, 12.seconds),
+    /** Short timeout for passive background category reads so slow categories never stall commands. */
+    val backgroundCategoryTimeout: Duration = 3500.milliseconds,
+    /** Disable built-in follow-up loop when the caller runs its own targeted confirmation watchdog. */
+    val enableFollowUps: Boolean = true,
     val protocol: ProtocolConfig = ProtocolConfig(),
 )
 
@@ -66,6 +71,8 @@ class RealVehicleController(
     private val log: ProtocolLog = ProtocolLog.NONE,
 ) : VehicleController {
     private val mutex = Mutex()
+    private val urgentCommandCount = AtomicInteger(0)
+    private var followUpJob: Job? = null
     private val _state = MutableStateFlow(ControllerState())
     override val state: StateFlow<ControllerState> = _state.asStateFlow()
 
@@ -73,59 +80,141 @@ class RealVehicleController(
     private var client: VehicleClient? = null
     private var clientJob: Job? = null
 
+    fun hasUrgentCommandPending(): Boolean = urgentCommandCount.get() > 0
+
     override suspend fun execute(commandId: String, args: Map<String, String>): CommandOutcome {
         val spec = CommandCatalog.find(commandId)
             ?: return CommandOutcome.Failure(FailureKind.INVALID_INPUT, "unknown command $commandId")
         val request = try {
             spec.build(args)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             return e.toFailure()
         }
-        val outcome = withVehicle(commandId) { c ->
-            prepare(c, spec.requirement, commandId)
-            setActivity(commandId, Stage.SENDING)
-            c.execute(request, config.commandTimeout).also { record(request, it) }
+        followUpJob?.cancel()
+        urgentCommandCount.incrementAndGet()
+        val outcome = try {
+            var attemptOutcome = withVehicle(commandId) { c ->
+                prepare(c, spec.requirement, commandId)
+                setActivity(commandId, Stage.SENDING)
+                c.execute(request, config.commandTimeout).also { record(request, it) }
+            }
+            if (attemptOutcome is CommandOutcome.Failure &&
+                (attemptOutcome.kind == FailureKind.CONNECTION_LOST ||
+                    attemptOutcome.kind == FailureKind.CONNECTION_FAILED ||
+                    attemptOutcome.message.contains("busy", ignoreCase = true))
+            ) {
+                log.log(ProtocolLog.Level.WARN, "Command $commandId hit ${attemptOutcome.kind} (${attemptOutcome.message}); resetting BLE link and retrying once")
+                disconnect()
+                delay(300.milliseconds)
+                attemptOutcome = withVehicle(commandId) { c ->
+                    prepare(c, spec.requirement, commandId)
+                    setActivity(commandId, Stage.SENDING)
+                    c.execute(request, config.commandTimeout).also { record(request, it) }
+                }
+            }
+            attemptOutcome
+        } finally {
+            urgentCommandCount.decrementAndGet()
         }
         _state.update { it.copy(lastFailure = outcome as? CommandOutcome.Failure) }
-        if (outcome is CommandOutcome.Success) scheduleFollowUp(commandId)
+        if (outcome is CommandOutcome.Success && config.enableFollowUps) scheduleFollowUp(commandId)
         return outcome
     }
 
     override suspend fun refresh(categories: Collection<StateCategory>, wake: Boolean): CommandOutcome =
-        withVehicle("refresh") { c ->
+        refresh(categories, wake, background = false)
+
+    /**
+     * Reads [categories] over BLE. When [background] is true, acquires the BLE mutex ONE category at
+     * a time, uses [ControllerConfig.backgroundCategoryTimeout], and yields immediately if a user
+     * command is queued so controls execute without waiting behind multi-category telemetry polls.
+     */
+    suspend fun refresh(
+        categories: Collection<StateCategory>,
+        wake: Boolean,
+        background: Boolean
+    ): CommandOutcome {
+        if (!background) {
+            return withVehicle("refresh") { c ->
+                ensureSession(c, Domain.VCSEC, "refresh")
+                ensureAwake(c, "refresh", wake)
+                ensureSession(c, Domain.INFOTAINMENT, "refresh")
+                setActivity("refresh", Stage.REFRESHING)
+                var firstSuccess = false
+                var lastNonFatal: Throwable? = null
+                for (category in categories) {
+                    if (urgentCommandCount.get() > 0) break
+                    val request = VehicleRequests.getState(category)
+                    try {
+                        record(request, c.execute(request, config.commandTimeout))
+                        firstSuccess = true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        val failure = e.toFailure()
+                        if (failure.kind == FailureKind.NOT_PAIRED ||
+                            failure.kind == FailureKind.CONNECTION_LOST ||
+                            failure.kind == FailureKind.ASLEEP
+                        ) {
+                            throw e
+                        }
+                        log.log(ProtocolLog.Level.WARN, "Skipping ${category.name} refresh (${failure.kind}): ${failure.message}")
+                        lastNonFatal = e
+                    }
+                }
+                if (!firstSuccess && lastNonFatal != null) {
+                    throw lastNonFatal
+                }
+                CommandResult.Done
+            }
+        }
+
+        // Background mode: release mutex between every single category so user commands cut straight to front
+        if (urgentCommandCount.get() > 0) return CommandOutcome.Success(CommandResult.Done)
+        val prepOutcome = withVehicle("refresh") { c ->
             ensureSession(c, Domain.VCSEC, "refresh")
             ensureAwake(c, "refresh", wake)
             ensureSession(c, Domain.INFOTAINMENT, "refresh")
-            setActivity("refresh", Stage.REFRESHING)
-            var firstSuccess = false
-            var lastNonFatal: Throwable? = null
-            for (category in categories) {
-                val request = VehicleRequests.getState(category)
-                try {
-                    record(request, c.execute(request, config.commandTimeout))
-                    firstSuccess = true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    val failure = e.toFailure()
-                    if (failure.kind == FailureKind.NOT_PAIRED ||
-                        failure.kind == FailureKind.CONNECTION_LOST ||
-                        failure.kind == FailureKind.ASLEEP
-                    ) {
-                        throw e
-                    }
-                    log.log(ProtocolLog.Level.WARN, "Skipping ${category.name} refresh (${failure.kind}): ${failure.message}")
-                    lastNonFatal = e
-                }
-            }
-            if (!firstSuccess && lastNonFatal != null) {
-                throw lastNonFatal
-            }
             CommandResult.Done
         }
+        if (prepOutcome is CommandOutcome.Failure) return prepOutcome
 
-    override suspend fun refreshBodyState(): CommandOutcome = withVehicle("body-controller-state") { c ->
-        CommandResult.BodyStatus(readBody(c))
+        var firstSuccess = false
+        var lastFailure: CommandOutcome.Failure? = null
+        for (category in categories) {
+            if (urgentCommandCount.get() > 0) break
+            val catOutcome = withVehicle("refresh") { c ->
+                if (urgentCommandCount.get() > 0) return@withVehicle CommandResult.Done
+                setActivity("refresh", Stage.REFRESHING)
+                val request = VehicleRequests.getState(category)
+                record(request, c.execute(request, config.backgroundCategoryTimeout))
+                CommandResult.Done
+            }
+            when (catOutcome) {
+                is CommandOutcome.Success -> firstSuccess = true
+                is CommandOutcome.Failure -> {
+                    if (catOutcome.kind == FailureKind.NOT_PAIRED ||
+                        catOutcome.kind == FailureKind.CONNECTION_LOST ||
+                        catOutcome.kind == FailureKind.ASLEEP
+                    ) {
+                        return catOutcome
+                    }
+                    log.log(ProtocolLog.Level.WARN, "Skipping background ${category.name} (${catOutcome.kind}): ${catOutcome.message}")
+                    lastFailure = catOutcome
+                }
+            }
+        }
+        return if (!firstSuccess && lastFailure != null) lastFailure else CommandOutcome.Success(CommandResult.Done)
+    }
+
+    override suspend fun refreshBodyState(): CommandOutcome = refreshBodyState(background = false)
+
+    suspend fun refreshBodyState(background: Boolean): CommandOutcome {
+        if (background && urgentCommandCount.get() > 0) return CommandOutcome.Success(CommandResult.Done)
+        return withVehicle("body-controller-state") { c ->
+            CommandResult.BodyStatus(readBody(c))
+        }
     }
 
     override suspend fun requestPairing(role: String): CommandOutcome {
@@ -135,6 +224,7 @@ class RealVehicleController(
                 mapOf("PUBLIC_KEY" to key.publicKey.toHex(), "ROLE" to role, "FORM_FACTOR" to "android_device"),
             )
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             return e.toFailure()
         }
         return withVehicle("add-key-request") { c -> c.execute(request, config.commandTimeout) }
@@ -208,12 +298,18 @@ class RealVehicleController(
                 markPaired(false)
                 sessionStore.clear(vin)
             }
-            FailureKind.CONNECTION_LOST -> disconnect()
+            FailureKind.CONNECTION_LOST, FailureKind.CONNECTION_FAILED -> disconnect()
             // The car may have fallen asleep; check again before the next infotainment command.
             FailureKind.TIMEOUT, FailureKind.ASLEEP -> _state.update {
                 it.copy(snapshot = it.snapshot.copy(bodyUpdatedAtMillis = null))
             }
-            else -> Unit
+            else -> {
+                if (failure.message.contains("busy", ignoreCase = true) ||
+                    failure.message.contains("link closed", ignoreCase = true)
+                ) {
+                    disconnect()
+                }
+            }
         }
         return failure
     }
@@ -238,6 +334,7 @@ class RealVehicleController(
             linkFactory.open(vin)
         } catch (e: Throwable) {
             _state.update { it.copy(link = LinkStatus.DISCONNECTED) }
+            if (e is CancellationException) throw e
             throw e
         }
         return install(transport)
@@ -352,14 +449,16 @@ class RealVehicleController(
 
     private fun scheduleFollowUp(commandId: String) {
         val followUp = FollowUp.forCommand(commandId) ?: return
-        scope.launch {
+        followUpJob?.cancel()
+        followUpJob = scope.launch {
             var waited = Duration.ZERO
             val times = listOf(config.followUpDelay) + if (followUp.moving) config.movingFollowUps else emptyList()
             for (at in times) {
                 delay((at - waited).coerceAtLeast(Duration.ZERO))
+                if (urgentCommandCount.get() > 0) return@launch
                 waited = at
-                if (followUp.body) refreshBodyState()
-                if (followUp.categories.isNotEmpty()) refresh(followUp.categories, wake = false)
+                if (followUp.body) refreshBodyState(background = true)
+                if (followUp.categories.isNotEmpty()) refresh(followUp.categories, wake = false, background = true)
             }
         }
     }

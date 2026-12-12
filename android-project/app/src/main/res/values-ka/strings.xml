@@ -350,7 +350,14 @@
     <string name="update_permission_needed">დაუშვით „უცნობი აპების ინსტალაცია“ (Install unknown apps) S3XY Drive-ისთვის, შემდეგ დაბრუნდით ინსტალაციის გასაგრძელებლად.</string>
     <string name="update_check_button">🔄 განახლების შემოწმება</string>
     <string name="update_checking_label">მოწმდება განახლება…</string>
-    <string name="update_up_to_date">✅ ბოლო ვერსია აყენია</string>
+    <string name="update_up_to_date">✅ ბოლო ვერსია აყენია (v%1$s)</string>
     <string name="update_check_failed">განახლების შემოწმება ვერ მოხერხდა. შეამოწმეთ ინტერნეტი.</string>
+    <string name="update_check_failed_with_reason">განახლების შემოწმება ვერ მოხერხდა. შეამოწმეთ ინტერნეტი (%1$s).</string>
     <string name="update_download_failed">გადმოწერა ვერ მოხერხდა. სცადეთ ხელახლა.</string>
+
+    <!-- BLE აღდგენა და დავიწყება -->
+    <string name="ble_remembered_vehicle_title">დამახსოვრებული BLE მანქანა</string>
+    <string name="ble_reconnect_button">🔄 ხელახლა დაკავშირება</string>
+    <string name="ble_forget_reset_button">🗑️ დავიწყება (Reset BLE)</string>
+    <string name="ble_connecting_progress">უკავშირდება…</string>
 </resources>

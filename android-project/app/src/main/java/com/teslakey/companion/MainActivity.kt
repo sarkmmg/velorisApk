@@ -21,6 +21,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.teslakey.companion.auth.FirebaseGoogleAuthHelper
@@ -122,6 +124,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         currentLanguage = LocaleHelper.getLanguage(this)
 
         val container = (application as TeslaMediaApplication).container
@@ -181,6 +188,10 @@ class MainActivity : FragmentActivity() {
             }
 
             val connectionState by bleEngine.connectionState.collectAsState()
+            val isScanning by bleEngine.isScanning.collectAsState()
+            val isConnecting by bleEngine.isConnecting.collectAsState()
+            val isPairing by bleEngine.isPairing.collectAsState()
+            val rememberedBleAddress by bleEngine.rememberedBleAddress.collectAsState()
             val discoveredCars by bleEngine.discoveredCars.collectAsState()
             val nearbyBleCount by bleEngine.nearbyBleCount.collectAsState()
             val showAllBleDevices by bleEngine.showAllBleDevices.collectAsState()
@@ -379,6 +390,16 @@ class MainActivity : FragmentActivity() {
                     onDisconnect = { bleEngine.disconnect() },
                     onRefreshSession = { bleEngine.refreshSession() },
                     onEnrollKey = { bleEngine.sendAddKeyToWhitelist() },
+                    isScanning = isScanning,
+                    isConnecting = isConnecting,
+                    isPairing = isPairing,
+                    rememberedBleAddress = rememberedBleAddress,
+                    onReconnectBle = { bleEngine.reconnectActiveVehicle(bridgeConfig.vin) },
+                    onForgetBle = {
+                        bleEngine.forgetBleVehicle(bridgeConfig.vin)
+                        bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false)
+                        prefsRepository.setKeyEnrolled(false)
+                    },
                     onLock = {
                         bleEngine.executeCommand("lock")
                         uploader.logRemoteCommand("lock")
@@ -693,31 +714,39 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun syncTelemetryOnce(wake: Boolean) {
-        lifecycleScope.launch {
-            isSyncing = true
-            telemetryError = null
-
-            if (VinUtils.isValidVin(bridgeConfig.vin)) {
-                when (val outcome = bleEngine.refreshTelemetryNow(wake)) {
-                    is CommandOutcome.Success -> {
-                        isAsleep = false
-                        val payload = bleEngine.bleTelemetry.value
-                        if (payload != null) {
-                            uploader.submitSnapshot(payload, immediate = true)
-                        }
-                    }
-                    is CommandOutcome.Failure -> {
-                        if (outcome.kind == FailureKind.ASLEEP) {
-                            isAsleep = true
-                        } else {
-                            telemetryError = outcome.message
-                        }
-                    }
-                    null -> Unit
-                }
+        (application as TeslaMediaApplication).container.appScope.launch {
+            runOnUiThread {
+                isSyncing = true
+                telemetryError = null
             }
-
-            isSyncing = false
+            try {
+                if (VinUtils.isValidVin(bridgeConfig.vin)) {
+                    when (val outcome = bleEngine.refreshTelemetryNow(wake)) {
+                        is CommandOutcome.Success -> {
+                            runOnUiThread { isAsleep = false }
+                            val payload = bleEngine.bleTelemetry.value
+                            if (payload != null) {
+                                uploader.submitSnapshot(payload, immediate = true)
+                            }
+                        }
+                        is CommandOutcome.Failure -> {
+                            runOnUiThread {
+                                if (outcome.kind == FailureKind.ASLEEP) {
+                                    isAsleep = true
+                                } else {
+                                    telemetryError = outcome.message
+                                }
+                            }
+                        }
+                        null -> Unit
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                runOnUiThread { telemetryError = e.message }
+            } finally {
+                runOnUiThread { isSyncing = false }
+            }
         }
     }
 
@@ -785,9 +814,15 @@ class MainActivity : FragmentActivity() {
                     )
                 }
                 is UpdateCheckResult.Error -> {
+                    val reason = result.message.trim()
+                    val errorText = if (reason.isNotEmpty()) {
+                        getString(R.string.update_check_failed_with_reason, reason)
+                    } else {
+                        getString(R.string.update_check_failed)
+                    }
                     updateUiState = updateUiState.copy(
                         manualCheckStatus = ManualUpdateCheckStatus.ERROR,
-                        manualCheckError = getString(R.string.update_check_failed)
+                        manualCheckError = errorText
                     )
                 }
             }

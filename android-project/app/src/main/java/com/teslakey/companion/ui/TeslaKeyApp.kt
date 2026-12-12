@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -204,6 +205,12 @@ fun TeslaKeyApp(
     onDisconnect: () -> Unit,
     onRefreshSession: () -> Unit,
     onEnrollKey: () -> Unit,
+    isScanning: Boolean = false,
+    isConnecting: Boolean = false,
+    isPairing: Boolean = false,
+    rememberedBleAddress: String? = null,
+    onReconnectBle: () -> Unit = {},
+    onForgetBle: () -> Unit = {},
     onLock: () -> Unit,
     onUnlockWithBiometric: () -> Unit,
     onTrunkWithBiometric: () -> Unit,
@@ -315,6 +322,7 @@ fun TeslaKeyApp(
                         Column(
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())
+                                .navigationBarsPadding()
                                 .padding(horizontal = 14.dp, vertical = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -742,7 +750,11 @@ fun TeslaKeyApp(
                                 color = ObsidianBackground,
                                 tonalElevation = 0.dp
                             ) {
-                                Column {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .navigationBarsPadding()
+                                ) {
                                     HorizontalDivider(color = HairlineBorder.copy(alpha = 0.8f), thickness = 1.dp)
                                     Row(
                                         modifier = Modifier
@@ -923,6 +935,12 @@ fun TeslaKeyApp(
                                 onDisconnect = onDisconnect,
                                 onRefreshSession = onRefreshSession,
                                 onEnrollKey = onEnrollKey,
+                                isScanning = isScanning,
+                                isConnecting = isConnecting,
+                                isPairing = isPairing,
+                                rememberedBleAddress = rememberedBleAddress,
+                                onReconnectBle = onReconnectBle,
+                                onForgetBle = onForgetBle,
                                 nearbyBleCount = nearbyBleCount,
                                 showAllBleDevices = showAllBleDevices,
                                 onToggleShowAllBle = onToggleShowAllBle
