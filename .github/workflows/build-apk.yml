@@ -21,24 +21,27 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Deterministic Permanent Debug Keystore
+      - name: Setup Permanent Debug Keystore
         env:
-          KEYSTORE_SEED: ${{ secrets.KEYSTORE_SEED }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           mkdir -p ~/.android
           rm -f ~/.android/debug.keystore
-          SEED="${KEYSTORE_SEED:-S3XY_DRIVE_DEFAULT_SEED_2026}"
-          SERIAL=$(echo -n "$SEED" | sha256sum | cut -c1-8)
-          keytool -genkeypair -v \
-            -keystore ~/.android/debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA -keysize 2048 \
-            -validity 10000 \
-            -startdate "2026/01/01 00:00:00" \
-            -dname "CN=S3XYDrive, OU=${SERIAL}, O=Sarkmmg, C=GE"
-          echo "=== PERMANENT SHA-1 FINGERPRINT ==="
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d "\r\n " | base64 -d > ~/.android/debug.keystore
+            echo "Loaded permanent keystore from KEYSTORE_BASE64 secret."
+          else
+            echo "WARNING: KEYSTORE_BASE64 secret is not set. Generating temporary keystore."
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=S3XYDrive, OU=App, O=Sarkmmg, C=GE"
+          fi
+          echo "=== SHA-1 FINGERPRINT ==="
           keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:" || true
 
       - name: Setup Gradle
@@ -47,11 +50,13 @@ jobs:
       - name: Build Debug APK
         working-directory: ./android-project
         run: |
+          V_CODE="${{ github.run_number }}"
+          V_NAME="1.0.${{ github.run_number }}"
           if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
+            ./gradlew assembleDebug -PappVersionCode="$V_CODE" -PappVersionName="$V_NAME" --no-daemon --stacktrace
           else
-            gradle assembleDebug --no-daemon --stacktrace
+            gradle assembleDebug -PappVersionCode="$V_CODE" -PappVersionName="$V_NAME" --no-daemon --stacktrace
           fi
 
       - name: Prepare APK file
