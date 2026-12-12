@@ -34,7 +34,7 @@ keytool -genkeypair -v \
 -startdate "2026/01/01 00:00:00" \
 -dname "CN=S3XYDrive, OU={SERIAL}, O=Sarkmmg, C=GE"
 echo "=== PERMANENT SHA-1 FINGERPRINT ==="
-keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:"
+keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:" || true
 ​- name: Setup Gradle
 uses: gradle/actions/setup-gradle@v4
 ​- name: Build Debug APK
@@ -57,14 +57,14 @@ cp "$APK_PATH" S3XY-Drive.apk
 ​- name: Upload S3XY Drive APK Artifact
 uses: actions/upload-artifact@v4
 with:
-name: S3XY-Drive-APK-${{ github.run_number }}
+name: "S3XY-Drive-APK-${{ github.run_number }}"
 path: S3XY-Drive.apk
 if-no-files-found: error
 ​- name: Publish New APK Release
 uses: softprops/action-gh-release@v2
 with:
-tag_name: v1.0.{{ github.run_number }}
-name: S3XY Drive APK (#{{ github.run_number }})
-body: ავტომატურად აწყობილი S3XY Drive Android APK (Build #${{ github.run_number }}). დააჭირე ქვემოთ S3XY-Drive.apk-ს ჩამოსატვირთად.
+tag_name: "v1.0.${{ github.run_number }}"
+name: "S3XY Drive APK (Build ${{ github.run_number }})"
+body: "ავტომატურად აწყობილი S3XY Drive Android APK (Build ${{ github.run_number }}). დააჭირე ქვემოთ S3XY-Drive.apk-ს ჩამოსატვირთად."
 files: S3XY-Drive.apk
 make_latest: true
