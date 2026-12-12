@@ -237,7 +237,7 @@
     <string name="copy_public_key_pem">Copy Phone Public Key (PEM)</string>
     <string name="public_key_copied">Public key copied to clipboard.</string>
     <string name="reset_ble_key">Regenerate BLE Phone Key</string>
-    <string name="app_version_label">App Version: %1$s</string>
+    <string name="app_version_label">Version: v%1$s</string>
     <string name="about_section_title">About S3XY Drive</string>
     <string name="about_disclaimer">Unofficial app. Not affiliated with, endorsed by or sponsored by Tesla, Inc.</string>
     <string name="save_settings">Save Preferences</string>
@@ -337,4 +337,20 @@
     <string name="add_vehicle_title">Add Vehicle (17-Char VIN)</string>
     <string name="vehicle_nickname_label">Nickname (optional)</string>
     <string name="add_vehicle_button">Add &amp; Switch Vehicle</string>
+
+    <!-- In-App Auto-Update (GitHub Releases) -->
+    <string name="update_available_title">🚀 New version available (%1$s)</string>
+    <string name="update_version_transition">Installed: v%1$s  →  New: %2$s</string>
+    <string name="update_notes_label">What\'s new</string>
+    <string name="update_action_now">Update</string>
+    <string name="update_action_later">Later</string>
+    <string name="update_action_install_now">Install Now</string>
+    <string name="update_downloading_percent">Downloading update… %1$d%%</string>
+    <string name="update_downloading_generic">Downloading update…</string>
+    <string name="update_permission_needed">Allow "Install unknown apps" for S3XY Drive in Settings, then return to finish installing.</string>
+    <string name="update_check_button">🔄 Check for Updates</string>
+    <string name="update_checking_label">Checking for updates…</string>
+    <string name="update_up_to_date">✅ You are on the latest version</string>
+    <string name="update_check_failed">Could not check for updates. Check your internet connection.</string>
+    <string name="update_download_failed">Download failed. Please try again.</string>
 </resources>

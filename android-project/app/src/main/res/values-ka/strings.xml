@@ -237,7 +237,7 @@
     <string name="copy_public_key_pem">ტელეფონის Public Key-ს კოპირება (PEM)</string>
     <string name="public_key_copied">Public Key დაკოპირდა.</string>
     <string name="reset_ble_key">BLE გასაღების ხელახლა გენერაცია</string>
-    <string name="app_version_label">აპის ვერსია: %1$s</string>
+    <string name="app_version_label">ვერსია: v%1$s</string>
     <string name="about_section_title">S3XY Drive-ის შესახებ</string>
     <string name="about_disclaimer">Unofficial app. Not affiliated with, endorsed by or sponsored by Tesla, Inc.</string>
     <string name="save_settings">პარამეტრების შენახვა</string>
@@ -337,4 +337,20 @@
     <string name="add_vehicle_title">ახალი მანქანის დამატება (17-ნიშნა VIN)</string>
     <string name="vehicle_nickname_label">სახელი (არასავალდებულო)</string>
     <string name="add_vehicle_button">დამატება და არჩევა</string>
+
+    <!-- ავტომატური განახლება (GitHub Releases) -->
+    <string name="update_available_title">🚀 ხელმისაწვდომია ახალი ვერსია (%1$s)</string>
+    <string name="update_version_transition">ამჟამინდელი: v%1$s  →  ახალი: %2$s</string>
+    <string name="update_notes_label">ცვლილებები</string>
+    <string name="update_action_now">განახლება</string>
+    <string name="update_action_later">მოგვიანებით</string>
+    <string name="update_action_install_now">დაინსტალირება</string>
+    <string name="update_downloading_percent">მიმდინარეობს გადმოწერა… %1$d%%</string>
+    <string name="update_downloading_generic">მიმდინარეობს გადმოწერა…</string>
+    <string name="update_permission_needed">დაუშვით „უცნობი აპების ინსტალაცია“ (Install unknown apps) S3XY Drive-ისთვის, შემდეგ დაბრუნდით ინსტალაციის გასაგრძელებლად.</string>
+    <string name="update_check_button">🔄 განახლების შემოწმება</string>
+    <string name="update_checking_label">მოწმდება განახლება…</string>
+    <string name="update_up_to_date">✅ ბოლო ვერსია აყენია</string>
+    <string name="update_check_failed">განახლების შემოწმება ვერ მოხერხდა. შეამოწმეთ ინტერნეტი.</string>
+    <string name="update_download_failed">გადმოწერა ვერ მოხერხდა. სცადეთ ხელახლა.</string>
 </resources>

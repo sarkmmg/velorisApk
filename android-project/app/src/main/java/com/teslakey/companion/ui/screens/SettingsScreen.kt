@@ -72,6 +72,8 @@ import com.teslakey.companion.ui.theme.SurfaceElevated
 import com.teslakey.companion.ui.theme.TeslaCrimson
 import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
+import com.teslakey.companion.update.AppUpdateUiState
+import com.teslakey.companion.update.ManualUpdateCheckStatus
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -97,6 +99,8 @@ fun SettingsScreen(
     onSendNow: () -> Unit,
     onOpenQrPairing: () -> Unit,
     onClearWebCache: () -> Unit,
+    updateUiState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForUpdates: () -> Unit = {},
     onResetBleKey: () -> Unit,
     onSaveConfig: (BridgeConfig) -> Unit,
     onResetAll: () -> Unit
@@ -761,7 +765,7 @@ fun SettingsScreen(
             }
         }
 
-        // About Section with Disclaimer
+        // About & App Updates Section with Disclaimer
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
@@ -779,13 +783,77 @@ fun SettingsScreen(
                     Column {
                         S3xyDriveWordmark(fontSize = 15.sp)
                         Text(
-                            text = stringResource(R.string.app_version_label, BuildConfig.VERSION_NAME),
+                            text = stringResource(
+                                R.string.app_version_label,
+                                BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
+                            ),
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
                     }
                 }
+
+                val isCheckingUpdates = updateUiState.manualCheckStatus == ManualUpdateCheckStatus.CHECKING
+                OutlinedButton(
+                    onClick = onCheckForUpdates,
+                    enabled = !isCheckingUpdates && !updateUiState.isDownloading,
+                    border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                ) {
+                    if (isCheckingUpdates) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = S3xyCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.update_checking_label),
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.update_check_button),
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (updateUiState.manualCheckStatus == ManualUpdateCheckStatus.UP_TO_DATE) {
+                    Surface(
+                        color = EmeraldNominal.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.update_up_to_date),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = EmeraldNominal,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                } else if (updateUiState.manualCheckStatus == ManualUpdateCheckStatus.ERROR && !updateUiState.manualCheckError.isNullOrBlank()) {
+                    Surface(
+                        color = TeslaCrimson.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = updateUiState.manualCheckError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 Text(
                     text = stringResource(R.string.app_description),
                     style = MaterialTheme.typography.bodySmall,

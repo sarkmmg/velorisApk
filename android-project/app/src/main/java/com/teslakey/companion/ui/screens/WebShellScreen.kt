@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -39,36 +40,70 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.teslakey.companion.R
+import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.ui.theme.HairlineBorder
 import com.teslakey.companion.ui.theme.ObsidianBackground
 import com.teslakey.companion.ui.theme.SurfaceCard
 import com.teslakey.companion.ui.theme.TeslaCrimson
 import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
+import java.net.URLEncoder
 
 /**
- * Fullscreen WebView shell for https://teslamedia.onrender.com (no Google Sign-In, no unused audio permissions).
+ * Fullscreen WebView shell for S3XY Drive Media (https://teslamedia.onrender.com).
+ *
+ * 1. Automatically propagates the Android app's signed-in/linked account via URL:
+ *    `{baseUrl}/?pairKey={userKey}&pairEmail={email}&pairName={displayName}&fromApk=1`
+ *    (or clears auth localStorage keys and loads `{baseUrl}/?fromApk=1` on Logout/Guest).
+ * 2. Enables JS, DOM storage, database, media playback, and 1P/3P cookies, and invokes
+ *    `window.S3XYBridge.signInUser(userKey, email, displayName)` on `onPageFinished`.
+ * 3. Intercepts `accounts.google.com` OAuth attempts inside WebView and routes them to the
+ *    Android app's native Google Sign-In instead of opening a dead-end Chrome Custom Tab.
  */
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("DEPRECATION")
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebShellScreen(
-    targetUrl: String
+    targetUrl: String,
+    isLinked: Boolean = false,
+    userKey: String = "",
+    userEmail: String = "",
+    userDisplayName: String = "",
+    onRequestNativeGoogleSignIn: () -> Unit = {}
 ) {
-    val context = LocalContext.current
+    val resolvedUrl = remember(targetUrl, isLinked, userKey, userEmail, userDisplayName) {
+        buildMediaWebShellUrl(
+            baseOrTargetUrl = targetUrl,
+            isLinked = isLinked,
+            userKey = userKey,
+            email = userEmail,
+            displayName = userDisplayName
+        )
+    }
+
+    val latestResolvedUrl by rememberUpdatedState(resolvedUrl)
+    val latestIsLinked by rememberUpdatedState(isLinked)
+    val latestUserKey by rememberUpdatedState(userKey)
+    val latestUserEmail by rememberUpdatedState(userEmail)
+    val latestUserDisplayName by rememberUpdatedState(userDisplayName)
+    val latestOnRequestNativeGoogleSignIn by rememberUpdatedState(onRequestNativeGoogleSignIn)
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isInitialLoading by remember { mutableStateOf(true) }
     var hasOfflineError by remember { mutableStateOf(false) }
@@ -97,6 +132,27 @@ fun WebShellScreen(
         }
     }
 
+    // Automatically reload WebView whenever userKey / email / displayName / login state / targetUrl changes
+    LaunchedEffect(webViewRef, resolvedUrl, isLinked, userKey, userEmail, userDisplayName) {
+        val view = webViewRef ?: return@LaunchedEffect
+        val parsed = runCatching { Uri.parse(resolvedUrl) }.getOrNull()
+        val isSafeScheme = parsed?.scheme == "https" || parsed?.host == "localhost"
+        if (!isSafeScheme) return@LaunchedEffect
+
+        if (lastLoadedUrl != null && lastLoadedUrl != resolvedUrl) {
+            hasOfflineError = false
+            lastLoadedUrl = resolvedUrl
+            if (!isLinked || userKey.isBlank() || userKey.startsWith("guest_", ignoreCase = true)) {
+                // Logout / Guest: wipe all auth keys from localStorage before loading guest URL
+                view.evaluateJavascript(buildWebViewGuestClearJs()) {
+                    view.loadUrl(resolvedUrl)
+                }
+            } else {
+                view.loadUrl(resolvedUrl)
+            }
+        }
+    }
+
     BackHandler(enabled = canGoBack) {
         webViewRef?.goBack()
     }
@@ -120,11 +176,17 @@ fun WebShellScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         keepScreenOn = true
+
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.allowFileAccess = false
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+
+                        val cookieManager = CookieManager.getInstance()
+                        cookieManager.setAcceptCookie(true)
+                        cookieManager.setAcceptThirdPartyCookies(this, true)
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -132,8 +194,36 @@ fun WebShellScreen(
                                 request: WebResourceRequest?
                             ): Boolean {
                                 val reqUri = request?.url ?: return false
-                                val allowedHost = runCatching { Uri.parse(targetUrl).host }.getOrNull() ?: TESLAMEDIA_HOST
-                                if ((reqUri.scheme == "https" || reqUri.host == "localhost") && reqUri.host == allowedHost) {
+                                val reqHost = reqUri.host.orEmpty()
+                                val reqPath = reqUri.path.orEmpty()
+
+                                // Block Google OAuth popups from escaping into a dead-end Chrome Custom Tab
+                                // (which loses window.opener and hangs on a white screen).
+                                // Instead, sync if already linked or invoke the app's native Google Sign-In.
+                                if (isGoogleOAuthNavigation(reqHost, reqPath)) {
+                                    val cleanKey = latestUserKey.trim()
+                                    val effectiveLinked = latestIsLinked &&
+                                        cleanKey.isNotEmpty() &&
+                                        !cleanKey.startsWith("guest_", ignoreCase = true)
+                                    if (effectiveLinked) {
+                                        view?.evaluateJavascript(
+                                            buildWebViewAccountSyncJs(
+                                                userKey = cleanKey,
+                                                email = latestUserEmail.trim(),
+                                                displayName = latestUserDisplayName.trim()
+                                            ),
+                                            null
+                                        )
+                                    } else {
+                                        latestOnRequestNativeGoogleSignIn()
+                                    }
+                                    return true
+                                }
+
+                                val allowedHost = runCatching {
+                                    Uri.parse(latestResolvedUrl).host
+                                }.getOrNull() ?: TESLAMEDIA_HOST
+                                if ((reqUri.scheme == "https" || reqUri.host == "localhost") && reqHost.equals(allowedHost, ignoreCase = true)) {
                                     return false
                                 }
                                 if (reqUri.scheme == "teslamedia") {
@@ -165,6 +255,37 @@ fun WebShellScreen(
                                 isRefreshing = false
                                 isInitialLoading = false
                                 canGoBack = view?.canGoBack() == true
+
+                                val allowedHost = runCatching {
+                                    Uri.parse(latestResolvedUrl).host
+                                }.getOrNull() ?: TESLAMEDIA_HOST
+                                val finishedHost = runCatching {
+                                    url?.let { Uri.parse(it).host }
+                                }.getOrNull()
+
+                                if (view != null && finishedHost.equals(allowedHost, ignoreCase = true)) {
+                                    val cleanKey = latestUserKey.trim()
+                                    val effectiveLinked = latestIsLinked &&
+                                        cleanKey.isNotEmpty() &&
+                                        !cleanKey.startsWith("guest_", ignoreCase = true)
+
+                                    if (effectiveLinked) {
+                                        view.evaluateJavascript(
+                                            buildWebViewAccountSyncJs(
+                                                userKey = cleanKey,
+                                                email = latestUserEmail.trim(),
+                                                displayName = latestUserDisplayName.trim()
+                                            ),
+                                            null
+                                        )
+                                    } else {
+                                        view.evaluateJavascript(
+                                            buildWebViewGuestClearJs(),
+                                            null
+                                        )
+                                    }
+                                    runCatching { CookieManager.getInstance().flush() }
+                                }
                             }
                         }
 
@@ -199,17 +320,9 @@ fun WebShellScreen(
                             }
                         }
 
-                        loadUrl(targetUrl)
+                        lastLoadedUrl = resolvedUrl
+                        loadUrl(resolvedUrl)
                         webViewRef = this
-                    }
-                },
-                update = { view ->
-                    val parsed = runCatching { Uri.parse(targetUrl) }.getOrNull()
-                    if (view.url != targetUrl &&
-                        (parsed?.scheme == "https" || parsed?.host == "localhost")
-                    ) {
-                        hasOfflineError = false
-                        view.loadUrl(targetUrl)
                     }
                 }
             )
@@ -276,7 +389,8 @@ fun WebShellScreen(
                                 onClick = {
                                     hasOfflineError = false
                                     isInitialLoading = true
-                                    webViewRef?.loadUrl(targetUrl)
+                                    lastLoadedUrl = latestResolvedUrl
+                                    webViewRef?.loadUrl(latestResolvedUrl)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
                                 shape = RoundedCornerShape(12.dp),
@@ -293,6 +407,168 @@ fun WebShellScreen(
 }
 
 private const val TESLAMEDIA_HOST = "teslamedia.onrender.com"
+
+/**
+ * Detects Google OAuth / GSI / Firebase Auth popup URLs that must NEVER be launched into
+ * a Chrome Custom Tab from inside WebView (where `window.opener` is lost and the tab hangs).
+ */
+internal fun isGoogleOAuthNavigation(host: String, path: String = ""): Boolean {
+    val normalizedHost = host.trim().lowercase()
+    val normalizedPath = path.trim().lowercase()
+    if (normalizedHost.isEmpty()) return false
+    if (normalizedHost == "accounts.google.com" || normalizedHost.endsWith(".accounts.google.com")) {
+        return true
+    }
+    if (normalizedHost == "gsi.google.com" || normalizedHost == "accounts.youtube.com") {
+        return true
+    }
+    if ((normalizedHost.endsWith(".firebaseapp.com") || normalizedHost.endsWith(".web.app")) &&
+        normalizedPath.startsWith("/__/auth/")
+    ) {
+        return true
+    }
+    return false
+}
+
+/**
+ * Pure JVM helper constructing the Media WebView URL:
+ * - Linked / Signed in (`isLinked == true` & non-guest `userKey`):
+ *   `{baseUrl}/?pairKey={userKey}&pairEmail={email}&pairName={displayName}&fromApk=1`
+ *   (preserving any extra share-intent query params).
+ * - Guest / Logged out (`isLinked == false`):
+ *   `{baseUrl}/?fromApk=1` (stripping any stale auth params).
+ */
+internal fun buildMediaWebShellUrl(
+    baseOrTargetUrl: String,
+    isLinked: Boolean,
+    userKey: String,
+    email: String = "",
+    displayName: String = ""
+): String {
+    val raw = baseOrTargetUrl.trim().ifEmpty { TeslaMediaServerClient.SERVER_BASE }
+    val hashIndex = raw.indexOf('#')
+    val withoutHash = if (hashIndex >= 0) raw.substring(0, hashIndex) else raw
+    val fragment = if (hashIndex >= 0) raw.substring(hashIndex) else ""
+
+    val queryIndex = withoutHash.indexOf('?')
+    val basePart = if (queryIndex >= 0) withoutHash.substring(0, queryIndex) else withoutHash
+    val existingQuery = if (queryIndex >= 0) withoutHash.substring(queryIndex + 1) else ""
+
+    val normalizedBase = if (basePart.endsWith("/")) basePart else "$basePart/"
+
+    val preservedParams = existingQuery
+        .split('&')
+        .filter { part ->
+            if (part.isBlank()) return@filter false
+            val key = part.substringBefore('=').trim()
+            !key.equals("pairKey", ignoreCase = true) &&
+                !key.equals("pairEmail", ignoreCase = true) &&
+                !key.equals("pairName", ignoreCase = true) &&
+                !key.equals("fromApk", ignoreCase = true)
+        }
+        .toMutableList()
+
+    val cleanKey = userKey.trim()
+    val effectiveLinked = isLinked &&
+        cleanKey.isNotEmpty() &&
+        !cleanKey.startsWith("guest_", ignoreCase = true)
+
+    if (effectiveLinked) {
+        val cleanEmail = email.trim()
+        val cleanName = displayName.trim()
+        preservedParams.add("pairKey=${encodeQueryParam(cleanKey)}")
+        preservedParams.add("pairEmail=${encodeQueryParam(cleanEmail)}")
+        preservedParams.add("pairName=${encodeQueryParam(cleanName)}")
+    }
+    preservedParams.add("fromApk=1")
+
+    return "$normalizedBase?${preservedParams.joinToString("&")}$fragment"
+}
+
+private fun encodeQueryParam(value: String): String {
+    if (value.isEmpty()) return ""
+    return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+}
+
+/**
+ * Safe JS snippet executed on `onPageFinished` when signed in / linked.
+ * Synchronizes `tm_user_key`, `tm_user_email`, `tm_user_name` into `localStorage` and invokes
+ * `window.S3XYBridge && window.S3XYBridge.signInUser(userKey, email, displayName)`.
+ */
+internal fun buildWebViewAccountSyncJs(
+    userKey: String,
+    email: String,
+    displayName: String = ""
+): String {
+    val cleanKey = userKey.trim()
+    val cleanEmail = email.trim()
+    val cleanName = displayName.trim()
+
+    val quotedKey = jsStringLiteral(cleanKey)
+    val quotedEmail = jsStringLiteral(cleanEmail)
+    val quotedName = jsStringLiteral(cleanName)
+
+    val emailStmt = if (cleanEmail.isNotEmpty()) {
+        "localStorage.setItem('tm_user_email', $quotedEmail);"
+    } else {
+        "localStorage.removeItem('tm_user_email');"
+    }
+    val nameStmt = if (cleanName.isNotEmpty()) {
+        "localStorage.setItem('tm_user_name', $quotedName);"
+    } else {
+        "localStorage.removeItem('tm_user_name');"
+    }
+
+    return "(function(){try{" +
+        "localStorage.setItem('tm_user_key', $quotedKey);" +
+        emailStmt +
+        nameStmt +
+        "if(window.S3XYBridge&&typeof window.S3XYBridge.signInUser==='function'){" +
+        "window.S3XYBridge.signInUser($quotedKey, $quotedEmail, $quotedName);" +
+        "}else if(window.S3XYBridge&&typeof window.S3XYBridge.syncFromAccount==='function'){" +
+        "window.S3XYBridge.syncFromAccount();" +
+        "}" +
+        "}catch(e){}})();"
+}
+
+/**
+ * Safe JS snippet executed when logged out / Guest mode.
+ * Clears `tm_user_key`, `tm_user_email`, `tm_user_name`, and `teslamedia_google_auth_v1`
+ * from `localStorage`.
+ */
+internal fun buildWebViewGuestClearJs(): String {
+    return "(function(){try{" +
+        "var had=localStorage.getItem('tm_user_key')||localStorage.getItem('tm_user_email')||localStorage.getItem('tm_user_name')||localStorage.getItem('teslamedia_google_auth_v1');" +
+        "localStorage.removeItem('tm_user_key');" +
+        "localStorage.removeItem('tm_user_email');" +
+        "localStorage.removeItem('tm_user_name');" +
+        "localStorage.removeItem('teslamedia_google_auth_v1');" +
+        "if(had&&window.S3XYBridge&&typeof window.S3XYBridge.syncFromAccount==='function'){" +
+        "window.S3XYBridge.syncFromAccount();" +
+        "}" +
+        "}catch(e){}})();"
+}
+
+private fun jsStringLiteral(value: String): String {
+    val sb = StringBuilder(value.length + 2)
+    sb.append('"')
+    for (ch in value) {
+        when (ch) {
+            '\\' -> sb.append("\\\\")
+            '"' -> sb.append("\\\"")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            '<' -> sb.append("\\u003C")
+            '>' -> sb.append("\\u003E")
+            '\u2028' -> sb.append("\\u2028")
+            '\u2029' -> sb.append("\\u2029")
+            else -> sb.append(ch)
+        }
+    }
+    sb.append('"')
+    return sb.toString()
+}
 
 private fun convertCustomSchemeToHttps(uri: Uri, host: String = TESLAMEDIA_HOST): String {
     val hostPart = uri.host.orEmpty()

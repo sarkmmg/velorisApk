@@ -90,11 +90,13 @@ import com.teslakey.companion.server.PairLinkResult
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
+import com.teslakey.companion.ui.components.AppUpdateDialog
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.TeslaMediaSplashOverlay
 import com.teslakey.companion.ui.components.VehicleModelPreset
+import com.teslakey.companion.update.AppUpdateUiState
 import com.teslakey.companion.ui.screens.ChargingScreen
 import com.teslakey.companion.ui.screens.ClimateScreen
 import com.teslakey.companion.ui.screens.ConnectionScreen
@@ -215,6 +217,10 @@ fun TeslaKeyApp(
     onSendNow: () -> Unit,
     onSaveConfig: (BridgeConfig) -> Unit,
     onClearWebCache: () -> Unit,
+    updateUiState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForUpdates: () -> Unit = {},
+    onStartAppUpdate: () -> Unit = {},
+    onDismissAppUpdate: () -> Unit = {},
     onResetBleKey: () -> Unit,
     onResetAll: () -> Unit
 ) {
@@ -267,6 +273,14 @@ fun TeslaKeyApp(
                 showGarageDialog = false
             },
             onDismiss = { showGarageDialog = false }
+        )
+    }
+
+    if (updateUiState.showDialog && updateUiState.availableUpdate != null) {
+        AppUpdateDialog(
+            state = updateUiState,
+            onStartUpdate = onStartAppUpdate,
+            onDismiss = onDismissAppUpdate
         )
     }
 
@@ -878,7 +892,12 @@ fun TeslaKeyApp(
                                 onOpenSettings = { onSelectDestination(TeslaKeyDestination.SETTINGS) }
                             )
                             TeslaKeyDestination.WEBSHELL -> WebShellScreen(
-                                targetUrl = webShellUrl
+                                targetUrl = webShellUrl,
+                                isLinked = config.isLinked,
+                                userKey = config.userKey,
+                                userEmail = config.googleAccountEmail,
+                                userDisplayName = config.googleAccountName,
+                                onRequestNativeGoogleSignIn = onSignInWithGoogle
                             )
                             TeslaKeyDestination.CONNECTION -> ConnectionScreen(
                                 vin = config.vin,
@@ -928,6 +947,8 @@ fun TeslaKeyApp(
                                 onSendNow = onSendNow,
                                 onOpenQrPairing = { onSelectDestination(TeslaKeyDestination.QR_PAIR) },
                                 onClearWebCache = onClearWebCache,
+                                updateUiState = updateUiState,
+                                onCheckForUpdates = onCheckForUpdates,
                                 onResetBleKey = onResetBleKey,
                                 onSaveConfig = onSaveConfig,
                                 onResetAll = onResetAll

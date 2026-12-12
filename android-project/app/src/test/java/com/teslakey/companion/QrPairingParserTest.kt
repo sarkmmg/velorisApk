@@ -55,4 +55,65 @@ class QrPairingParserTest {
             TeslaMediaServerClient.buildPermanentPairQrUrl("sarkmmg")
         )
     }
+
+    @Test
+    fun `builds Media WebView auto-auth URL for linked accounts and guest mode`() {
+        assertEquals(
+            "https://teslamedia.onrender.com/?pairKey=sarkmmg&pairEmail=sarkmmg%40gmail.com&pairName=Sark%20User&fromApk=1",
+            com.teslakey.companion.ui.screens.buildMediaWebShellUrl(
+                baseOrTargetUrl = "https://teslamedia.onrender.com",
+                isLinked = true,
+                userKey = "sarkmmg",
+                email = "sarkmmg@gmail.com",
+                displayName = "Sark User"
+            )
+        )
+        assertEquals(
+            "https://teslamedia.onrender.com/?fromApk=1",
+            com.teslakey.companion.ui.screens.buildMediaWebShellUrl(
+                baseOrTargetUrl = "https://teslamedia.onrender.com/?pairKey=sarkmmg&pairEmail=a%40b.com&pairName=Old",
+                isLinked = false,
+                userKey = "guest_dev123"
+            )
+        )
+        assertEquals(
+            "https://teslamedia.onrender.com/?fromApk=1",
+            com.teslakey.companion.ui.screens.buildMediaWebShellUrl(
+                baseOrTargetUrl = "https://teslamedia.onrender.com",
+                isLinked = true,
+                userKey = "guest_dev123"
+            )
+        )
+        assertEquals(
+            "https://teslamedia.onrender.com/?title=Demo&pairKey=sarkmmg&pairEmail=sarkmmg%40gmail.com&pairName=sarkmmg&fromApk=1",
+            com.teslakey.companion.ui.screens.buildMediaWebShellUrl(
+                baseOrTargetUrl = "https://teslamedia.onrender.com/?title=Demo",
+                isLinked = true,
+                userKey = "sarkmmg",
+                email = "sarkmmg@gmail.com",
+                displayName = "sarkmmg"
+            )
+        )
+
+        val syncJs = com.teslakey.companion.ui.screens.buildWebViewAccountSyncJs(
+            userKey = "sarkmmg",
+            email = "sarkmmg@gmail.com",
+            displayName = "Sark User"
+        )
+        assertTrue(syncJs.contains("localStorage.setItem('tm_user_key', \"sarkmmg\")"))
+        assertTrue(syncJs.contains("localStorage.setItem('tm_user_email', \"sarkmmg@gmail.com\")"))
+        assertTrue(syncJs.contains("localStorage.setItem('tm_user_name', \"Sark User\")"))
+        assertTrue(syncJs.contains("window.S3XYBridge.signInUser(\"sarkmmg\", \"sarkmmg@gmail.com\", \"Sark User\")"))
+
+        val clearJs = com.teslakey.companion.ui.screens.buildWebViewGuestClearJs()
+        assertTrue(clearJs.contains("localStorage.removeItem('tm_user_key')"))
+        assertTrue(clearJs.contains("localStorage.removeItem('tm_user_email')"))
+        assertTrue(clearJs.contains("localStorage.removeItem('tm_user_name')"))
+        assertTrue(clearJs.contains("localStorage.removeItem('teslamedia_google_auth_v1')"))
+
+        assertTrue(com.teslakey.companion.ui.screens.isGoogleOAuthNavigation("accounts.google.com", "/o/oauth2/v2/auth"))
+        assertTrue(com.teslakey.companion.ui.screens.isGoogleOAuthNavigation("t-you-8ea41.firebaseapp.com", "/__/auth/handler"))
+        assertFalse(com.teslakey.companion.ui.screens.isGoogleOAuthNavigation("teslamedia.onrender.com", "/"))
+        assertFalse(com.teslakey.companion.ui.screens.isGoogleOAuthNavigation("www.youtube.com", "/watch"))
+    }
 }

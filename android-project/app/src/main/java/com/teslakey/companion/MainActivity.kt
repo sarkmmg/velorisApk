@@ -38,17 +38,26 @@ import com.teslakey.companion.ui.TeslaKeyApp
 import com.teslakey.companion.ui.TeslaKeyDestination
 import com.teslakey.companion.ui.screens.OnboardingPermissionStep
 import com.teslakey.companion.ui.theme.TeslaMediaTheme
+import com.teslakey.companion.update.AppUpdateUiState
+import com.teslakey.companion.update.AppUpdater
+import com.teslakey.companion.update.InstallLaunchResult
+import com.teslakey.companion.update.ManualUpdateCheckStatus
+import com.teslakey.companion.update.UpdateCheckResult
 import io.github.teslablecontrol.ble.BlePermissions
 import io.github.teslablecontrol.core.CommandOutcome
 import io.github.teslablecontrol.core.FailureKind
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : FragmentActivity() {
 
     private lateinit var prefsRepository: SecurePrefsRepository
     private lateinit var bleEngine: TeslaBleEngine
     private lateinit var uploader: TeslaMediaUploader
+    private lateinit var appUpdater: AppUpdater
+    private var updateDownloadJob: Job? = null
 
     private var activeDestination by mutableStateOf(TeslaKeyDestination.OVERVIEW)
     private var webShellUrl by mutableStateOf(TeslaMediaServerClient.SERVER_BASE)
@@ -64,6 +73,7 @@ class MainActivity : FragmentActivity() {
     private var showSplash by mutableStateOf(true)
     private var isSigningInGoogle by mutableStateOf(false)
     private var googleAuthError by mutableStateOf<String?>(null)
+    private var updateUiState by mutableStateOf(AppUpdateUiState())
 
     // Sequential onboarding state (only prompts missing permissions once)
     private var onboardingQueue by mutableStateOf<List<OnboardingPermissionStep>>(emptyList())
@@ -118,6 +128,7 @@ class MainActivity : FragmentActivity() {
         prefsRepository = container.prefsRepository
         bleEngine = container.bleEngine
         uploader = container.uploader
+        appUpdater = container.appUpdater
 
         bridgeConfig = prefsRepository.loadBridgeConfig()
         webShellUrl = bridgeConfig.serverBaseUrl
@@ -126,6 +137,25 @@ class MainActivity : FragmentActivity() {
         refreshSystemFlags()
         initializeOnboardingQueue()
         handleIncomingIntent(intent)
+
+        // Quiet background update check once per app session
+        if (!container.hasAutoCheckedUpdateThisSession) {
+            container.hasAutoCheckedUpdateThisSession = true
+            lifecycleScope.launch {
+                delay(1200L)
+                when (val result = appUpdater.checkForUpdateDetailed()) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        updateUiState = updateUiState.copy(
+                            availableUpdate = result.info,
+                            showDialog = true,
+                            manualCheckStatus = ManualUpdateCheckStatus.UPDATE_AVAILABLE,
+                            manualCheckError = null
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+        }
         FirebaseGoogleAuthHelper.checkPendingAuthResult(
             context = this,
             onSuccess = { user -> handleGoogleSignInSuccess(user) },
@@ -295,6 +325,8 @@ class MainActivity : FragmentActivity() {
                         FirebaseGoogleAuthHelper.signOut(this)
                         googleAuthError = null
                         bridgeConfig = prefsRepository.signOutAccount()
+                        webShellUrl = bridgeConfig.serverBaseUrl
+                        clearWebShellOriginStorage(bridgeConfig.serverBaseUrl)
                         uploader.refreshFromPrefs()
                     },
                     onRefreshTrustedDevices = {
@@ -411,6 +443,10 @@ class MainActivity : FragmentActivity() {
                         uploader.syncActiveVehicleSettings()
                     },
                     onClearWebCache = { clearWebShellCache() },
+                    updateUiState = updateUiState,
+                    onCheckForUpdates = { checkForUpdatesManually() },
+                    onStartAppUpdate = { startOrInstallAppUpdate() },
+                    onDismissAppUpdate = { dismissAppUpdateDialog() },
                     onResetBleKey = {
                         bleEngine.resetKeyAndClearSessions()
                         bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false)
@@ -423,6 +459,7 @@ class MainActivity : FragmentActivity() {
                         prefsRepository.clearAll()
                         clearWebShellCache()
                         bridgeConfig = prefsRepository.loadBridgeConfig()
+                        webShellUrl = bridgeConfig.serverBaseUrl
                         uploader.refreshFromPrefs()
                         telemetryError = null
                         isAsleep = false
@@ -450,6 +487,11 @@ class MainActivity : FragmentActivity() {
                 bleEngine.pollSilentlyIfConnected()
                 uploader.flushIfPending()
             }
+        }
+        // Resume APK installation automatically after user grants "Install unknown apps"
+        val pendingApk = updateUiState.downloadedApkFile
+        if (updateUiState.awaitingInstallPermission && pendingApk != null && appUpdater.canRequestPackageInstalls(this)) {
+            triggerApkInstall(pendingApk)
         }
     }
 
@@ -541,6 +583,17 @@ class MainActivity : FragmentActivity() {
     private fun advanceOnboardingStep() {
         onboardingStepDenied = false
         onboardingIndex = (onboardingIndex + 1).coerceAtMost(onboardingQueue.size)
+    }
+
+    private fun clearWebShellOriginStorage(baseUrl: String) {
+        runCatching {
+            val parsed = Uri.parse(baseUrl)
+            val scheme = parsed.scheme ?: "https"
+            val host = parsed.host ?: return
+            val portSuffix = if (parsed.port != -1) ":${parsed.port}" else ""
+            WebStorage.getInstance().deleteOrigin("$scheme://$host$portSuffix/")
+            CookieManager.getInstance().flush()
+        }
     }
 
     private fun clearWebShellCache() {
@@ -701,5 +754,118 @@ class MainActivity : FragmentActivity() {
         runCatching {
             startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
         }
+    }
+
+    private fun checkForUpdatesManually() {
+        if (updateUiState.manualCheckStatus == ManualUpdateCheckStatus.CHECKING || updateUiState.isDownloading) {
+            return
+        }
+        updateUiState = updateUiState.copy(
+            manualCheckStatus = ManualUpdateCheckStatus.CHECKING,
+            manualCheckError = null
+        )
+        lifecycleScope.launch {
+            when (val result = appUpdater.checkForUpdateDetailed()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val isDifferentVersion = updateUiState.availableUpdate?.versionCode != result.info.versionCode
+                    updateUiState = updateUiState.copy(
+                        availableUpdate = result.info,
+                        showDialog = true,
+                        downloadError = null,
+                        downloadedApkFile = if (isDifferentVersion) null else updateUiState.downloadedApkFile,
+                        awaitingInstallPermission = if (isDifferentVersion) false else updateUiState.awaitingInstallPermission,
+                        manualCheckStatus = ManualUpdateCheckStatus.UPDATE_AVAILABLE,
+                        manualCheckError = null
+                    )
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    updateUiState = updateUiState.copy(
+                        manualCheckStatus = ManualUpdateCheckStatus.UP_TO_DATE,
+                        manualCheckError = null
+                    )
+                }
+                is UpdateCheckResult.Error -> {
+                    updateUiState = updateUiState.copy(
+                        manualCheckStatus = ManualUpdateCheckStatus.ERROR,
+                        manualCheckError = getString(R.string.update_check_failed)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startOrInstallAppUpdate() {
+        val info = updateUiState.availableUpdate ?: return
+        if (updateUiState.isDownloading) return
+
+        val existingApk = updateUiState.downloadedApkFile
+        if (existingApk != null && existingApk.exists() && existingApk.length() > 0L) {
+            triggerApkInstall(existingApk)
+            return
+        }
+
+        updateUiState = updateUiState.copy(
+            isDownloading = true,
+            downloadProgress = 0,
+            downloadError = null,
+            awaitingInstallPermission = false
+        )
+        updateDownloadJob?.cancel()
+        updateDownloadJob = lifecycleScope.launch {
+            val downloadResult = appUpdater.downloadApk(info.downloadUrl) { progress ->
+                updateUiState = updateUiState.copy(downloadProgress = progress)
+            }
+            downloadResult.fold(
+                onSuccess = { apkFile ->
+                    updateUiState = updateUiState.copy(
+                        isDownloading = false,
+                        downloadProgress = 100,
+                        downloadedApkFile = apkFile,
+                        downloadError = null
+                    )
+                    triggerApkInstall(apkFile)
+                },
+                onFailure = {
+                    updateUiState = updateUiState.copy(
+                        isDownloading = false,
+                        downloadProgress = 0,
+                        downloadError = getString(R.string.update_download_failed)
+                    )
+                }
+            )
+        }
+    }
+
+    private fun triggerApkInstall(apkFile: File) {
+        when (val result = appUpdater.installApk(this, apkFile)) {
+            InstallLaunchResult.InstallerLaunched -> {
+                updateUiState = updateUiState.copy(
+                    awaitingInstallPermission = false,
+                    downloadError = null,
+                    showDialog = false
+                )
+            }
+            InstallLaunchResult.PermissionRequired -> {
+                updateUiState = updateUiState.copy(
+                    awaitingInstallPermission = true,
+                    downloadError = null,
+                    showDialog = true
+                )
+            }
+            is InstallLaunchResult.Failed -> {
+                updateUiState = updateUiState.copy(
+                    awaitingInstallPermission = false,
+                    downloadError = result.message
+                )
+            }
+        }
+    }
+
+    private fun dismissAppUpdateDialog() {
+        if (updateUiState.isDownloading) return
+        updateUiState = updateUiState.copy(
+            showDialog = false,
+            downloadError = null
+        )
     }
 }

@@ -9,6 +9,7 @@ import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.server.RemoteCommandPoller
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
+import com.teslakey.companion.update.AppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,9 @@ class AppContainer(application: Application) {
     )
     val uploader = TeslaMediaUploader(prefsRepository, serverClient, appScope)
     val remoteCommandPoller = RemoteCommandPoller(prefsRepository, serverClient, bleEngine, appScope)
+    val appUpdater = AppUpdater(application.applicationContext)
+    @Volatile
+    var hasAutoCheckedUpdateThisSession: Boolean = false
 
     init {
         val cfg = prefsRepository.loadBridgeConfig()
