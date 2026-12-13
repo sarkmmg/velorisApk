@@ -56,6 +56,23 @@ jobs:
           echo "=== SHA-1 FINGERPRINT ==="
           keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:" || true
 
+      - name: Setup Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -f "android-project/app/google-services.json" ]; then
+            echo "Using committed android-project/app/google-services.json"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > android-project/app/google-services.json
+            echo "Loaded android-project/app/google-services.json from GOOGLE_SERVICES_JSON secret."
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | tr -d "\r\n " | base64 -d > android-project/app/google-services.json
+            echo "Loaded android-project/app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          else
+            echo "::warning::android-project/app/google-services.json is missing! Add it to the repo or set GOOGLE_SERVICES_JSON secret for Google Sign-In."
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
