@@ -82,6 +82,12 @@ class RealVehicleController(
 
     fun hasUrgentCommandPending(): Boolean = urgentCommandCount.get() > 0
 
+    /** Reads the live BLE radio RSSI (dBm) on the active GATT link if connected. */
+    suspend fun readRemoteRssi(): Int? {
+        val current = synchronized(linkLock) { client } ?: return null
+        return if (current.isConnected) current.readRemoteRssi() else null
+    }
+
     override suspend fun execute(commandId: String, args: Map<String, String>): CommandOutcome {
         val spec = CommandCatalog.find(commandId)
             ?: return CommandOutcome.Failure(FailureKind.INVALID_INPUT, "unknown command $commandId")

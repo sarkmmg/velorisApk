@@ -45,11 +45,15 @@ class AppContainer(application: Application) {
         val cfg = prefsRepository.loadBridgeConfig()
         bleEngine.setActiveTarget(cfg.vin, cfg.bleVehicleKey)
         bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
+        bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
         bleEngine.setBleEnabled(cfg.bleEnabled)
         bleEngine.setOnTelemetryUpdatedListener { payload ->
             if (bleEngine.hasLiveBleTelemetry.value) {
                 uploader.submitSnapshot(payload, immediate = true, fromLiveBle = true)
             }
+        }
+        bleEngine.setOnLocationUpdatedListener { location ->
+            uploader.submitBleLocation(location)
         }
         // Automatically sync Home Screen Widget whenever live BLE state or Remote Start updates
         appScope.launch {
@@ -88,12 +92,14 @@ class TeslaMediaApplication : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 container.bleEngine.onAppForegrounded()
+                container.uploader.startLocationTracking()
                 startForegroundPolling()
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 foregroundPollJob?.cancel()
                 foregroundPollJob = null
+                container.uploader.stopLocationTracking()
                 container.bleEngine.onAppBackgrounded()
             }
         })

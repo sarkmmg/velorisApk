@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,6 +65,12 @@ class TeslaMediaUploader(
     )
     val state: StateFlow<TeslaMediaUploadState> = _state.asStateFlow()
 
+    private val _vehicleLocation = MutableStateFlow<VehicleLocationRecord?>(null)
+    val vehicleLocation: StateFlow<VehicleLocationRecord?> = _vehicleLocation.asStateFlow()
+
+    private val _isRefreshingLocation = MutableStateFlow(false)
+    val isRefreshingLocation: StateFlow<Boolean> = _isRefreshingLocation.asStateFlow()
+
     private val queueLock = Mutex()
     @Volatile
     private var latestPending: VehicleTelemetryPayload? = null
@@ -72,15 +79,25 @@ class TeslaMediaUploader(
     private var backoffIndex = 0
     private var nextAllowedAttemptMs = 0L
     private var workerJob: Job? = null
+    private var locationPollingJob: Job? = null
+    @Volatile
+    private var lastLocationScopeKey: String = "${initialConfig.userKey}|${initialConfig.vin}"
 
     init {
         scope.launch {
             bootstrapPermanentSession()
+            runCatching { refreshVehicleLocationNow() }
         }
     }
 
     fun refreshFromPrefs() {
         val cfg = prefs.loadBridgeConfig()
+        val newScopeKey = "${cfg.userKey}|${cfg.vin}"
+        val scopeChanged = newScopeKey != lastLocationScopeKey
+        if (scopeChanged) {
+            lastLocationScopeKey = newScopeKey
+            _vehicleLocation.value = null
+        }
         _state.update {
             it.copy(
                 userKey = cfg.userKey,
@@ -90,6 +107,11 @@ class TeslaMediaUploader(
                 lastSuccessEpochMs = cfg.lastUploadEpochMs,
                 lastError = cfg.lastUploadError.takeIf { e -> e.isNotBlank() }
             )
+        }
+        if (scopeChanged) {
+            scope.launch {
+                runCatching { refreshVehicleLocationNow() }
+            }
         }
     }
 
@@ -215,6 +237,9 @@ class TeslaMediaUploader(
                 if (hasLiveBleTelemetry && latestPending != null) {
                     triggerUploadLoop(immediate = true)
                 }
+                scope.launch {
+                    runCatching { refreshVehicleLocationNow() }
+                }
                 QrAccountVehiclesResult.Success(
                     userKey = updatedCfg.userKey,
                     email = updatedCfg.googleAccountEmail,
@@ -293,6 +318,7 @@ class TeslaMediaUploader(
                 if (hasLiveBleTelemetry && latestPending != null) {
                     triggerUploadLoop(immediate = true)
                 }
+                runCatching { refreshVehicleLocationNow() }
             }
         }
     }
@@ -432,6 +458,87 @@ class TeslaMediaUploader(
         }
     }
 
+    /**
+     * Called when Tesla BLE GetLocationState delivers live GPS coordinates from the car.
+     * Immediately updates UI state and mirrors coordinates to
+     * /teslamedia/{userKey}/vehicles/{VIN}/location.json so remote devices see the car's location.
+     */
+    fun submitBleLocation(location: VehicleLocationRecord) {
+        if (!TeslaMediaServerClient.isValidCoordinates(location.lat, location.lng)) return
+        val cfg = prefs.loadBridgeConfig()
+        val targetVin = SecurePrefsRepository.sanitizeVinKey(cfg.vin)
+        val scopeKey = "${cfg.userKey}|$targetVin"
+        val normalized = location.copy(
+            updatedAt = if (location.updatedAt > 0L) location.updatedAt else System.currentTimeMillis(),
+            source = "ble"
+        )
+        val current = _vehicleLocation.value
+        if (lastLocationScopeKey != scopeKey || current == null || normalized.updatedAt >= current.updatedAt) {
+            lastLocationScopeKey = scopeKey
+            _vehicleLocation.value = normalized
+        }
+        if (cfg.uploadTelemetryEnabled && cfg.userKey.isNotBlank() && SecurePrefsRepository.isAllowedLiveVin(targetVin)) {
+            scope.launch {
+                runCatching {
+                    client.uploadVehicleLocation(
+                        userKey = cfg.userKey,
+                        vin = targetVin,
+                        location = normalized
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches the latest vehicle GPS coordinates from Firebase RTDB:
+     * primary /teslamedia/{userKey}/vehicles/{VIN}/location, fallback /teslamedia/{userKey}/location.
+     * Merges with any active BLE GPS reading by keeping the freshest timestamp.
+     */
+    suspend fun refreshVehicleLocationNow(): VehicleLocationRecord? {
+        val cfg = prefs.loadBridgeConfig()
+        val cleanUserKey = cfg.userKey.trim()
+        if (cleanUserKey.isBlank()) return _vehicleLocation.value
+        val scopeKey = "$cleanUserKey|${cfg.vin}"
+        if (lastLocationScopeKey.isNotBlank() && lastLocationScopeKey != scopeKey) {
+            lastLocationScopeKey = scopeKey
+            _vehicleLocation.value = null
+        }
+        _isRefreshingLocation.value = true
+        return try {
+            val remote = client.fetchVehicleLocation(cleanUserKey, cfg.vin)
+            if (remote != null && TeslaMediaServerClient.isValidCoordinates(remote.lat, remote.lng)) {
+                val current = _vehicleLocation.value
+                val shouldReplace = current == null ||
+                    lastLocationScopeKey != scopeKey ||
+                    remote.updatedAt > current.updatedAt ||
+                    (remote.updatedAt == current.updatedAt && current.source != "ble")
+                if (shouldReplace) {
+                    lastLocationScopeKey = scopeKey
+                    _vehicleLocation.value = remote
+                }
+            }
+            _vehicleLocation.value
+        } finally {
+            _isRefreshingLocation.value = false
+        }
+    }
+
+    fun startLocationTracking() {
+        if (locationPollingJob?.isActive == true) return
+        locationPollingJob = scope.launch {
+            while (isActive) {
+                runCatching { refreshVehicleLocationNow() }
+                delay(LOCATION_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun stopLocationTracking() {
+        locationPollingJob?.cancel()
+        locationPollingJob = null
+    }
+
     private fun triggerUploadLoop(immediate: Boolean) {
         if (immediate) {
             nextAllowedAttemptMs = 0L
@@ -505,5 +612,6 @@ class TeslaMediaUploader(
             300_000L
         )
         private const val MAX_BACKOFF_MS = 300_000L
+        private const val LOCATION_POLL_INTERVAL_MS = 8_000L
     }
 }

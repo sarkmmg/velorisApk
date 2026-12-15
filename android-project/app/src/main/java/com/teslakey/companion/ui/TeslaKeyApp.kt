@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -96,6 +95,7 @@ import com.teslakey.companion.server.PairLinkResult
 import com.teslakey.companion.server.QrAccountVehiclesResult
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
+import com.teslakey.companion.server.VehicleLocationRecord
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.AppUpdateDialog
 import com.teslakey.companion.ui.components.S3xyCyan
@@ -110,6 +110,7 @@ import com.teslakey.companion.ui.screens.ClimateScreen
 import com.teslakey.companion.ui.screens.ConnectionScreen
 import com.teslakey.companion.ui.screens.LocationChargersScreen
 import com.teslakey.companion.ui.screens.OnboardingPermissionStep
+import com.teslakey.companion.ui.screens.PendingShareEvent
 import com.teslakey.companion.ui.screens.PermissionsOnboardingScreen
 import com.teslakey.companion.ui.screens.QrPairingScreen
 import com.teslakey.companion.ui.screens.SettingsScreen
@@ -157,6 +158,9 @@ fun TeslaKeyApp(
     activeDestination: TeslaKeyDestination,
     onSelectDestination: (TeslaKeyDestination) -> Unit,
     webShellUrl: String,
+    coldStartShareText: String? = null,
+    pendingShareEvent: PendingShareEvent? = null,
+    onConsumePendingShare: (Long) -> Unit = {},
     config: BridgeConfig,
     uploadState: TeslaMediaUploadState,
     hasRequiredPermissions: Boolean,
@@ -180,6 +184,9 @@ fun TeslaKeyApp(
     lastBleError: String?,
     currentRssi: Int?,
     proximityStatus: String?,
+    vehicleLocation: VehicleLocationRecord? = null,
+    isRefreshingLocation: Boolean = false,
+    onRefreshLocation: () -> Unit = {},
     sessionReady: Boolean,
     publicKeyPem: String?,
     currentLanguage: String,
@@ -529,13 +536,6 @@ fun TeslaKeyApp(
                                 onClick = { navigateFromDrawer(TeslaKeyDestination.QR_PAIR) },
                                 icon = { Icon(Icons.Rounded.QrCode2, contentDescription = null) },
                                 label = { Text(stringResource(R.string.nav_qr_pair), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                colors = drawerItemColors()
-                            )
-                            NavigationDrawerItem(
-                                selected = effectiveDestination == TeslaKeyDestination.WEBSHELL,
-                                onClick = { navigateFromDrawer(TeslaKeyDestination.WEBSHELL) },
-                                icon = { Icon(Icons.Rounded.Public, contentDescription = null) },
-                                label = { Text(stringResource(R.string.nav_webshell), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = drawerItemColors()
                             )
 
@@ -907,8 +907,7 @@ fun TeslaKeyApp(
                                             Triple(TeslaKeyDestination.OVERVIEW, Icons.Rounded.DirectionsCar, stringResource(R.string.nav_key)),
                                             Triple(TeslaKeyDestination.CLIMATE, Icons.Rounded.AcUnit, stringResource(R.string.nav_climate)),
                                             Triple(TeslaKeyDestination.CHARGING, Icons.Rounded.Bolt, stringResource(R.string.nav_charging)),
-                                            Triple(TeslaKeyDestination.LOCATION_CHARGERS, Icons.Rounded.LocationOn, stringResource(R.string.nav_location_chargers)),
-                                            Triple(TeslaKeyDestination.WEBSHELL, Icons.Rounded.Public, stringResource(R.string.nav_webshell))
+                                            Triple(TeslaKeyDestination.LOCATION_CHARGERS, Icons.Rounded.LocationOn, stringResource(R.string.nav_location_chargers))
                                         )
                                         bottomTabs.forEach { (dest, icon, label) ->
                                             val selected = effectiveDestination == dest
@@ -973,6 +972,7 @@ fun TeslaKeyApp(
                                 lastError = lastBleError,
                                 currentRssi = currentRssi,
                                 proximityStatus = proximityStatus,
+                                vehicleLocation = vehicleLocation,
                                 onSelectAppearance = onSelectAppearance,
                                 onUpdateQuickControlsOrder = onUpdateQuickControlsOrder,
                                 onRequestPermissions = onRequestPermissions,
@@ -1015,6 +1015,9 @@ fun TeslaKeyApp(
                                 vehicleSnapshot = vehicleSnapshot,
                                 telemetry = bleTelemetry,
                                 currentRssi = currentRssi,
+                                vehicleLocation = vehicleLocation,
+                                isRefreshingLocation = isRefreshingLocation,
+                                onRefreshLocation = onRefreshLocation,
                                 onExecuteBleCommand = onExecuteBleCommand
                             )
                             TeslaKeyDestination.TELEMETRY -> TelemetryScreen(
@@ -1051,6 +1054,9 @@ fun TeslaKeyApp(
                                 userKey = config.userKey,
                                 userEmail = config.googleAccountEmail,
                                 userDisplayName = config.googleAccountName,
+                                coldStartShareText = coldStartShareText,
+                                pendingShareEvent = pendingShareEvent,
+                                onConsumePendingShare = onConsumePendingShare,
                                 onRequestNativeGoogleSignIn = onSignInWithGoogle
                             )
                             TeslaKeyDestination.CONNECTION -> ConnectionScreen(

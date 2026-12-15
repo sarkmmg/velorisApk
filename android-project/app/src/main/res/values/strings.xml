@@ -139,8 +139,8 @@
     <string name="charge_schedule_cancel">Cancel Sched.</string>
     <string name="honk_horn">Honk</string>
     <string name="flash_lights">Flash Lights</string>
-    <string name="passive_mode_title">Passive Phone Key (Silent Entry)</string>
-    <string name="passive_mode_desc">Keeps BLE Phone Key session ready in background — doors stay silent and mirrors stay folded until you pull the handle</string>
+    <string name="passive_mode_title">Phone Key (Auto Lock / Unlock / Start)</string>
+    <string name="passive_mode_desc">Locks automatically when you walk away, unlocks silently right at the door, and enables keyless driving when you get in.</string>
     <string name="require_biometric_title">Require PIN / Biometric on Unlock</string>
     <string name="biometric_unlock_title">Confirm Vehicle Command</string>
     <string name="biometric_unlock_subtitle">Biometric or device credential verification required</string>
@@ -416,4 +416,25 @@
     <string name="ble_qr_choose_vehicle_desc">Multiple VIN codes are saved in /teslamedia/%1$s. Choose the vehicle to connect:</string>
     <string name="ble_qr_invalid_code">Invalid QR code. Scan the S3XY Drive website QR (?pairKey=…) or enter a 6-digit code.</string>
     <string name="ble_qr_close_button">Close</string>
+
+    <!-- Live Vehicle GPS Location & Charger Routing -->
+    <string name="live_location_title">Live Tesla Location</string>
+    <string name="live_location_source_ble">BLE GPS</string>
+    <string name="live_location_source_cloud">Live Cloud</string>
+    <string name="live_location_waiting_title">Waiting for Tesla GPS…</string>
+    <string name="live_location_waiting_desc">Coordinates appear automatically near the car via BLE or when the car browser syncs GPS to Firebase.</string>
+    <string name="live_location_refresh">Refresh location</string>
+    <string name="live_location_updated_just_now">Just now</string>
+    <string name="live_location_updated_sec">%1$ds ago</string>
+    <string name="live_location_updated_min">%1$dm ago</string>
+    <string name="live_location_updated_hr">%1$dh ago</string>
+    <string name="live_location_accuracy">±%1$dm</string>
+    <string name="live_location_heading">%1$d°</string>
+    <string name="navigate_to_car">Navigate to Car</string>
+    <string name="chargers_near_car">Chargers Near Car</string>
+    <string name="superchargers_near_car">Superchargers / Fast DC Near Car</string>
+    <string name="distance_from_car_km">~%1$.1f km from car</string>
+    <string name="distance_from_car_m">~%1$d m from car</string>
+    <string name="route_from_car_action">Route from car · Google Maps</string>
+    <string name="search_chargers_here_action">Chargers</string>
 </resources>

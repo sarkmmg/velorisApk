@@ -15,6 +15,9 @@ interface Transport {
     /** Sends one message, suspending until the link layer has accepted all of it. */
     suspend fun send(message: ByteArray)
 
+    /** Reads the live radio signal strength (dBm) if supported by this transport. */
+    suspend fun readRemoteRssi(): Int? = null
+
     /** Closes the link. Idempotent. */
     fun close()
 }

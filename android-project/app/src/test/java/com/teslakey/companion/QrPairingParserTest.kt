@@ -116,4 +116,302 @@ class QrPairingParserTest {
         assertFalse(com.teslakey.companion.ui.screens.isGoogleOAuthNavigation("teslamedia.onrender.com", "/"))
         assertFalse(com.teslakey.companion.ui.screens.isGoogleOAuthNavigation("www.youtube.com", "/watch"))
     }
+
+    @Test
+    fun `classifies external Share links and builds zero-reload JS and cold-start URL`() {
+        assertEquals(
+            com.teslakey.companion.ui.screens.SmartShareType.MUSIC,
+            com.teslakey.companion.ui.screens.classifySmartShare("https://music.youtube.com/watch?v=abc123")
+        )
+        assertEquals(
+            com.teslakey.companion.ui.screens.SmartShareType.VIDEO,
+            com.teslakey.companion.ui.screens.classifySmartShare("https://youtu.be/dQw4w9WgXcQ")
+        )
+        assertEquals(
+            com.teslakey.companion.ui.screens.SmartShareType.VIDEO,
+            com.teslakey.companion.ui.screens.classifySmartShare("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        )
+        assertEquals(
+            com.teslakey.companion.ui.screens.SmartShareType.MAP,
+            com.teslakey.companion.ui.screens.classifySmartShare("https://maps.app.goo.gl/xyz123")
+        )
+        assertEquals(
+            com.teslakey.companion.ui.screens.SmartShareType.MAP,
+            com.teslakey.companion.ui.screens.classifySmartShare("https://yandex.ge/maps/?ll=44.82,41.71")
+        )
+        assertEquals(
+            com.teslakey.companion.ui.screens.SmartShareType.MAP,
+            com.teslakey.companion.ui.screens.classifySmartShare("Tbilisi 41.71, 44.82")
+        )
+        assertEquals(
+            com.teslakey.companion.ui.screens.SmartShareType.OTHER,
+            com.teslakey.companion.ui.screens.classifySmartShare("https://example.com/article")
+        )
+
+        assertEquals(
+            "🎵 YT Music გაიხსნა მუსიკაში",
+            com.teslakey.companion.ui.screens.smartShareToastMessage(com.teslakey.companion.ui.screens.SmartShareType.MUSIC)
+        )
+        assertEquals(
+            "🎬 YouTube გაიგზავნა ვიდეოში",
+            com.teslakey.companion.ui.screens.smartShareToastMessage(com.teslakey.companion.ui.screens.SmartShareType.VIDEO)
+        )
+        assertEquals(
+            "🗺️ მისამართი ჩაისვა რუკაზე",
+            com.teslakey.companion.ui.screens.smartShareToastMessage(com.teslakey.companion.ui.screens.SmartShareType.MAP)
+        )
+
+        val coldUrl = com.teslakey.companion.ui.screens.buildMediaWebShellUrl(
+            baseOrTargetUrl = "https://teslamedia.onrender.com",
+            isLinked = true,
+            userKey = "sarkmmg",
+            email = "sarkmmg@gmail.com",
+            displayName = "Sark",
+            shareText = "https://youtu.be/abc"
+        )
+        assertTrue(coldUrl.endsWith("&fromApk=1&share=https%3A%2F%2Fyoutu.be%2Fabc"))
+
+        val routeJs = com.teslakey.companion.ui.screens.buildSmartShareRouteJs("https://youtu.be/abc")
+        assertTrue(routeJs.contains("window.S3XYBridge.routeSmartLink(\"https://youtu.be/abc\")"))
+        assertTrue(routeJs.contains("window.classifyAndRouteSmartLink(\"https://youtu.be/abc\")"))
+    }
+
+    @Test
+    fun `parses RTDB vehicle location JSON and validates coordinates and charger routing`() {
+        val raw = """{"lat":41.7151,"lng":44.8271,"heading":180,"accuracy":10,"updatedAt":1734280000000}"""
+        val parsed = TeslaMediaServerClient.parseVehicleLocationJson(raw, defaultSource = "cloud")
+        assertTrue(parsed != null)
+        assertEquals(41.7151, parsed!!.lat, 0.00001)
+        assertEquals(44.8271, parsed.lng, 0.00001)
+        assertEquals(180.0, parsed.heading!!, 0.00001)
+        assertEquals(10.0, parsed.accuracy!!, 0.00001)
+        assertEquals(1734280000000L, parsed.updatedAt)
+        assertEquals("cloud", parsed.source)
+
+        // Reject null, empty, Null Island (0,0), and out-of-range coordinates
+        assertEquals(null, TeslaMediaServerClient.parseVehicleLocationJson("null"))
+        assertEquals(null, TeslaMediaServerClient.parseVehicleLocationJson("""{"lat":0.0,"lng":0.0}"""))
+        assertEquals(null, TeslaMediaServerClient.parseVehicleLocationJson("""{"lat":95.0,"lng":44.8}"""))
+        assertFalse(TeslaMediaServerClient.isValidCoordinates(0.0, 0.0))
+        assertFalse(TeslaMediaServerClient.isValidCoordinates(Double.NaN, 44.8))
+        assertTrue(TeslaMediaServerClient.isValidCoordinates(41.7151, 44.8271))
+
+        // Haversine distance Tbilisi -> Batumi (~265 km straight line)
+        val tbilisiToBatumiKm = com.teslakey.companion.ui.screens.haversineKm(41.7151, 44.8271, 41.6168, 41.6367)
+        assertTrue(tbilisiToBatumiKm in 250.0..280.0)
+        assertEquals(0.0, com.teslakey.companion.ui.screens.haversineKm(41.7151, 44.8271, 41.7151, 44.8271), 0.001)
+
+        // Car-to-charger Google Maps route & nearby search URIs
+        assertEquals(
+            "https://www.google.com/maps/dir/?api=1&destination=41.715100,44.827100&travelmode=driving",
+            com.teslakey.companion.ui.screens.buildNavigateToCarUrl(41.7151, 44.8271)
+        )
+        assertEquals(
+            "https://www.google.com/maps/dir/?api=1&origin=41.715100,44.827100&destination=41.616800,41.636700&travelmode=driving",
+            com.teslakey.companion.ui.screens.buildCarToChargerRouteUrl(41.7151, 44.8271, 41.6168, 41.6367)
+        )
+        val nearUri = com.teslakey.companion.ui.screens.buildChargersNearCarMapsUri(41.7151, 44.8271, "EV charging station CCS2")
+        assertEquals("geo:41.715100,44.827100?q=EV%20charging%20station%20CCS2", nearUri)
+    }
+
+    @Test
+    fun `keeps BLE and foreground service running in background when telemetry upload is enabled`() {
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleEngine.shouldKeepBleAliveInBackground(
+                passiveProximityEnabled = false,
+                backgroundTelemetrySyncEnabled = true
+            )
+        )
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleEngine.shouldKeepBleAliveInBackground(
+                passiveProximityEnabled = true,
+                backgroundTelemetrySyncEnabled = false
+            )
+        )
+        assertFalse(
+            com.teslakey.companion.ble.TeslaBleEngine.shouldKeepBleAliveInBackground(
+                passiveProximityEnabled = false,
+                backgroundTelemetrySyncEnabled = false
+            )
+        )
+
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
+                bleEnabled = true,
+                passivePhoneKeyEnabled = false,
+                uploadTelemetryEnabled = true
+            )
+        )
+        assertFalse(
+            com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
+                bleEnabled = false,
+                passivePhoneKeyEnabled = true,
+                uploadTelemetryEnabled = true
+            )
+        )
+        assertFalse(
+            com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
+                bleEnabled = true,
+                passivePhoneKeyEnabled = false,
+                uploadTelemetryEnabled = false
+            )
+        )
+    }
+
+    @Test
+    fun `proximity phone key handles walk-away lock, silent approach, close unlock, door chime, and auto drive`() {
+        val engine = com.teslakey.companion.ble.ProximityPhoneKeyEngine()
+        var t = 100_000L
+
+        // Driver parked, exits car, closes door (RSSI strong at -60 dBm -> monitoring)
+        var d = engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -60, isLocked = false,
+                anyDoorOpen = false, userPresentInCar = false,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        assertFalse(d.playDoorOpenChime)
+
+        // Safety check: NEVER walk-away lock if a door is still open even when RSSI stays weak
+        for (rssi in listOf(-86, -88, -87)) {
+            t += 2_500L
+            d = engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = rssi, isLocked = false,
+                    anyDoorOpen = true, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            )
+            assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        }
+
+        // Door closes while driver is away (smoothed RSSI <= -82 dBm) -> Walk-Away Auto-Lock!
+        t += 2_500L
+        d = engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -87, isLocked = false,
+                anyDoorOpen = false, userPresentInCar = false,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        assertEquals(com.teslakey.companion.ble.ProximityAction.LOCK_WALK_AWAY, d.action)
+        assertTrue(d.walkAwayArmed)
+
+        // Driver returns to medium range (-72 dBm): stays COMPLETELY SILENT & LOCKED (no premature unlock!)
+        t += 20_000L
+        d = engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -72, isLocked = true,
+                anyDoorOpen = false, userPresentInCar = false,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        assertFalse(d.playDoorOpenChime)
+        assertEquals(com.teslakey.companion.ble.ProximityStatusCode.APPROACHING_SILENT, d.status)
+
+        // Driver walks right up to the door (-60, -59, -58 dBm) -> Close-Range Silent Unlock!
+        t += 2_500L
+        d = engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -60, isLocked = true,
+                anyDoorOpen = false, userPresentInCar = false,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        t += 2_500L
+        d = engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -59, isLocked = true,
+                anyDoorOpen = false, userPresentInCar = false,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        t += 2_500L
+        d = engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -58, isLocked = true,
+                anyDoorOpen = false, userPresentInCar = false,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        assertEquals(com.teslakey.companion.ble.ProximityAction.UNLOCK_APPROACH, d.action)
+        assertFalse(d.playDoorOpenChime) // Silent until door is actually opened!
+
+        // Driver opens the door -> plays door-open chime AND auto-enables Keyless Drive!
+        t += 2_500L
+        d = engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -55, isLocked = false,
+                anyDoorOpen = true, userPresentInCar = true,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        assertTrue(d.playDoorOpenChime)
+        assertEquals(com.teslakey.companion.ble.ProximityAction.ENABLE_KEYLESS_DRIVE, d.action)
+
+        // Manually locking right next to the car must NOT immediately auto-unlock
+        t += 30_000L
+        engine.onManualCommandSucceeded("lock", t)
+        for (i in 1..3) {
+            t += 2_500L
+            d = engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = -56, isLocked = true,
+                    anyDoorOpen = false, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            )
+            assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        }
+    }
+
+    @Test
+    fun `lock and unlock confirmation sounds follow parked vs started and silent approach rules`() {
+        // Parked & not started
+        val parkedOff = com.teslakey.companion.ble.ProximityPhoneKeyEngine.isCarStartedOrDriving(
+            remoteStartActive = false, gear = "P", speedKmh = 0.0
+        )
+        assertFalse(parkedOff)
+        assertTrue(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+            com.teslakey.companion.ble.LockSoundEvent.MANUAL_LOCK, parkedOff
+        ))
+        assertTrue(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+            com.teslakey.companion.ble.LockSoundEvent.MANUAL_UNLOCK, parkedOff
+        ))
+        assertTrue(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+            com.teslakey.companion.ble.LockSoundEvent.WALK_AWAY_LOCK, parkedOff
+        ))
+        assertTrue(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+            com.teslakey.companion.ble.LockSoundEvent.DOOR_OPEN_AFTER_APPROACH, parkedOff
+        ))
+        // Passive approach unlock before door opens is ALWAYS silent
+        assertFalse(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+            com.teslakey.companion.ble.LockSoundEvent.APPROACH_UNLOCK_SILENT, parkedOff
+        ))
+
+        // Car is started (remote start active) or in D/R/N or moving -> ALL lock/unlock sounds MUST be muted!
+        val remoteStarted = com.teslakey.companion.ble.ProximityPhoneKeyEngine.isCarStartedOrDriving(
+            remoteStartActive = true, gear = "P", speedKmh = 0.0
+        )
+        val inDrive = com.teslakey.companion.ble.ProximityPhoneKeyEngine.isCarStartedOrDriving(
+            remoteStartActive = false, gear = "D", speedKmh = 0.0
+        )
+        val moving = com.teslakey.companion.ble.ProximityPhoneKeyEngine.isCarStartedOrDriving(
+            remoteStartActive = false, gear = "P", speedKmh = 5.0
+        )
+        assertTrue(remoteStarted)
+        assertTrue(inDrive)
+        assertTrue(moving)
+
+        for (event in com.teslakey.companion.ble.LockSoundEvent.values()) {
+            assertFalse(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(event, remoteStarted))
+            assertFalse(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(event, inDrive))
+            assertFalse(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(event, moving))
+        }
+    }
 }

@@ -132,7 +132,31 @@ data class VehicleSnapshot(
         get() = when (body?.userPresence) {
             Vcsec.UserPresence_E.VEHICLE_USER_PRESENCE_PRESENT -> true
             Vcsec.UserPresence_E.VEHICLE_USER_PRESENCE_NOT_PRESENT -> false
-            else -> null
+            else -> closures?.takeIf { it.hasIsUserPresent() }?.isUserPresent
+        }
+
+    /** True if any of the 4 passenger doors is currently open or ajar. */
+    val anyDoorOpen: Boolean?
+        get() {
+            val cs = body?.closureStatuses
+            if (cs != null) {
+                val doors = listOf(
+                    cs.frontDriverDoor.isOpenish(),
+                    cs.frontPassengerDoor.isOpenish(),
+                    cs.rearDriverDoor.isOpenish(),
+                    cs.rearPassengerDoor.isOpenish()
+                )
+                if (doors.any { it == true }) return true
+                if (doors.any { it == false }) return false
+            }
+            val c = closures ?: return null
+            val hasAny = c.hasDoorOpenDriverFront() || c.hasDoorOpenPassengerFront() ||
+                c.hasDoorOpenDriverRear() || c.hasDoorOpenPassengerRear()
+            if (!hasAny) return null
+            return (c.hasDoorOpenDriverFront() && c.doorOpenDriverFront) ||
+                (c.hasDoorOpenPassengerFront() && c.doorOpenPassengerFront) ||
+                (c.hasDoorOpenDriverRear() && c.doorOpenDriverRear) ||
+                (c.hasDoorOpenPassengerRear() && c.doorOpenPassengerRear)
         }
 
     /**

@@ -4,6 +4,8 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.os.Build
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.server.TeslaMediaServerClient
+import com.teslakey.companion.server.VehicleLocationRecord
 import com.teslakey.companion.telemetry.TelemetryMapper
 import com.teslakey.companion.telemetry.VehicleSnapshotMapper
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
@@ -95,6 +97,9 @@ class TeslaBleEngine(private val context: Context) {
     private var pairJob: Job? = null
     private var reconnectJob: Job? = null
     private var backgroundIdleDisconnectJob: Job? = null
+    private var proximityMonitorJob: Job? = null
+    private val lockSoundPlayer = LockSoundPlayer(context)
+    private val proximityEngine = ProximityPhoneKeyEngine()
     private var activeVin: String = ""
     private var activeBleKey: String = ""
     private var lastScanUsedVinFilter: Boolean = false
@@ -111,6 +116,10 @@ class TeslaBleEngine(private val context: Context) {
     private var autoConnectAttempted: Boolean = false
     @Volatile
     private var onTelemetryUpdatedListener: ((VehicleTelemetryPayload) -> Unit)? = null
+    @Volatile
+    private var onLocationUpdatedListener: ((VehicleLocationRecord) -> Unit)? = null
+    @Volatile
+    private var lastUploadedBleLocation: VehicleLocationRecord? = null
     private val silentPollDepth = AtomicInteger(0)
     private val silentPollInFlight = AtomicBoolean(false)
     private val pollCycleCounter = AtomicInteger(0)
@@ -183,6 +192,9 @@ class TeslaBleEngine(private val context: Context) {
     private val _bleTelemetry = MutableStateFlow<VehicleTelemetryPayload?>(null)
     val bleTelemetry: StateFlow<VehicleTelemetryPayload?> = _bleTelemetry.asStateFlow()
 
+    private val _bleLocation = MutableStateFlow<VehicleLocationRecord?>(null)
+    val bleLocation: StateFlow<VehicleLocationRecord?> = _bleLocation.asStateFlow()
+
     private val _hasLiveBleTelemetry = MutableStateFlow(false)
     val hasLiveBleTelemetry: StateFlow<Boolean> = _hasLiveBleTelemetry.asStateFlow()
 
@@ -205,10 +217,20 @@ class TeslaBleEngine(private val context: Context) {
     val bleEnabled: StateFlow<Boolean> = _bleEnabled.asStateFlow()
 
     @Volatile
-    private var passiveProximityEnabled: Boolean = false
+    private var passiveProximityEnabled: Boolean = true
+
+    @Volatile
+    private var backgroundTelemetrySyncEnabled: Boolean = true
+
+    private fun isBackgroundKeepAliveActive(): Boolean =
+        shouldKeepBleAliveInBackground(passiveProximityEnabled, backgroundTelemetrySyncEnabled)
 
     fun setOnTelemetryUpdatedListener(listener: (VehicleTelemetryPayload) -> Unit) {
         onTelemetryUpdatedListener = listener
+    }
+
+    fun setOnLocationUpdatedListener(listener: ((VehicleLocationRecord) -> Unit)?) {
+        onLocationUpdatedListener = listener
     }
 
     fun setOnBleKeyChangedListener(listener: (String) -> Unit) {
@@ -234,6 +256,8 @@ class TeslaBleEngine(private val context: Context) {
             pairJob = null
             backgroundIdleDisconnectJob?.cancel()
             backgroundIdleDisconnectJob = null
+            stopProximityMonitor()
+            proximityEngine.reset()
             confirmWatchdogJob?.cancel()
             confirmWatchdogJob = null
             synchronized(controllerLock) {
@@ -254,6 +278,9 @@ class TeslaBleEngine(private val context: Context) {
             if (targetKey.isNotBlank()) {
                 autoConnectIfRemembered(targetKey)
             }
+            if (passiveProximityEnabled) {
+                ensureProximityMonitorRunning()
+            }
         }
     }
 
@@ -271,11 +298,11 @@ class TeslaBleEngine(private val context: Context) {
 
     fun onAppBackgrounded() {
         isAppInForeground = false
-        if (!_bleEnabled.value || passiveProximityEnabled) return
+        if (!_bleEnabled.value || isBackgroundKeepAliveActive()) return
         backgroundIdleDisconnectJob?.cancel()
         backgroundIdleDisconnectJob = scope.launch {
             delay(BACKGROUND_IDLE_RELEASE_MS)
-            if (isAppInForeground || passiveProximityEnabled || !_bleEnabled.value) return@launch
+            if (isAppInForeground || isBackgroundKeepAliveActive() || !_bleEnabled.value) return@launch
             if (controller?.hasUrgentCommandPending() == true) return@launch
             reconnectJob?.cancel()
             reconnectJob = null
@@ -289,10 +316,166 @@ class TeslaBleEngine(private val context: Context) {
     fun setPassiveProximityEnabled(enabled: Boolean) {
         passiveProximityEnabled = enabled
         if (enabled) {
+            ensureProximityMonitorRunning()
+        } else {
+            stopProximityMonitor()
+            proximityEngine.reset()
+            _proximityStatus.value = null
+        }
+        if (isBackgroundKeepAliveActive()) {
             backgroundIdleDisconnectJob?.cancel()
             backgroundIdleDisconnectJob = null
             if (_bleEnabled.value && !manualDisconnectRequested && _connectionState.value == BleConnectionState.DISCONNECTED) {
                 scheduleAutoReconnect("Passive Phone Key enabled")
+            }
+        } else if (!isAppInForeground) {
+            onAppBackgrounded()
+        }
+    }
+
+    /**
+     * Ensures the lightweight 2.5s BLE RSSI & Phone Key proximity monitor is active whenever
+     * Passive Phone Key and BLE are enabled (both in foreground and from TeslaBleForegroundService).
+     */
+    fun ensureProximityMonitorRunning() {
+        if (!passiveProximityEnabled || !_bleEnabled.value || manualDisconnectRequested) return
+        if (proximityMonitorJob?.isActive == true) return
+        proximityMonitorJob = scope.launch {
+            var tick = 0
+            while (passiveProximityEnabled && _bleEnabled.value && !manualDisconnectRequested) {
+                delay(PROXIMITY_POLL_INTERVAL_MS)
+                if (!passiveProximityEnabled || !_bleEnabled.value || manualDisconnectRequested) break
+                val targetKey = effectiveBleKey()
+                if (targetKey.isBlank()) continue
+                if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) continue
+
+                val now = System.currentTimeMillis()
+                val isConnected = _connectionState.value == BleConnectionState.CONNECTED
+                if (!isConnected) {
+                    val decision = proximityEngine.evaluate(
+                        ProximityInput(
+                            connected = false,
+                            rssiDbm = null,
+                            isLocked = _closureState.value.locked,
+                            anyDoorOpen = rawControllerState.snapshot.anyDoorOpen,
+                            userPresentInCar = rawControllerState.snapshot.isUserPresent,
+                            isDriving = isVehicleDriving(),
+                            isRemoteStartActive = _remoteStartActive.value,
+                            nowMs = now
+                        )
+                    )
+                    _proximityStatus.value = formatProximityStatus(decision.status)
+                    if (profileStore.find(targetKey)?.bleAddress != null) {
+                        scheduleAutoReconnect("Passive Phone Key watch")
+                    }
+                    continue
+                }
+
+                if (!_sessionReady.value) continue
+                val ctrl = synchronized(controllerLock) { controller } ?: continue
+                if (ctrl.hasUrgentCommandPending()) continue
+
+                val rawRssi = runCatching { ctrl.readRemoteRssi() }.getOrNull()
+                if (rawRssi != null) {
+                    _currentRssi.value = rawRssi
+                }
+
+                tick++
+                val inTransitionZone = rawRssi != null && (rawRssi <= -78 || rawRssi >= -68)
+                val shouldRefreshBody = (tick % 2 == 0 || inTransitionZone) &&
+                    !ctrl.hasUrgentCommandPending() &&
+                    (now - lastUserCommandEpochMs >= 2_000L)
+                if (shouldRefreshBody) {
+                    runCatching { ctrl.refreshBodyState(background = true) }
+                }
+
+                val snap = rawControllerState.snapshot
+                val decision = proximityEngine.evaluate(
+                    ProximityInput(
+                        connected = true,
+                        rssiDbm = rawRssi,
+                        isLocked = snap.isLocked ?: _closureState.value.locked,
+                        anyDoorOpen = snap.anyDoorOpen,
+                        userPresentInCar = snap.isUserPresent,
+                        isDriving = isVehicleDriving(),
+                        isRemoteStartActive = _remoteStartActive.value,
+                        nowMs = System.currentTimeMillis()
+                    )
+                )
+                _proximityStatus.value = formatProximityStatus(decision.status)
+
+                if (decision.playDoorOpenChime) {
+                    lockSoundPlayer.playUnlockChime()
+                }
+
+                when (decision.action) {
+                    ProximityAction.LOCK_WALK_AWAY -> {
+                        diagnosticsLog.info("Phone Key: Walk-Away Auto-Lock (RSSI=${decision.smoothedRssi} dBm)")
+                        val ok = executeCommandInternal("lock", emptyMap(), fromProximity = true)
+                        if (ok && ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+                                LockSoundEvent.WALK_AWAY_LOCK,
+                                isCarStartedOrDriving()
+                            )
+                        ) {
+                            lockSoundPlayer.playLockChime()
+                        }
+                    }
+                    ProximityAction.UNLOCK_APPROACH -> {
+                        diagnosticsLog.info("Phone Key: Close-Range Silent Unlock (RSSI=${decision.smoothedRssi} dBm)")
+                        // Silent unlock right at the door (no premature chime before door opens)
+                        executeCommandInternal("unlock", emptyMap(), fromProximity = true)
+                    }
+                    ProximityAction.ENABLE_KEYLESS_DRIVE -> {
+                        diagnosticsLog.info("Phone Key: Auto Keyless Drive enabled (RSSI=${decision.smoothedRssi} dBm)")
+                        executeCommandInternal("drive", emptyMap(), fromProximity = true)
+                    }
+                    ProximityAction.NONE -> Unit
+                }
+            }
+        }
+    }
+
+    private fun stopProximityMonitor() {
+        proximityMonitorJob?.cancel()
+        proximityMonitorJob = null
+    }
+
+    private fun isCarStartedOrDriving(): Boolean {
+        val tel = _bleTelemetry.value
+        return ProximityPhoneKeyEngine.isCarStartedOrDriving(
+            remoteStartActive = _remoteStartActive.value,
+            gear = tel?.gear,
+            speedKmh = tel?.speed
+        )
+    }
+
+    private fun isVehicleDriving(): Boolean {
+        val tel = _bleTelemetry.value
+        return ProximityPhoneKeyEngine.isCarStartedOrDriving(
+            remoteStartActive = false,
+            gear = tel?.gear,
+            speedKmh = tel?.speed
+        )
+    }
+
+    private fun formatProximityStatus(status: ProximityStatusCode): String = when (status) {
+        ProximityStatusCode.DISCONNECTED -> "BLE Offline · Phone Key waiting"
+        ProximityStatusCode.MONITORING -> "Phone Key Active"
+        ProximityStatusCode.WALK_AWAY_ARMED -> "Walk-Away Armed · Silent Watch"
+        ProximityStatusCode.APPROACHING_SILENT -> "Approaching (Silent)"
+        ProximityStatusCode.UNLOCKING_CLOSE_RANGE -> "Unlocking at door…"
+        ProximityStatusCode.LOCKING_WALK_AWAY -> "Walk-Away Auto-Locking…"
+        ProximityStatusCode.ENABLING_DRIVE -> "Starting Keyless Drive…"
+        ProximityStatusCode.DRIVE_READY -> "Ready to Drive"
+    }
+
+    fun setBackgroundTelemetrySyncEnabled(enabled: Boolean) {
+        backgroundTelemetrySyncEnabled = enabled
+        if (isBackgroundKeepAliveActive()) {
+            backgroundIdleDisconnectJob?.cancel()
+            backgroundIdleDisconnectJob = null
+            if (_bleEnabled.value && !manualDisconnectRequested && _connectionState.value == BleConnectionState.DISCONNECTED) {
+                scheduleAutoReconnect("Background telemetry sync enabled")
             }
         } else if (!isAppInForeground) {
             onAppBackgrounded()
@@ -342,7 +525,10 @@ class TeslaBleEngine(private val context: Context) {
         if (normalized != activeVin) {
             _hasLiveBleTelemetry.value = false
             _bleTelemetry.value = null
+            _bleLocation.value = null
+            lastUploadedBleLocation = null
             _lastUpdatedEpochMs.value = null
+            proximityEngine.reset()
         }
         activeVin = normalized
 
@@ -805,6 +991,8 @@ class TeslaBleEngine(private val context: Context) {
     fun forgetBleVehicle(vin: String = activeVin) {
         manualDisconnectRequested = true
         stopScan()
+        stopProximityMonitor()
+        proximityEngine.reset()
         reconnectJob?.cancel()
         connectJob?.cancel()
         pairJob?.cancel()
@@ -847,12 +1035,15 @@ class TeslaBleEngine(private val context: Context) {
         _lastUpdatedEpochMs.value = null
         _commandConfirmation.value = null
         _currentRssi.value = null
+        _proximityStatus.value = null
         _lastError.value = null
     }
 
     fun disconnect() {
         manualDisconnectRequested = true
         stopScan()
+        stopProximityMonitor()
+        proximityEngine.reset()
         reconnectJob?.cancel()
         connectJob?.cancel()
         pairJob?.cancel()
@@ -965,7 +1156,7 @@ class TeslaBleEngine(private val context: Context) {
 
     private fun scheduleAutoReconnect(reason: String) {
         if (!_bleEnabled.value || manualDisconnectRequested) return
-        if (!isAppInForeground && !passiveProximityEnabled) return
+        if (!isAppInForeground && !isBackgroundKeepAliveActive()) return
         val targetKey = effectiveBleKey()
         if (targetKey.isBlank()) return
         if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) return
@@ -978,11 +1169,13 @@ class TeslaBleEngine(private val context: Context) {
             while (
                 _bleEnabled.value &&
                 !manualDisconnectRequested &&
-                (isAppInForeground || passiveProximityEnabled) &&
+                (isAppInForeground || isBackgroundKeepAliveActive()) &&
                 _connectionState.value != BleConnectionState.CONNECTED
             ) {
                 val backoffMs = if (attempt < RECONNECT_BACKOFF_MS.size) {
                     RECONNECT_BACKOFF_MS[attempt]
+                } else if (passiveProximityEnabled) {
+                    PROXIMITY_RECONNECT_INTERVAL_MS
                 } else {
                     APPROACH_WATCH_INTERVAL_MS
                 }
@@ -992,7 +1185,7 @@ class TeslaBleEngine(private val context: Context) {
                 if (!_bleEnabled.value || manualDisconnectRequested || _connectionState.value == BleConnectionState.CONNECTED) {
                     return@launch
                 }
-                if (!isAppInForeground && !passiveProximityEnabled) {
+                if (!isAppInForeground && !isBackgroundKeepAliveActive()) {
                     return@launch
                 }
                 if (!BlePermissions.canConnect(context)) {
@@ -1016,11 +1209,10 @@ class TeslaBleEngine(private val context: Context) {
                                 _enrollmentState.value = EnrollmentState.ENROLLED
                                 _sessionReady.value = true
                                 _lastError.value = null
-                                // Native Tesla passive entry: keep authenticated VCSEC BLE session ready
-                                // WITHOUT sending RKE_ACTION_UNLOCK, so mirrors stay folded & silent
-                                // until the driver physically pulls the door handle.
+                                // Reconnect silently at medium range — proximity monitor waits for
+                                // close door range before unlocking and auto-starting the vehicle.
                                 if (passiveProximityEnabled) {
-                                    _proximityStatus.value = "Phone Key ready — pull handle to unlock"
+                                    ensureProximityMonitorRunning()
                                 }
                                 ctrl.refreshBodyState(background = true)
                                 if (VinUtils.isValidVin(activeVin)) {
@@ -1051,7 +1243,14 @@ class TeslaBleEngine(private val context: Context) {
         }
     }
 
-    suspend fun executeCommandAwait(commandId: String, args: Map<String, String> = emptyMap()): Boolean {
+    suspend fun executeCommandAwait(commandId: String, args: Map<String, String> = emptyMap()): Boolean =
+        executeCommandInternal(commandId, args, fromProximity = false)
+
+    private suspend fun executeCommandInternal(
+        commandId: String,
+        args: Map<String, String>,
+        fromProximity: Boolean
+    ): Boolean {
         if (!_bleEnabled.value) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return false
@@ -1089,6 +1288,7 @@ class TeslaBleEngine(private val context: Context) {
                 val completedAt = System.currentTimeMillis()
                 lastUserCommandEpochMs = completedAt
                 lastCommandCompletedEpochMs = completedAt
+                val wasStartedOrDriving = isCarStartedOrDriving()
                 if (commandId == "drive") {
                     remoteStartTimerJob?.cancel()
                     _remoteStartActive.value = true
@@ -1099,6 +1299,22 @@ class TeslaBleEngine(private val context: Context) {
                 } else if (commandId == "lock") {
                     remoteStartTimerJob?.cancel()
                     _remoteStartActive.value = false
+                }
+                if (!fromProximity) {
+                    proximityEngine.onManualCommandSucceeded(commandId, completedAt)
+                    if (commandId == "lock" && ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+                            LockSoundEvent.MANUAL_LOCK,
+                            wasStartedOrDriving
+                        )
+                    ) {
+                        lockSoundPlayer.playLockChime()
+                    } else if (commandId == "unlock" && ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(
+                            LockSoundEvent.MANUAL_UNLOCK,
+                            wasStartedOrDriving
+                        )
+                    ) {
+                        lockSoundPlayer.playUnlockChime()
+                    }
                 }
                 if (expectation != null) {
                     startConfirmationWatchdog(ctrl, commandId, args, expectation)
@@ -1226,7 +1442,7 @@ class TeslaBleEngine(private val context: Context) {
 
     suspend fun pollSilentlyIfConnected() {
         if (!_bleEnabled.value || manualDisconnectRequested) return
-        if (!isAppInForeground && !passiveProximityEnabled) return
+        if (!isAppInForeground && !isBackgroundKeepAliveActive()) return
         val targetKey = effectiveBleKey()
         if (targetKey.isBlank()) return
         if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) return
@@ -1502,8 +1718,23 @@ class TeslaBleEngine(private val context: Context) {
 
         if (state.link == LinkStatus.DISCONNECTED) {
             autoTelemetrySyncedForLink = false
+            if (droppedUnexpectedly && passiveProximityEnabled) {
+                val decision = proximityEngine.evaluate(
+                    ProximityInput(
+                        connected = false,
+                        rssiDbm = null,
+                        isLocked = _closureState.value.locked,
+                        anyDoorOpen = rawControllerState.snapshot.anyDoorOpen,
+                        userPresentInCar = rawControllerState.snapshot.isUserPresent,
+                        isDriving = isVehicleDriving(),
+                        isRemoteStartActive = _remoteStartActive.value,
+                        nowMs = System.currentTimeMillis()
+                    )
+                )
+                _proximityStatus.value = formatProximityStatus(decision.status)
+            }
             if (droppedUnexpectedly && _bleEnabled.value && !manualDisconnectRequested) {
-                if (isAppInForeground || passiveProximityEnabled) {
+                if (isAppInForeground || isBackgroundKeepAliveActive()) {
                     scheduleAutoReconnect("Unexpected GATT disconnect")
                 }
             }
@@ -1512,6 +1743,9 @@ class TeslaBleEngine(private val context: Context) {
         if (state.keyPaired == true) {
             _sessionReady.value = true
             _enrollmentState.value = EnrollmentState.ENROLLED
+            if (passiveProximityEnabled && _bleEnabled.value && !manualDisconnectRequested) {
+                ensureProximityMonitorRunning()
+            }
             if (reconnected || (!autoTelemetrySyncedForLink && state.link == LinkStatus.CONNECTED)) {
                 autoTelemetrySyncedForLink = true
                 val targetKey = effectiveBleKey()
@@ -1579,6 +1813,58 @@ class TeslaBleEngine(private val context: Context) {
                 onTelemetryUpdatedListener?.invoke(mapped)
             }
         }
+
+        extractBleLocation(snap)?.let { bleLoc ->
+            _bleLocation.value = bleLoc
+            val canUploadLoc = fromRealBleUpdate && SecurePrefsRepository.isAllowedLiveVin(activeVin)
+            if (canUploadLoc) {
+                val prev = lastUploadedBleLocation
+                val movedEnough = prev == null ||
+                    abs(bleLoc.lat - prev.lat) >= 0.0001 ||
+                    abs(bleLoc.lng - prev.lng) >= 0.0001
+                val elapsedEnough = prev == null || (bleLoc.updatedAt - prev.updatedAt) >= BLE_LOCATION_UPLOAD_INTERVAL_MS
+                if (movedEnough || elapsedEnough) {
+                    lastUploadedBleLocation = bleLoc
+                    onLocationUpdatedListener?.invoke(bleLoc)
+                }
+            }
+        }
+    }
+
+    private fun extractBleLocation(snap: VehicleSnapshot): VehicleLocationRecord? {
+        val loc = snap.location ?: return null
+        val (lat, lng) = when {
+            loc.hasNativeLatitude() && loc.hasNativeLongitude() ->
+                loc.nativeLatitude.toDouble() to loc.nativeLongitude.toDouble()
+            loc.hasLatitude() && loc.hasLongitude() ->
+                loc.latitude.toDouble() to loc.longitude.toDouble()
+            loc.hasGeoLatitude() && loc.hasGeoLongitude() ->
+                loc.geoLatitude.toDouble() to loc.geoLongitude.toDouble()
+            else -> return null
+        }
+        if (!TeslaMediaServerClient.isValidCoordinates(lat, lng)) return null
+
+        val heading = when {
+            loc.hasGeoHeading() -> loc.geoHeading.toDouble()
+            loc.hasHeading() -> loc.heading.toDouble()
+            else -> null
+        }
+        val accuracy = if (loc.hasGeoAccuracy() && loc.geoAccuracy > 0f) {
+            loc.geoAccuracy.toDouble()
+        } else {
+            null
+        }
+        val updatedAt = snap.categories[StateCategory.LOCATION]?.atMillis
+            ?: System.currentTimeMillis()
+
+        return VehicleLocationRecord(
+            lat = lat,
+            lng = lng,
+            heading = heading,
+            accuracy = accuracy,
+            updatedAt = updatedAt,
+            source = "ble"
+        )
     }
 
     private fun publishOptimisticOverlay(next: OptimisticOverlay) {
@@ -1852,19 +2138,23 @@ class TeslaBleEngine(private val context: Context) {
         private const val OPTIMISTIC_EXPIRY_MS = 8_000L
         private const val FULL_TELEMETRY_EVERY_N_POLLS = 3
         private const val BACKGROUND_IDLE_RELEASE_MS = 15_000L
+        private const val PROXIMITY_POLL_INTERVAL_MS = 2_500L
+        private const val PROXIMITY_RECONNECT_INTERVAL_MS = 5_000L
         private const val APPROACH_WATCH_INTERVAL_MS = 20_000L
         private const val REMOTE_START_WINDOW_MS = 120_000L
+        private const val BLE_LOCATION_UPLOAD_INTERVAL_MS = 20_000L
         private const val BLE_DISABLED_MESSAGE = "BLE გამორთულია აპლიკაციაში — ჩართეთ ზედა ღილაკით."
         private const val VIN_NEEDED_FOR_ENCRYPTED_COMMANDS =
             "Tesla-ს დაშიფრული ბრძანებებისთვის საჭიროა 17-ნიშნა VIN — შეიყვანეთ „BLE და გასაღები → VIN კოდით“ განყოფილებაში."
         private val RECONNECT_BACKOFF_MS = listOf(2_000L, 5_000L, 10_000L)
 
-        /** Fast 4-category live refresh used during periodic foreground polling. */
+        /** Fast live refresh categories used during periodic foreground polling. */
         val LIVE_TELEMETRY_CATEGORIES = listOf(
             StateCategory.CLIMATE,
             StateCategory.CHARGE,
             StateCategory.CLOSURES,
-            StateCategory.DRIVE
+            StateCategory.DRIVE,
+            StateCategory.LOCATION
         )
 
         val TELEMETRY_CATEGORIES = listOf(
@@ -1872,9 +2162,15 @@ class TeslaBleEngine(private val context: Context) {
             StateCategory.CLIMATE,
             StateCategory.CLOSURES,
             StateCategory.DRIVE,
+            StateCategory.LOCATION,
             StateCategory.TIRE_PRESSURE,
             StateCategory.SOFTWARE_UPDATE,
             StateCategory.CHARGE_SCHEDULE
         )
+
+        internal fun shouldKeepBleAliveInBackground(
+            passiveProximityEnabled: Boolean,
+            backgroundTelemetrySyncEnabled: Boolean
+        ): Boolean = passiveProximityEnabled || backgroundTelemetrySyncEnabled
     }
 }

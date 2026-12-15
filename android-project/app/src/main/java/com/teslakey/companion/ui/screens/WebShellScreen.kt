@@ -62,6 +62,18 @@ import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
 import java.net.URLEncoder
 
+enum class SmartShareType {
+    MUSIC,
+    VIDEO,
+    MAP,
+    OTHER
+}
+
+data class PendingShareEvent(
+    val id: Long,
+    val text: String
+)
+
 /**
  * Fullscreen WebView shell for S3XY Drive Media (https://teslamedia.onrender.com).
  *
@@ -72,6 +84,9 @@ import java.net.URLEncoder
  *    `window.S3XYBridge.signInUser(userKey, email, displayName)` on `onPageFinished`.
  * 3. Intercepts `accounts.google.com` OAuth attempts inside WebView and routes them to the
  *    Android app's native Google Sign-In instead of opening a dead-end Chrome Custom Tab.
+ * 4. Routes external Android Share links (YouTube, YT Music, Google/Yandex Maps) via
+ *    `window.S3XYBridge.routeSmartLink(...)` without reloading an already-loaded WebView,
+ *    and appends `&share=...` + post-load JS dispatch on cold start.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("DEPRECATION")
@@ -83,15 +98,20 @@ fun WebShellScreen(
     userKey: String = "",
     userEmail: String = "",
     userDisplayName: String = "",
+    coldStartShareText: String? = null,
+    pendingShareEvent: PendingShareEvent? = null,
+    onConsumePendingShare: (Long) -> Unit = {},
     onRequestNativeGoogleSignIn: () -> Unit = {}
 ) {
-    val resolvedUrl = remember(targetUrl, isLinked, userKey, userEmail, userDisplayName) {
+    val initialColdShare = remember { coldStartShareText?.trim()?.takeIf { it.isNotEmpty() } }
+    val resolvedUrl = remember(targetUrl, isLinked, userKey, userEmail, userDisplayName, initialColdShare) {
         buildMediaWebShellUrl(
             baseOrTargetUrl = targetUrl,
             isLinked = isLinked,
             userKey = userKey,
             email = userEmail,
-            displayName = userDisplayName
+            displayName = userDisplayName,
+            shareText = initialColdShare
         )
     }
 
@@ -100,10 +120,14 @@ fun WebShellScreen(
     val latestUserKey by rememberUpdatedState(userKey)
     val latestUserEmail by rememberUpdatedState(userEmail)
     val latestUserDisplayName by rememberUpdatedState(userDisplayName)
+    val latestPendingShareEvent by rememberUpdatedState(pendingShareEvent)
+    val latestOnConsumePendingShare by rememberUpdatedState(onConsumePendingShare)
     val latestOnRequestNativeGoogleSignIn by rememberUpdatedState(onRequestNativeGoogleSignIn)
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
+    var isPageLoaded by remember { mutableStateOf(false) }
+    var lastDispatchedShareId by remember { mutableStateOf<Long?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isInitialLoading by remember { mutableStateOf(true) }
     var hasOfflineError by remember { mutableStateOf(false) }
@@ -141,6 +165,7 @@ fun WebShellScreen(
 
         if (lastLoadedUrl != null && lastLoadedUrl != resolvedUrl) {
             hasOfflineError = false
+            isPageLoaded = false
             lastLoadedUrl = resolvedUrl
             if (!isLinked || userKey.isBlank() || userKey.startsWith("guest_", ignoreCase = true)) {
                 // Logout / Guest: wipe all auth keys from localStorage before loading guest URL
@@ -150,6 +175,17 @@ fun WebShellScreen(
             } else {
                 view.loadUrl(resolvedUrl)
             }
+        }
+    }
+
+    // Deliver warm-start Share intents instantaneously via JS without reloading the page
+    LaunchedEffect(webViewRef, isPageLoaded, pendingShareEvent?.id) {
+        val view = webViewRef ?: return@LaunchedEffect
+        val event = pendingShareEvent ?: return@LaunchedEffect
+        if (isPageLoaded && lastDispatchedShareId != event.id) {
+            lastDispatchedShareId = event.id
+            view.evaluateJavascript(buildSmartShareRouteJs(event.text), null)
+            latestOnConsumePendingShare(event.id)
         }
     }
 
@@ -264,6 +300,7 @@ fun WebShellScreen(
                                 }.getOrNull()
 
                                 if (view != null && finishedHost.equals(allowedHost, ignoreCase = true)) {
+                                    isPageLoaded = true
                                     val cleanKey = latestUserKey.trim()
                                     val effectiveLinked = latestIsLinked &&
                                         cleanKey.isNotEmpty() &&
@@ -283,6 +320,13 @@ fun WebShellScreen(
                                             buildWebViewGuestClearJs(),
                                             null
                                         )
+                                    }
+
+                                    val pending = latestPendingShareEvent
+                                    if (pending != null && lastDispatchedShareId != pending.id) {
+                                        lastDispatchedShareId = pending.id
+                                        view.evaluateJavascript(buildSmartShareRouteJs(pending.text), null)
+                                        latestOnConsumePendingShare(pending.id)
                                     }
                                     runCatching { CookieManager.getInstance().flush() }
                                 }
@@ -443,7 +487,8 @@ internal fun buildMediaWebShellUrl(
     isLinked: Boolean,
     userKey: String,
     email: String = "",
-    displayName: String = ""
+    displayName: String = "",
+    shareText: String? = null
 ): String {
     val raw = baseOrTargetUrl.trim().ifEmpty { TeslaMediaServerClient.SERVER_BASE }
     val hashIndex = raw.indexOf('#')
@@ -456,6 +501,7 @@ internal fun buildMediaWebShellUrl(
 
     val normalizedBase = if (basePart.endsWith("/")) basePart else "$basePart/"
 
+    val cleanShare = shareText?.trim().orEmpty()
     val preservedParams = existingQuery
         .split('&')
         .filter { part ->
@@ -464,7 +510,8 @@ internal fun buildMediaWebShellUrl(
             !key.equals("pairKey", ignoreCase = true) &&
                 !key.equals("pairEmail", ignoreCase = true) &&
                 !key.equals("pairName", ignoreCase = true) &&
-                !key.equals("fromApk", ignoreCase = true)
+                !key.equals("fromApk", ignoreCase = true) &&
+                !(cleanShare.isNotEmpty() && key.equals("share", ignoreCase = true))
         }
         .toMutableList()
 
@@ -481,8 +528,56 @@ internal fun buildMediaWebShellUrl(
         preservedParams.add("pairName=${encodeQueryParam(cleanName)}")
     }
     preservedParams.add("fromApk=1")
+    if (cleanShare.isNotEmpty()) {
+        preservedParams.add("share=${URLEncoder.encode(cleanShare, "UTF-8")}")
+    }
 
     return "$normalizedBase?${preservedParams.joinToString("&")}$fragment"
+}
+
+private val COORDINATES_REGEX = Regex(
+    """(?<!\d)-?(?:[1-8]?\d\.\d{2,}|90\.0{2,})\s*,\s*-?(?:1[0-7]\d\.\d{2,}|[1-9]?\d\.\d{2,}|180\.0{2,})(?!\d)"""
+)
+
+internal fun classifySmartShare(sharedText: String): SmartShareType {
+    val lower = sharedText.trim().lowercase()
+    if (lower.isEmpty()) return SmartShareType.OTHER
+    if (lower.contains("music.youtube.com")) return SmartShareType.MUSIC
+    if (lower.contains("youtube.com") || lower.contains("youtu.be")) return SmartShareType.VIDEO
+    val isMapHost = lower.contains("maps.google") ||
+        lower.contains("google.com/maps") ||
+        lower.contains("maps.app.goo.gl") ||
+        lower.contains("yandex.ru/maps") ||
+        lower.contains("yandex.com/maps") ||
+        lower.contains("yandex.ge/maps")
+    if (isMapHost || COORDINATES_REGEX.containsMatchIn(lower)) {
+        return SmartShareType.MAP
+    }
+    return SmartShareType.OTHER
+}
+
+internal fun smartShareToastMessage(type: SmartShareType): String? = when (type) {
+    SmartShareType.MUSIC -> "🎵 YT Music გაიხსნა მუსიკაში"
+    SmartShareType.VIDEO -> "🎬 YouTube გაიგზავნა ვიდეოში"
+    SmartShareType.MAP -> "🗺️ მისამართი ჩაისვა რუკაზე"
+    SmartShareType.OTHER -> null
+}
+
+/**
+ * Builds the JS snippet that delivers a shared link directly to `s3xy-firebase-bridge.js` /
+ * `auto.html` without reloading the WebView.
+ */
+internal fun buildSmartShareRouteJs(sharedText: String): String {
+    val safeJson = jsStringLiteral(sharedText)
+    return """
+        (function() {
+            if (window.S3XYBridge && typeof window.S3XYBridge.routeSmartLink === 'function') {
+                window.S3XYBridge.routeSmartLink($safeJson);
+            } else if (typeof window.classifyAndRouteSmartLink === 'function') {
+                window.classifyAndRouteSmartLink($safeJson);
+            }
+        })();
+    """.trimIndent()
 }
 
 private fun encodeQueryParam(value: String): String {

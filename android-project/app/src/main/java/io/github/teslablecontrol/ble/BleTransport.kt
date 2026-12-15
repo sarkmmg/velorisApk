@@ -32,6 +32,8 @@ class BleTransport private constructor(context: Context, device: BluetoothDevice
         for (chunk in BleFraming.chunk(BleFraming.encode(message), gatt.mtu)) gatt.write(chunk)
     }
 
+    override suspend fun readRemoteRssi(): Int? = gatt.readRemoteRssi()
+
     override fun close() = gatt.close()
 
     suspend fun awaitClosed() = gatt.awaitClosed()

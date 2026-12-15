@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -42,6 +43,9 @@ import com.teslakey.companion.ui.TeslaKeyApp
 import com.teslakey.companion.ui.TeslaKeyDestination
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.screens.OnboardingPermissionStep
+import com.teslakey.companion.ui.screens.PendingShareEvent
+import com.teslakey.companion.ui.screens.classifySmartShare
+import com.teslakey.companion.ui.screens.smartShareToastMessage
 import com.teslakey.companion.ui.theme.TeslaMediaTheme
 import com.teslakey.companion.update.AppUpdateUiState
 import com.teslakey.companion.update.AppUpdater
@@ -69,6 +73,9 @@ class MainActivity : FragmentActivity() {
 
     private var activeDestination by mutableStateOf(TeslaKeyDestination.OVERVIEW)
     private var webShellUrl by mutableStateOf(TeslaMediaServerClient.SERVER_BASE)
+    private var coldStartShareText by mutableStateOf<String?>(null)
+    private var pendingShareEvent by mutableStateOf<PendingShareEvent?>(null)
+    private var nextShareEventId: Long = 1L
     private var bridgeConfig by mutableStateOf(BridgeConfig())
     private var hasPermissions by mutableStateOf(false)
     private var hasCameraPermission by mutableStateOf(false)
@@ -97,6 +104,9 @@ class MainActivity : FragmentActivity() {
     ) { results ->
         refreshSystemFlags()
         val granted = hasPermissions && results.values.all { it }
+        if (granted) {
+            syncBackgroundServiceState()
+        }
         handleOnboardingStepOutcome(OnboardingPermissionStep.BLUETOOTH, granted)
     }
 
@@ -155,10 +165,12 @@ class MainActivity : FragmentActivity() {
         }
         bleEngine.setActiveTarget(bridgeConfig.vin, bridgeConfig.bleVehicleKey)
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
+        bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
         bleEngine.setBleEnabled(bridgeConfig.bleEnabled)
         refreshSystemFlags()
+        syncBackgroundServiceState()
         initializeOnboardingQueue()
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, isColdStart = true)
 
         // Surface native Android PackageInstaller session results (e.g. confirmation prompt or error)
         lifecycleScope.launch {
@@ -264,6 +276,8 @@ class MainActivity : FragmentActivity() {
             val proximityStatus by bleEngine.proximityStatus.collectAsState()
             val sessionReady by bleEngine.sessionReady.collectAsState()
             val uploadState by uploader.state.collectAsState()
+            val vehicleLocation by uploader.vehicleLocation.collectAsState()
+            val isRefreshingLocation by uploader.isRefreshingLocation.collectAsState()
 
             LaunchedEffect(sessionReady) {
                 if (sessionReady && !bridgeConfig.isKeyEnrolled) {
@@ -306,8 +320,26 @@ class MainActivity : FragmentActivity() {
                         onboardingQueue = emptyList()
                     },
                     activeDestination = activeDestination,
-                    onSelectDestination = { activeDestination = it },
+                    onSelectDestination = { dest ->
+                        if (dest != TeslaKeyDestination.WEBSHELL) {
+                            coldStartShareText = null
+                        }
+                        if (dest == TeslaKeyDestination.LOCATION_CHARGERS) {
+                            lifecycleScope.launch {
+                                uploader.refreshVehicleLocationNow()
+                            }
+                        }
+                        activeDestination = dest
+                    },
                     webShellUrl = webShellUrl,
+                    coldStartShareText = coldStartShareText,
+                    pendingShareEvent = pendingShareEvent,
+                    onConsumePendingShare = { consumedId ->
+                        if (pendingShareEvent?.id == consumedId) {
+                            pendingShareEvent = null
+                        }
+                        coldStartShareText = null
+                    },
                     config = bridgeConfig,
                     uploadState = uploadState,
                     hasRequiredPermissions = hasPermissions,
@@ -318,6 +350,7 @@ class MainActivity : FragmentActivity() {
                         prefsRepository.setBleEnabled(enabled)
                         bridgeConfig = bridgeConfig.copy(bleEnabled = enabled)
                         bleEngine.setBleEnabled(enabled)
+                        syncBackgroundServiceState()
                     },
                     isLocationRequiredAndOff = isLocationRequiredAndOff,
                     connectionState = connectionState,
@@ -335,6 +368,13 @@ class MainActivity : FragmentActivity() {
                     lastBleError = lastBleError,
                     currentRssi = currentRssi,
                     proximityStatus = proximityStatus,
+                    vehicleLocation = vehicleLocation,
+                    isRefreshingLocation = isRefreshingLocation,
+                    onRefreshLocation = {
+                        lifecycleScope.launch {
+                            uploader.refreshVehicleLocationNow()
+                        }
+                    },
                     sessionReady = sessionReady,
                     publicKeyPem = bleEngine.exportPublicKeyPem(),
                     currentLanguage = currentLanguage,
@@ -575,9 +615,7 @@ class MainActivity : FragmentActivity() {
                         bridgeConfig = bridgeConfig.copy(passivePhoneKeyEnabled = enabled)
                         prefsRepository.setPassivePhoneKey(enabled)
                         bleEngine.setPassiveProximityEnabled(enabled)
-                        if (enabled && hasPermissions) {
-                            startConnectedDeviceServiceSafely()
-                        }
+                        syncBackgroundServiceState()
                     },
                     onSyncTelemetryNow = { wake -> syncTelemetryOnce(wake) },
                     onLinkByQrOrCode = { rawInput ->
@@ -637,6 +675,8 @@ class MainActivity : FragmentActivity() {
                     onToggleUploadTelemetry = { enabled ->
                         uploader.setUploadEnabled(enabled)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
+                        bleEngine.setBackgroundTelemetrySyncEnabled(enabled)
+                        syncBackgroundServiceState()
                     },
                     onSendNow = {
                         uploader.sendNow(
@@ -649,10 +689,13 @@ class MainActivity : FragmentActivity() {
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                         webShellUrl = bridgeConfig.serverBaseUrl
                         bleEngine.setActiveVin(bridgeConfig.vin)
+                        bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
+                        bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
                         uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         uploader.syncAccountAndSettings(currentLanguage)
                         uploader.syncActiveVehicleSettings()
+                        syncBackgroundServiceState()
                     },
                     onClearWebCache = { clearWebShellCache() },
                     updateUiState = updateUiState,
@@ -688,9 +731,9 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         refreshSystemFlags()
         uploader.refreshFromPrefs()
-        if (hasPermissions && (bridgeConfig.passivePhoneKeyEnabled || bridgeConfig.uploadTelemetryEnabled)) {
-            startConnectedDeviceServiceSafely()
-        }
+        bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
+        bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
+        syncBackgroundServiceState()
         val activeStep = onboardingQueue.getOrNull(onboardingIndex)
         if (!bridgeConfig.onboardingCompleted && activeStep != null && isStepSatisfied(activeStep)) {
             onboardingStepDenied = false
@@ -711,7 +754,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent, isColdStart = false)
     }
 
     private fun refreshSystemFlags() {
@@ -819,7 +863,7 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, isColdStart: Boolean = false) {
         if (intent == null) return
         if (intent.action == Intent.ACTION_VIEW) {
             val dataUri = intent.data ?: return
@@ -837,6 +881,7 @@ class MainActivity : FragmentActivity() {
                 return
             }
             if (dataUri.scheme == "https" && dataUri.host == "teslamedia.onrender.com") {
+                coldStartShareText = null
                 webShellUrl = urlString
                 activeDestination = TeslaKeyDestination.WEBSHELL
                 return
@@ -849,23 +894,32 @@ class MainActivity : FragmentActivity() {
                     if (hostPart.isNotEmpty()) append('/').append(hostPart)
                     append(pathPart)
                 }.ifEmpty { "/" }
+                coldStartShareText = null
                 webShellUrl = "${TeslaMediaServerClient.SERVER_BASE}$normalizedPath$queryPart"
                 activeDestination = TeslaKeyDestination.WEBSHELL
                 return
             }
         }
 
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-            val detectedUrl = Regex("https?://\\S+").find(sharedText)?.value
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/plain") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return
 
-            val uriBuilder = Uri.parse(TeslaMediaServerClient.SERVER_BASE).buildUpon()
-            if (!subject.isNullOrBlank()) uriBuilder.appendQueryParameter("title", subject)
-            uriBuilder.appendQueryParameter("text", sharedText)
-            if (!detectedUrl.isNullOrBlank()) uriBuilder.appendQueryParameter("url", detectedUrl)
+            val shareType = classifySmartShare(sharedText)
+            smartShareToastMessage(shareType)?.let { msg ->
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
 
-            webShellUrl = uriBuilder.build().toString()
+            val eventId = nextShareEventId++
+            val needsFreshWebView = isColdStart || activeDestination != TeslaKeyDestination.WEBSHELL
+            if (needsFreshWebView) {
+                coldStartShareText = sharedText
+                webShellUrl = bridgeConfig.serverBaseUrl
+            }
+            pendingShareEvent = PendingShareEvent(id = eventId, text = sharedText)
             activeDestination = TeslaKeyDestination.WEBSHELL
         }
     }
@@ -939,6 +993,22 @@ class MainActivity : FragmentActivity() {
                 runOnUiThread { telemetryError = e.message }
             } finally {
                 runOnUiThread { isSyncing = false }
+            }
+        }
+    }
+
+    private fun syncBackgroundServiceState() {
+        val shouldRun = hasPermissions &&
+            TeslaBleForegroundService.shouldRunBackgroundSync(
+                bleEnabled = bridgeConfig.bleEnabled,
+                passivePhoneKeyEnabled = bridgeConfig.passivePhoneKeyEnabled,
+                uploadTelemetryEnabled = bridgeConfig.uploadTelemetryEnabled
+            )
+        if (shouldRun) {
+            startConnectedDeviceServiceSafely()
+        } else {
+            runCatching {
+                stopService(Intent(this, TeslaBleForegroundService::class.java))
             }
         }
     }

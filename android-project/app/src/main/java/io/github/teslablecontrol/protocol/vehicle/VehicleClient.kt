@@ -72,6 +72,9 @@ class VehicleClient(
         transport.close()
     }
 
+    /** Reads the live BLE RSSI (dBm) if the transport is connected. */
+    suspend fun readRemoteRssi(): Int? = if (isConnected) transport.readRemoteRssi() else null
+
     fun hasSession(domain: Domain): Boolean = dispatcher.hasSession(domain)
 
     /** Handshakes with [domain] unless a session (possibly cached) already exists. Fails if the key isn't paired. */

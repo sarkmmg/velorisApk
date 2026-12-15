@@ -64,6 +64,12 @@ class SecurePrefsRepository(context: Context) {
                 .remove(LEGACY_PAIR_STATUS)
                 .apply()
         }
+        if (!prefs.getBoolean(KEY_PROXIMITY_V2_MIGRATED, false)) {
+            prefs.edit()
+                .putBoolean(KEY_PASSIVE_PHONE_KEY, true)
+                .putBoolean(KEY_PROXIMITY_V2_MIGRATED, true)
+                .apply()
+        }
     }
 
     fun getOrCreateDeviceId(): String {
@@ -145,7 +151,7 @@ class SecurePrefsRepository(context: Context) {
             vehicleId = prefs.getString(KEY_VEHICLE_ID, "") ?: "",
             vin = activeVin,
             bleVehicleKey = (prefs.getString(KEY_BLE_VEHICLE_KEY, "") ?: "").trim(),
-            passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, false),
+            passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, true),
             bleEnabled = prefs.getBoolean(KEY_BLE_ENABLED, true),
             isKeyEnrolled = prefs.getBoolean(KEY_ENROLLED, false),
             requireBiometricConfirmation = prefs.getBoolean(KEY_REQUIRE_BIOMETRIC, false),
@@ -535,6 +541,7 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_VIN = "vehicle_vin"
         private const val KEY_BLE_VEHICLE_KEY = "s3xy_ble_vehicle_key"
         private const val KEY_PASSIVE_PHONE_KEY = "passive_phone_key"
+        private const val KEY_PROXIMITY_V2_MIGRATED = "passive_phone_key_v2_migrated"
         private const val KEY_BLE_ENABLED = "s3xy_ble_enabled"
         private const val KEY_ENROLLED = "key_enrolled"
         private const val KEY_REQUIRE_BIOMETRIC = "require_biometric"
@@ -565,7 +572,7 @@ data class BridgeConfig(
     val vehicleId: String = "",
     val vin: String = "",
     val bleVehicleKey: String = "",
-    val passivePhoneKeyEnabled: Boolean = false,
+    val passivePhoneKeyEnabled: Boolean = true,
     val bleEnabled: Boolean = true,
     val isKeyEnrolled: Boolean = false,
     val requireBiometricConfirmation: Boolean = false,

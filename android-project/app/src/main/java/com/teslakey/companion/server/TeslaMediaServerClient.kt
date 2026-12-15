@@ -53,6 +53,25 @@ data class AccountVehicleRecord(
 )
 
 @Serializable
+data class VehicleLocationRecord(
+    val lat: Double,
+    val lng: Double,
+    val heading: Double? = null,
+    val accuracy: Double? = null,
+    val updatedAt: Long = 0L,
+    val source: String = "cloud"
+)
+
+@Serializable
+private data class RtdbVehicleLocationBody(
+    val lat: Double,
+    val lng: Double,
+    val heading: Int = 0,
+    val accuracy: Int = 0,
+    val updatedAt: Long
+)
+
+@Serializable
 private data class RtdbProfileBody(
     val email: String,
     val userKey: String,
@@ -371,6 +390,71 @@ class TeslaMediaServerClient(
         parseAccountVehiclesJson(raw)
     }
 
+    suspend fun uploadVehicleLocation(
+        userKey: String,
+        vin: String,
+        location: VehicleLocationRecord
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext RtdbWriteResult.Error("Blocked location upload without a valid live VIN")
+        }
+        if (!isValidCoordinates(location.lat, location.lng)) {
+            return@withContext RtdbWriteResult.Error("Blocked invalid GPS coordinates")
+        }
+        val body = json.encodeToString(
+            RtdbVehicleLocationBody.serializer(),
+            RtdbVehicleLocationBody(
+                lat = location.lat,
+                lng = location.lng,
+                heading = location.heading?.let { kotlin.math.round(it).toInt().mod(360) } ?: 0,
+                accuracy = location.accuracy?.let { kotlin.math.round(it).toInt().coerceAtLeast(1) } ?: 10,
+                updatedAt = location.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        )
+        putJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/location", body)
+    }
+
+    /**
+     * Reads live vehicle GPS from primary `/teslamedia/{userKey}/vehicles/{VIN}/location`
+     * and falls back to `/teslamedia/{userKey}/location` when primary is missing or stale.
+     */
+    suspend fun fetchVehicleLocation(
+        userKey: String,
+        vin: String,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): VehicleLocationRecord? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null
+
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        val primary = if (SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            parseVehicleLocationJson(
+                getRaw("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/location"),
+                defaultSource = "cloud"
+            )
+        } else {
+            null
+        }
+
+        if (primary != null && primary.updatedAt > 0L && (nowEpochMs - primary.updatedAt) <= PRIMARY_LOCATION_FRESH_MS) {
+            return@withContext primary
+        }
+
+        val fallback = parseVehicleLocationJson(
+            getRaw("${encodeSegment(cleanKey)}/location"),
+            defaultSource = "cloud"
+        )
+
+        when {
+            primary == null -> fallback
+            fallback == null -> primary
+            fallback.updatedAt > primary.updatedAt -> fallback
+            else -> primary
+        }
+    }
+
     suspend fun fetchVehicleCommands(
         userKey: String,
         vin: String,
@@ -626,6 +710,50 @@ class TeslaMediaServerClient(
             return vehicles
                 .distinctBy { it.vin }
                 .sortedByDescending { it.updatedAt }
+        }
+
+        private const val PRIMARY_LOCATION_FRESH_MS = 60_000L
+
+        fun isValidCoordinates(lat: Double, lng: Double): Boolean {
+            if (!lat.isFinite() || !lng.isFinite()) return false
+            if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return false
+            if (kotlin.math.abs(lat) < 0.0001 && kotlin.math.abs(lng) < 0.0001) return false
+            return true
+        }
+
+        fun parseVehicleLocationJson(
+            rawJson: String?,
+            defaultSource: String = "cloud"
+        ): VehicleLocationRecord? {
+            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return null
+            val obj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return null
+            val lat = obj["lat"]?.jsonPrimitive?.doubleOrNull
+                ?: obj["latitude"]?.jsonPrimitive?.doubleOrNull
+                ?: return null
+            val lng = obj["lng"]?.jsonPrimitive?.doubleOrNull
+                ?: obj["lon"]?.jsonPrimitive?.doubleOrNull
+                ?: obj["longitude"]?.jsonPrimitive?.doubleOrNull
+                ?: return null
+            if (!isValidCoordinates(lat, lng)) return null
+
+            val heading = obj["heading"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() }
+            val accuracy = obj["accuracy"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 }
+            val updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull
+                ?: obj["timestamp"]?.jsonPrimitive?.longOrNull
+                ?: 0L
+            val source = obj["source"]?.jsonPrimitive?.content?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: defaultSource
+
+            return VehicleLocationRecord(
+                lat = lat,
+                lng = lng,
+                heading = heading,
+                accuracy = accuracy,
+                updatedAt = updatedAt,
+                source = source
+            )
         }
 
         private fun normalizeModelId(raw: String): String = when (raw.lowercase(java.util.Locale.US).replace("-", "_")) {

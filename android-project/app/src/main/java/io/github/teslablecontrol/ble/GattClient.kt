@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -50,6 +51,7 @@ internal class GattClient(
 
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var pending: CompletableDeferred<Int>? = null
+    @Volatile private var pendingRssi: CompletableDeferred<Int?>? = null
     @Volatile private var toVehicle: BluetoothGattCharacteristic? = null
 
     @Volatile
@@ -67,6 +69,7 @@ internal class GattClient(
                 val error = LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed (status $status)")
                 connected.completeExceptionally(error)
                 pending?.completeExceptionally(error)
+                pendingRssi?.complete(null)
                 closeGattSafely(g)
                 if (gatt === g) gatt = null
                 markClosed()
@@ -88,6 +91,10 @@ internal class GattClient(
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             pending?.complete(status)
+        }
+
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            pendingRssi?.complete(if (status == BluetoothGatt.GATT_SUCCESS) rssi else null)
         }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
@@ -239,6 +246,27 @@ internal class GattClient(
         }
     }
 
+    /** Reads the live BLE radio RSSI (dBm) for the active GATT link without closing on timeout. */
+    suspend fun readRemoteRssi(): Int? {
+        if (!isOpen) return null
+        val g = gatt ?: return null
+        return operationLock.withLock {
+            if (!isOpen || gatt !== g) return@withLock null
+            val deferred = CompletableDeferred<Int?>()
+            pendingRssi = deferred
+            try {
+                if (!g.readRemoteRssi()) return@withLock null
+                withTimeoutOrNull(2.seconds) { deferred.await() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } finally {
+                if (pendingRssi === deferred) pendingRssi = null
+            }
+        }
+    }
+
     /**
      * Runs one GATT operation; [start] returns false if Android refused to start it (e.g.
      * ERROR_GATT_WRITE_REQUEST_BUSY). Retries brief transient busy states, and closes the GATT
@@ -314,6 +342,7 @@ internal class GattClient(
     private fun markClosed() {
         if (closed.complete(Unit)) {
             pending?.completeExceptionally(LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed"))
+            pendingRssi?.complete(null)
             onClosed()
             thread.quitSafely()
         }

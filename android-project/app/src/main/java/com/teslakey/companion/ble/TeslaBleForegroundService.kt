@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.teslakey.companion.MainActivity
 import com.teslakey.companion.R
@@ -28,8 +29,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service (connectedDevice) maintaining BLE presence, 60s background telemetry
- * polling, screen-on immediate refresh, and encrypted TeslaMedia server uploads even when screen is off.
+ * Foreground service (connectedDevice) maintaining BLE presence, 20s background telemetry
+ * polling, screen-on immediate refresh, widget sync, and encrypted TeslaMedia server uploads
+ * even when the app is minimized or the screen is off.
  */
 class TeslaBleForegroundService : Service() {
 
@@ -61,7 +63,9 @@ class TeslaBleForegroundService : Service() {
         }
 
         registerScreenOnReceiver()
-        (applicationContext as? TeslaMediaApplication)?.container?.remoteCommandPoller?.start()
+        val container = (applicationContext as? TeslaMediaApplication)?.container
+        container?.remoteCommandPoller?.start()
+        container?.bleEngine?.ensureProximityMonitorRunning()
         startBackgroundPollLoop()
     }
 
@@ -70,7 +74,12 @@ class TeslaBleForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        (applicationContext as? TeslaMediaApplication)?.container?.remoteCommandPoller?.start()
+        val container = (applicationContext as? TeslaMediaApplication)?.container
+        container?.remoteCommandPoller?.start()
+        container?.bleEngine?.ensureProximityMonitorRunning()
+        if (backgroundPollJob?.isActive != true) {
+            startBackgroundPollLoop()
+        }
         return START_STICKY
     }
 
@@ -88,14 +97,8 @@ class TeslaBleForegroundService : Service() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action == Intent.ACTION_SCREEN_ON) {
-                    val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
-                    if (!container.bleEngine.bleEnabled.value) return
-                    val cfg = container.prefsRepository.loadBridgeConfig()
-                    if (!cfg.passivePhoneKeyEnabled) return
                     serviceScope.launch {
-                        container.bleEngine.pollSilentlyIfConnected()
-                        container.uploader.flushIfPending()
-                        S3xyDriveWidgetProvider.syncFromEngine(applicationContext, container.bleEngine)
+                        runSingleBackgroundSyncCycle()
                     }
                 }
             }
@@ -115,13 +118,47 @@ class TeslaBleForegroundService : Service() {
     private fun startBackgroundPollLoop() {
         backgroundPollJob?.cancel()
         backgroundPollJob = serviceScope.launch {
-            val container = (applicationContext as? TeslaMediaApplication)?.container ?: return@launch
+            delay(INITIAL_POLL_DELAY_MS)
             while (isActive) {
+                runSingleBackgroundSyncCycle()
                 delay(BACKGROUND_POLL_INTERVAL_MS)
-                if (container.bleEngine.bleEnabled.value && container.prefsRepository.loadBridgeConfig().passivePhoneKeyEnabled) {
-                    container.bleEngine.pollSilentlyIfConnected()
-                    container.uploader.flushIfPending()
-                    S3xyDriveWidgetProvider.syncFromEngine(applicationContext, container.bleEngine)
+            }
+        }
+    }
+
+    private suspend fun runSingleBackgroundSyncCycle() {
+        val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
+        val cfg = container.prefsRepository.loadBridgeConfig()
+        container.bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
+        container.bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
+        if (cfg.passivePhoneKeyEnabled && cfg.bleEnabled) {
+            container.bleEngine.ensureProximityMonitorRunning()
+        }
+        if (!shouldRunBackgroundSync(
+                bleEnabled = container.bleEngine.bleEnabled.value && cfg.bleEnabled,
+                passivePhoneKeyEnabled = cfg.passivePhoneKeyEnabled,
+                uploadTelemetryEnabled = cfg.uploadTelemetryEnabled
+            )
+        ) {
+            return
+        }
+
+        val wakeLock = runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+                setReferenceCounted(false)
+                acquire(POLL_WAKE_LOCK_TIMEOUT_MS)
+            }
+        }.getOrNull()
+
+        try {
+            container.bleEngine.pollSilentlyIfConnected()
+            container.uploader.flushIfPending()
+            S3xyDriveWidgetProvider.syncFromEngine(applicationContext, container.bleEngine)
+        } finally {
+            runCatching {
+                if (wakeLock?.isHeld == true) {
+                    wakeLock.release()
                 }
             }
         }
@@ -159,7 +196,16 @@ class TeslaBleForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "teslamedia_connected_device"
         private const val NOTIFICATION_ID = 2110
-        private const val BACKGROUND_POLL_INTERVAL_MS = 60_000L
+        private const val INITIAL_POLL_DELAY_MS = 3_000L
+        private const val BACKGROUND_POLL_INTERVAL_MS = 20_000L
+        private const val POLL_WAKE_LOCK_TIMEOUT_MS = 15_000L
+        private const val WAKE_LOCK_TAG = "s3xydrive:ble_background_poll"
         const val ACTION_STOP = "com.teslakey.companion.action.STOP_SERVICE"
+
+        internal fun shouldRunBackgroundSync(
+            bleEnabled: Boolean,
+            passivePhoneKeyEnabled: Boolean,
+            uploadTelemetryEnabled: Boolean
+        ): Boolean = bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled)
     }
 }

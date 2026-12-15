@@ -68,6 +68,7 @@ import com.teslakey.companion.R
 import com.teslakey.companion.ble.CommandConfirmationState
 import com.teslakey.companion.ble.CommandDomainTag
 import com.teslakey.companion.ble.VehicleClosureState
+import com.teslakey.companion.server.VehicleLocationRecord
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.ChargePortIcon
 import com.teslakey.companion.ui.components.CommandConfirmationBadge
@@ -117,6 +118,7 @@ fun VehicleOverviewScreen(
     lastError: String?,
     currentRssi: Int?,
     proximityStatus: String?,
+    vehicleLocation: VehicleLocationRecord? = null,
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
     onUpdateQuickControlsOrder: (List<String>) -> Unit = {},
     onRequestPermissions: () -> Unit,
@@ -748,10 +750,20 @@ fun VehicleOverviewScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val locAccent = when {
+                vehicleLocation == null -> HairlineBorder
+                vehicleLocation.source == "ble" -> EmeraldNominal.copy(alpha = 0.45f)
+                else -> S3xyCyan.copy(alpha = 0.45f)
+            }
+            val locIconTint = when {
+                vehicleLocation == null -> S3xyCyan
+                vehicleLocation.source == "ble" -> EmeraldNominal
+                else -> S3xyCyan
+            }
             Surface(
                 color = SurfaceCard,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, HairlineBorder),
+                border = BorderStroke(1.dp, locAccent),
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
@@ -777,12 +789,17 @@ fun VehicleOverviewScreen(
                         Icon(
                             imageVector = Icons.Rounded.LocationOn,
                             contentDescription = null,
-                            tint = S3xyCyan,
+                            tint = locIconTint,
                             modifier = Modifier.size(16.dp)
                         )
                     }
                     Text(
-                        text = stringResource(R.string.parked_location_title),
+                        text = if (vehicleLocation != null) {
+                            val nearest = findNearestGeorgiaRegion(vehicleLocation.lat, vehicleLocation.lng)
+                            stringResource(nearest.first.labelRes)
+                        } else {
+                            stringResource(R.string.parked_location_title)
+                        },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
@@ -790,10 +807,21 @@ fun VehicleOverviewScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "GPS · BLE",
+                        text = if (vehicleLocation != null) {
+                            val src = stringResource(
+                                if (vehicleLocation.source == "ble") {
+                                    R.string.live_location_source_ble
+                                } else {
+                                    R.string.live_location_source_cloud
+                                }
+                            )
+                            String.format(Locale.US, "%s · %.3f, %.3f", src, vehicleLocation.lat, vehicleLocation.lng)
+                        } else {
+                            "GPS · BLE"
+                        },
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
-                        color = TextSecondary,
+                        color = if (vehicleLocation != null) locIconTint else TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

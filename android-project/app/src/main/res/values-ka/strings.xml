@@ -139,8 +139,8 @@
     <string name="charge_schedule_cancel">გაუქმება</string>
     <string name="honk_horn">სიგნალი</string>
     <string name="flash_lights">ფარები</string>
-    <string name="passive_mode_title">პასიური გასაღები (ჩუმი გაღება)</string>
-    <string name="passive_mode_desc">ინარჩუნებს BLE გასაღებს ფონში — მიახლოებისას სარკეები და სიგნალი არ ჩაირთვება, კარი გაიღება ჩუმად სახელურის მოწევისას</string>
+    <string name="passive_mode_title">ტელეფონის გასაღები (ავტო ჩაკეტვა / გაღება / დაქოქვა)</string>
+    <string name="passive_mode_desc">მოშორებისას ავტომატურად კეტავს, კართან მისვლისას ჩუმად აღებს და ჩაჯდომისას ავტომატურად ქოქავს მანქანას.</string>
     <string name="require_biometric_title">ტელეფონის PIN/ბიომეტრია გაღებაზე</string>
     <string name="biometric_unlock_title">დაადასტურეთ ბრძანება</string>
     <string name="biometric_unlock_subtitle">საჭიროა ბიომეტრიული ან მოწყობილობის პაროლით დადასტურება</string>
@@ -416,4 +416,25 @@
     <string name="ble_qr_choose_vehicle_desc">ანგარიშში (/teslamedia/%1$s) ნაპოვნია რამდენიმე VIN კოდი. აირჩიეთ რომელ მანქანას დაუკავშირდეთ:</string>
     <string name="ble_qr_invalid_code">არასწორი QR კოდია. დაასკანერეთ საიტის QR კოდი (?pairKey=…) ან შეიყვანეთ 6-ნიშნა კოდი.</string>
     <string name="ble_qr_close_button">დახურვა</string>
+
+    <!-- Tesla-ს ცოცხალი GPS ლოკაცია და დამტენებამდე მარშრუტი -->
+    <string name="live_location_title">Tesla-ს ცოცხალი ლოკაცია</string>
+    <string name="live_location_source_ble">BLE GPS</string>
+    <string name="live_location_source_cloud">Live ბაზა</string>
+    <string name="live_location_waiting_title">ველოდები Tesla-ს GPS-ს…</string>
+    <string name="live_location_waiting_desc">კოორდინატები ავტომატურად გამოჩნდება მანქანასთან BLE-ით ან მანქანის ბრაუზერიდან Firebase-ში გაგზავნისას.</string>
+    <string name="live_location_refresh">ლოკაციის განახლება</string>
+    <string name="live_location_updated_just_now">ახლახანს</string>
+    <string name="live_location_updated_sec">%1$dწმ წინ</string>
+    <string name="live_location_updated_min">%1$dწთ წინ</string>
+    <string name="live_location_updated_hr">%1$dსთ წინ</string>
+    <string name="live_location_accuracy">±%1$dმ</string>
+    <string name="live_location_heading">%1$d°</string>
+    <string name="navigate_to_car">მანქანამდე გზა</string>
+    <string name="chargers_near_car">დამტენები მანქანასთან</string>
+    <string name="superchargers_near_car">Supercharger / Fast DC მანქანასთან</string>
+    <string name="distance_from_car_km">~%1$.1f კმ მანქანიდან</string>
+    <string name="distance_from_car_m">~%1$d მ მანქანიდან</string>
+    <string name="route_from_car_action">მარშრუტი მანქანიდან · Google Maps</string>
+    <string name="search_chargers_here_action">დამტენები</string>
 </resources>
