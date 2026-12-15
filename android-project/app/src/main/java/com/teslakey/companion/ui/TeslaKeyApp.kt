@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -84,6 +86,7 @@ import com.teslakey.companion.ble.CommandConfirmationState
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
 import com.teslakey.companion.ble.VehicleClosureState
+import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
@@ -98,6 +101,7 @@ import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.TeslaMediaSplashOverlay
 import com.teslakey.companion.ui.components.VehicleModelPreset
+import com.teslakey.companion.ui.components.VinScannerDialog
 import com.teslakey.companion.update.AppUpdateUiState
 import com.teslakey.companion.ui.screens.ChargingScreen
 import com.teslakey.companion.ui.screens.ClimateScreen
@@ -121,6 +125,7 @@ import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
 import io.github.teslablecontrol.core.Stage
 import io.github.teslablecontrol.core.VehicleSnapshot
+import io.github.teslablecontrol.protocol.transport.TeslaBle
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -161,8 +166,6 @@ fun TeslaKeyApp(
     connectionState: BleConnectionState,
     discoveredCars: List<DiscoveredTesla>,
     nearbyBleCount: Int = 0,
-    showAllBleDevices: Boolean = false,
-    onToggleShowAllBle: (Boolean) -> Unit = {},
     enrollmentState: EnrollmentState,
     closureState: VehicleClosureState,
     activityStage: Stage?,
@@ -200,7 +203,7 @@ fun TeslaKeyApp(
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit,
     onEnableBluetooth: () -> Unit,
-    onStartScan: (useVinFilter: Boolean) -> Unit,
+    onStartScan: () -> Unit,
     onStopScan: () -> Unit,
     onConnectCar: (DiscoveredTesla) -> Unit,
     onConfirmAndPairCar: (DiscoveredTesla) -> Unit,
@@ -240,6 +243,7 @@ fun TeslaKeyApp(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
     var showGarageDialog by remember { mutableStateOf(false) }
+    var showQuickVinDialog by remember { mutableStateOf(false) }
 
     var wasConfirmed by rememberSaveable { mutableStateOf(isVehicleConfirmed) }
     LaunchedEffect(isVehicleConfirmed) {
@@ -273,6 +277,9 @@ fun TeslaKeyApp(
         MultiVehicleGarageDialog(
             vehicles = config.vehicles,
             activeVin = config.vin,
+            hasCameraPermission = hasCameraPermission,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onOpenAppSettings = onOpenAppSettings,
             onSelectVin = { selectedVin ->
                 onSelectVehicle(selectedVin)
                 showGarageDialog = false
@@ -282,6 +289,21 @@ fun TeslaKeyApp(
                 showGarageDialog = false
             },
             onDismiss = { showGarageDialog = false }
+        )
+    }
+
+    if (showQuickVinDialog) {
+        QuickVinDialog(
+            initialVin = config.vin,
+            connectedBleLocalName = config.bleVehicleKey.takeIf { TeslaBle.isVehicleLocalName(it) },
+            hasCameraPermission = hasCameraPermission,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onOpenAppSettings = onOpenAppSettings,
+            onSaveVin = { enteredVin ->
+                onVinChange(enteredVin)
+                showQuickVinDialog = false
+            },
+            onDismiss = { showQuickVinDialog = false }
         )
     }
 
@@ -816,6 +838,37 @@ fun TeslaKeyApp(
                                         )
                                     }
                                 }
+                            } else if (isVehicleConfirmed && !VinUtils.isValidVin(config.vin)) {
+                                Surface(
+                                    color = AmberWarning.copy(alpha = 0.16f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showQuickVinDialog = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.WarningAmber,
+                                            contentDescription = null,
+                                            tint = AmberWarning,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.ble_vin_telemetry_banner),
+                                            color = TextPrimary,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             }
                             HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f), thickness = 1.dp)
                         }
@@ -991,6 +1044,7 @@ fun TeslaKeyApp(
                                 vin = config.vin,
                                 onVinChange = onVinChange,
                                 hasRequiredPermissions = hasRequiredPermissions,
+                                hasCameraPermission = hasCameraPermission,
                                 isBluetoothEnabled = isBluetoothEnabled,
                                 isLocationRequiredAndOff = isLocationRequiredAndOff,
                                 connectionState = connectionState,
@@ -1000,6 +1054,7 @@ fun TeslaKeyApp(
                                 sessionReady = sessionReady,
                                 isVehicleConfirmed = isVehicleConfirmed,
                                 onRequestPermissions = onRequestPermissions,
+                                onRequestCameraPermission = onRequestCameraPermission,
                                 onOpenAppSettings = onOpenAppSettings,
                                 onOpenLocationSettings = onOpenLocationSettings,
                                 onEnableBluetooth = onEnableBluetooth,
@@ -1016,9 +1071,7 @@ fun TeslaKeyApp(
                                 rememberedBleAddress = rememberedBleAddress,
                                 onReconnectBle = onReconnectBle,
                                 onForgetBle = onForgetBle,
-                                nearbyBleCount = nearbyBleCount,
-                                showAllBleDevices = showAllBleDevices,
-                                onToggleShowAllBle = onToggleShowAllBle
+                                nearbyBleCount = nearbyBleCount
                             )
                             TeslaKeyDestination.SETTINGS -> SettingsScreen(
                                 config = config,
@@ -1060,12 +1113,29 @@ fun TeslaKeyApp(
 private fun MultiVehicleGarageDialog(
     vehicles: List<VehicleGarageEntry>,
     activeVin: String,
+    hasCameraPermission: Boolean,
+    onRequestCameraPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
     onSelectVin: (String) -> Unit,
     onAddVehicle: (VehicleGarageEntry) -> Unit,
     onDismiss: () -> Unit
 ) {
     var newVin by remember { mutableStateOf("") }
     var newNickname by remember { mutableStateOf("") }
+    var showVinScanner by remember { mutableStateOf(false) }
+
+    if (showVinScanner) {
+        VinScannerDialog(
+            hasCameraPermission = hasCameraPermission,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onOpenAppSettings = onOpenAppSettings,
+            onVinScanned = { scanned ->
+                newVin = scanned
+                showVinScanner = false
+            },
+            onDismiss = { showVinScanner = false }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1127,15 +1197,45 @@ private fun MultiVehicleGarageDialog(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp
                 )
-                OutlinedTextField(
-                    value = newVin,
-                    onValueChange = { newVin = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17) },
-                    label = { Text(stringResource(R.string.vin_label)) },
-                    placeholder = { Text("7SAYGDEE5PF123456") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newVin,
+                        onValueChange = { newVin = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17) },
+                        label = { Text(stringResource(R.string.vin_label)) },
+                        placeholder = { Text("7SAYGDEE5PF123456") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        color = TeslaCrimson.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (!hasCameraPermission) {
+                                    onRequestCameraPermission()
+                                }
+                                showVinScanner = true
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = stringResource(R.string.vin_scanner_button),
+                                tint = TeslaCrimson,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = newNickname,
                     onValueChange = { newNickname = it },
@@ -1171,6 +1271,136 @@ private fun MultiVehicleGarageDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.done_action), color = TextPrimary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun QuickVinDialog(
+    initialVin: String,
+    connectedBleLocalName: String?,
+    hasCameraPermission: Boolean,
+    onRequestCameraPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onSaveVin: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var vinInput by remember { mutableStateOf(initialVin.uppercase()) }
+    var showVinScanner by remember { mutableStateOf(false) }
+    val cleanVin = SecurePrefsRepository.sanitizeVinKey(vinInput)
+    val isValid = VinUtils.isValidVin(cleanVin)
+    val vinInfo = if (isValid) VinUtils.parseVinInfo(cleanVin) else null
+    val matchesConnectedCar = if (isValid && connectedBleLocalName != null) {
+        TeslaBle.localName(cleanVin).equals(connectedBleLocalName, ignoreCase = true)
+    } else {
+        null
+    }
+
+    if (showVinScanner) {
+        VinScannerDialog(
+            hasCameraPermission = hasCameraPermission,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onOpenAppSettings = onOpenAppSettings,
+            onVinScanned = { scanned ->
+                vinInput = scanned
+                showVinScanner = false
+            },
+            onDismiss = { showVinScanner = false }
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        title = {
+            Text(
+                text = stringResource(R.string.ble_vin_dialog_title),
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.ble_vin_dialog_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 17.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = vinInput,
+                        onValueChange = { vinInput = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17) },
+                        label = { Text(stringResource(R.string.vin_label)) },
+                        placeholder = { Text("7SAYGDEE5PF123456") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        color = TeslaCrimson.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (!hasCameraPermission) {
+                                    onRequestCameraPermission()
+                                }
+                                showVinScanner = true
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = stringResource(R.string.vin_scanner_button),
+                                tint = TeslaCrimson,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+                if (vinInfo != null) {
+                    val desc = listOfNotNull(vinInfo.modelYear?.toString(), vinInfo.modelName).joinToString(" ")
+                    Text(
+                        text = stringResource(R.string.vin_vehicle_detected, desc),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+                if (matchesConnectedCar != null && connectedBleLocalName != null) {
+                    Text(
+                        text = stringResource(
+                            if (matchesConnectedCar) R.string.ble_vin_matches_car else R.string.ble_vin_mismatch_car,
+                            connectedBleLocalName
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (matchesConnectedCar) EmeraldNominal else AmberWarning
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSaveVin(cleanVin) },
+                enabled = isValid && (vinInfo?.isBlePhoneKeySupported != false),
+                colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(stringResource(R.string.ble_vin_dialog_save), color = TextPrimary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.done_action), color = TextSecondary)
             }
         }
     )

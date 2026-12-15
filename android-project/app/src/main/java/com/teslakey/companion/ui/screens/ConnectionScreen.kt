@@ -3,6 +3,7 @@ package com.teslakey.companion.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,7 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material3.Button
@@ -29,8 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +50,7 @@ import com.teslakey.companion.ble.BleConnectionState
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
 import com.teslakey.companion.ble.VinUtils
+import com.teslakey.companion.ui.components.VinScannerDialog
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
 import com.teslakey.companion.ui.theme.ObsidianBackground
@@ -64,6 +65,7 @@ fun ConnectionScreen(
     vin: String,
     onVinChange: (String) -> Unit,
     hasRequiredPermissions: Boolean,
+    hasCameraPermission: Boolean,
     isBluetoothEnabled: Boolean,
     isLocationRequiredAndOff: Boolean,
     connectionState: BleConnectionState,
@@ -73,10 +75,11 @@ fun ConnectionScreen(
     sessionReady: Boolean,
     isVehicleConfirmed: Boolean,
     onRequestPermissions: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit,
     onEnableBluetooth: () -> Unit,
-    onStartScan: (useVinFilter: Boolean) -> Unit,
+    onStartScan: () -> Unit,
     onStopScan: () -> Unit,
     onConnectCar: (DiscoveredTesla) -> Unit,
     onConfirmAndPairCar: (DiscoveredTesla) -> Unit,
@@ -89,15 +92,13 @@ fun ConnectionScreen(
     rememberedBleAddress: String? = null,
     onReconnectBle: () -> Unit = {},
     onForgetBle: () -> Unit = {},
-    nearbyBleCount: Int = 0,
-    showAllBleDevices: Boolean = false,
-    onToggleShowAllBle: (Boolean) -> Unit = {}
+    nearbyBleCount: Int = 0
 ) {
-    var useVinMode by rememberSaveable { mutableStateOf(false) }
-    val vinInfo = if (useVinMode) VinUtils.parseVinInfo(vin) else null
+    var showVinScanner by rememberSaveable { mutableStateOf(false) }
+    val vinInfo = VinUtils.parseVinInfo(vin)
     val isBleSupported = vinInfo?.isBlePhoneKeySupported != false
-    val usesWirelessChargerNfc = VinUtils.parseVinInfo(vin)?.usesWirelessChargerNfc == true
-    val expectedBleName = if (useVinMode && VinUtils.isValidVin(vin) && isBleSupported) {
+    val usesWirelessChargerNfc = vinInfo?.usesWirelessChargerNfc == true
+    val expectedBleName = if (VinUtils.isValidVin(vin) && isBleSupported) {
         VinUtils.vinToBleLocalName(vin)
     } else {
         null
@@ -105,6 +106,19 @@ fun ConnectionScreen(
     val hasMatchedDiscoveredCar = expectedBleName != null &&
         discoveredCars.any { it.localName.equals(expectedBleName, ignoreCase = true) }
     var selectedDeviceAddress by rememberSaveable { mutableStateOf<String?>(null) }
+
+    if (showVinScanner) {
+        VinScannerDialog(
+            hasCameraPermission = hasCameraPermission,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onOpenAppSettings = onOpenAppSettings,
+            onVinScanned = { scannedVin ->
+                onVinChange(scannedVin)
+                showVinScanner = false
+            },
+            onDismiss = { showVinScanner = false }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -281,7 +295,7 @@ fun ConnectionScreen(
             )
         }
 
-        // Connection Mode & Scan Card (BLE Scan default vs Optional By VIN)
+        // Mandatory VIN Entry (Manual or Camera Scanner) & BLE Scan Card
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
@@ -291,145 +305,103 @@ fun ConnectionScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 2-option segmented selector: BLE Scan (default, no VIN needed) | By VIN (optional)
+                Text(
+                    text = stringResource(R.string.ble_vin_mode_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 17.sp
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    OutlinedTextField(
+                        value = vin,
+                        onValueChange = { onVinChange(it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17)) },
+                        label = { Text(stringResource(R.string.vin_label)) },
+                        placeholder = { Text(stringResource(R.string.vin_hint)) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.weight(1f)
+                    )
                     Surface(
-                        color = if (!useVinMode) TeslaCrimson.copy(alpha = 0.20f) else SurfaceElevated,
+                        color = TeslaCrimson.copy(alpha = 0.16f),
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            width = if (!useVinMode) 1.5.dp else 1.dp,
-                            color = if (!useVinMode) TeslaCrimson else HairlineBorder
-                        ),
+                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .clickable { useVinMode = false }
+                            .padding(top = 6.dp)
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                if (!hasCameraPermission) {
+                                    onRequestCameraPermission()
+                                }
+                                showVinScanner = true
+                            }
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.BluetoothSearching,
-                                contentDescription = null,
-                                tint = if (!useVinMode) TeslaCrimson else TextSecondary,
-                                modifier = Modifier.size(16.dp).padding(end = 4.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.ble_mode_scan),
-                                color = if (!useVinMode) TextPrimary else TextSecondary,
-                                fontWeight = if (!useVinMode) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Surface(
-                        color = if (useVinMode) TeslaCrimson.copy(alpha = 0.20f) else SurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            width = if (useVinMode) 1.5.dp else 1.dp,
-                            color = if (useVinMode) TeslaCrimson else HairlineBorder
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .clickable { useVinMode = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DirectionsCar,
-                                contentDescription = null,
-                                tint = if (useVinMode) TeslaCrimson else TextSecondary,
-                                modifier = Modifier.size(16.dp).padding(end = 4.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.ble_mode_vin),
-                                color = if (useVinMode) TextPrimary else TextSecondary,
-                                fontWeight = if (useVinMode) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = stringResource(R.string.vin_scanner_button),
+                                tint = TeslaCrimson,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }
                 }
 
-                Text(
-                    text = stringResource(if (useVinMode) R.string.ble_vin_mode_desc else R.string.ble_scan_mode_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    lineHeight = 16.sp
-                )
-
-                if (useVinMode) {
-                    OutlinedTextField(
-                        value = vin,
-                        onValueChange = { onVinChange(it.uppercase().take(17)) },
-                        label = { Text(stringResource(R.string.vin_label)) },
-                        placeholder = { Text(stringResource(R.string.vin_hint)) },
-                        singleLine = true,
+                if (vinInfo != null && !vinInfo.isBlePhoneKeySupported) {
+                    val vehicleDesc = listOfNotNull(vinInfo.modelYear?.toString(), vinInfo.modelName).joinToString(" ")
+                    Surface(
+                        color = TeslaCrimson.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
-                    )
-                    if (vinInfo != null && !vinInfo.isBlePhoneKeySupported) {
+                    ) {
+                        Text(
+                            text = stringResource(R.string.legacy_sx_unsupported, vehicleDesc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else if (expectedBleName != null) {
+                    if (vinInfo != null) {
                         val vehicleDesc = listOfNotNull(vinInfo.modelYear?.toString(), vinInfo.modelName).joinToString(" ")
-                        Surface(
-                            color = TeslaCrimson.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.55f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = stringResource(R.string.legacy_sx_unsupported, vehicleDesc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextPrimary,
-                                modifier = Modifier.padding(10.dp)
+                        Text(
+                            text = stringResource(R.string.vin_vehicle_detected, vehicleDesc),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (hasMatchedDiscoveredCar) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = EmeraldNominal,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
-                    } else if (expectedBleName != null) {
-                        if (vinInfo != null) {
-                            val vehicleDesc = listOfNotNull(vinInfo.modelYear?.toString(), vinInfo.modelName).joinToString(" ")
-                            Text(
-                                text = stringResource(R.string.vin_vehicle_detected, vehicleDesc),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (hasMatchedDiscoveredCar) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = null,
-                                    tint = EmeraldNominal,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Text(
-                                text = stringResource(R.string.ble_expected_name, expectedBleName),
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = if (hasMatchedDiscoveredCar) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (hasMatchedDiscoveredCar) EmeraldNominal else TextSecondary
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.ble_expected_name, expectedBleName),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (hasMatchedDiscoveredCar) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (hasMatchedDiscoveredCar) EmeraldNominal else TextSecondary
+                        )
                     }
                 }
 
                 val canStartScan = hasRequiredPermissions &&
                     isBluetoothEnabled &&
-                    (!useVinMode || (VinUtils.isValidVin(vin) && isBleSupported))
+                    VinUtils.isValidVin(vin) &&
+                    isBleSupported
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -440,7 +412,7 @@ fun ConnectionScreen(
                             if (isScanning || connectionState == BleConnectionState.SCANNING) {
                                 onStopScan()
                             } else {
-                                onStartScan(useVinMode)
+                                onStartScan()
                             }
                         },
                         enabled = (isScanning || connectionState == BleConnectionState.SCANNING) || canStartScan,
@@ -474,26 +446,6 @@ fun ConnectionScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-                }
-
-                if (!useVinMode && connectionState != BleConnectionState.CONNECTED) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.show_all_ble_devices),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        )
-                        Switch(
-                            checked = showAllBleDevices,
-                            onCheckedChange = onToggleShowAllBle,
-                            colors = SwitchDefaults.colors(checkedTrackColor = TeslaCrimson)
-                        )
                     }
                 }
             }

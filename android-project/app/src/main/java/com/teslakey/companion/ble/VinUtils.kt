@@ -89,4 +89,137 @@ object VinUtils {
             usesWirelessChargerNfc = usesWirelessChargerNfc
         )
     }
+
+    private val TESLA_WMIS = setOf("5YJ", "7SA", "7G2", "LRW", "XP7", "SFZ")
+    private val NORTH_AMERICAN_TESLA_WMIS = setOf("5YJ", "7SA", "7G2")
+    private val TESLA_MODEL_CODES = setOf('3', 'Y', 'S', 'X', 'C')
+    private val VIN_WEIGHTS = intArrayOf(8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
+    private val VIN_TRANSLITERATION = mapOf(
+        'A' to 1, 'B' to 2, 'C' to 3, 'D' to 4, 'E' to 5, 'F' to 6, 'G' to 7, 'H' to 8,
+        'J' to 1, 'K' to 2, 'L' to 3, 'M' to 4, 'N' to 5, 'P' to 7, 'R' to 9,
+        'S' to 2, 'T' to 3, 'U' to 4, 'V' to 5, 'W' to 6, 'X' to 7, 'Y' to 8, 'Z' to 9,
+        '0' to 0, '1' to 1, '2' to 2, '3' to 3, '4' to 4, '5' to 5, '6' to 6, '7' to 7, '8' to 8, '9' to 9
+    )
+
+    fun isTeslaVin(vin: String): Boolean {
+        val normalized = vin.trim().uppercase()
+        return isValidVin(normalized) && normalized.take(3) in TESLA_WMIS
+    }
+
+    /**
+     * Validates the North American / ISO 3779 check digit at position 9 (index 8).
+     * Required for US-built Teslas (5YJ, 7SA, 7G2); optional for Giga Shanghai (LRW) & Berlin (XP7).
+     */
+    fun isValidCheckDigit(vin: String): Boolean {
+        val normalized = vin.trim().uppercase()
+        if (!isValidVin(normalized)) return false
+        var sum = 0
+        for (i in 0 until 17) {
+            val value = VIN_TRANSLITERATION[normalized[i]] ?: return false
+            sum += value * VIN_WEIGHTS[i]
+        }
+        val expected = when (val remainder = sum % 11) {
+            10 -> 'X'
+            else -> ('0'.code + remainder).toChar()
+        }
+        return normalized[8] == expected
+    }
+
+    /**
+     * Extracts a 17-character VIN from a barcode payload (Code 39, Code 128, DataMatrix, PDF417, QR).
+     * Handles automotive door-jamb barcodes that prepend a leading 'I' (18 chars total).
+     */
+    fun extractVinFromBarcode(raw: String): String? {
+        val trimmed = raw.trim().uppercase()
+        if (trimmed.length < 17) return null
+
+        val alnumOnly = trimmed.replace(Regex("[^A-Z0-9]"), "")
+        if (alnumOnly.length == 18 && alnumOnly[0] == 'I') {
+            val stripped = alnumOnly.substring(1)
+            if (isValidVin(stripped)) return stripped
+        }
+        if (alnumOnly.length == 17 && isValidVin(alnumOnly)) {
+            return alnumOnly
+        }
+
+        val tokens = trimmed.split(Regex("[^A-Z0-9]+")).filter { it.length >= 17 }
+        for (token in tokens) {
+            if (token.length == 18 && token[0] == 'I') {
+                val stripped = token.substring(1)
+                if (isTeslaVin(stripped)) return stripped
+            }
+            findBestVinInStream(token, allowOcrFix = false)?.let { return it }
+        }
+        return findBestVinInStream(alnumOnly, allowOcrFix = false)
+    }
+
+    /**
+     * Extracts a 17-character Tesla (or check-digit-validated) VIN from ML Kit OCR text
+     * read from a windshield plate, door-jamb sticker, or Tesla touchscreen.
+     */
+    fun extractVinFromOcrText(rawText: String): String? {
+        if (rawText.isBlank()) return null
+
+        // 1. Check individual lines first (most reliable for screens, windshields, and stickers)
+        val lines = rawText.lines().map { it.trim() }.filter { it.length >= 15 }
+        for (line in lines) {
+            val cleanedLine = line.uppercase().replace(Regex("[\\s\\-:.•]+"), "")
+            findBestVinInStream(cleanedLine, allowOcrFix = true)?.let { return it }
+        }
+
+        // 2. Fallback: join adjacent lines in case OCR split a VIN across two elements on the same strip
+        val collapsed = rawText.uppercase().replace(Regex("[^A-Z0-9]"), "")
+        return findBestVinInStream(collapsed, allowOcrFix = true)
+    }
+
+    private fun findBestVinInStream(stream: String, allowOcrFix: Boolean): String? {
+        if (stream.length < 17) return null
+        val prepared = if (allowOcrFix) normalizeOcrChars(stream) else stream
+
+        // Pass 1: Look specifically for known Tesla WMIs (highest precision)
+        for (i in 0..(prepared.length - 17)) {
+            var candidate = prepared.substring(i, i + 17)
+            if (allowOcrFix && candidate.startsWith("SYJ")) {
+                candidate = "5YJ" + candidate.substring(3)
+            }
+            if (!isValidVin(candidate)) continue
+            val wmi = candidate.take(3)
+            if (wmi !in TESLA_WMIS) continue
+
+            val modelCode = candidate[3]
+            val yearCode = candidate[9]
+            if (modelCode !in TESLA_MODEL_CODES || yearCode !in YEAR_CODES) continue
+
+            if (wmi in NORTH_AMERICAN_TESLA_WMIS) {
+                if (isValidCheckDigit(candidate)) return candidate
+            } else {
+                // LRW (Shanghai) & XP7 (Berlin) do not always use US check digit; verify 6-digit serial tail
+                val serialTail = candidate.substring(11, 17)
+                if (serialTail.all { it.isDigit() } || isValidCheckDigit(candidate)) {
+                    return candidate
+                }
+            }
+        }
+
+        // Pass 2: Any valid 17-char VIN passing strict ISO 3779 check digit (future WMIs)
+        for (i in 0..(prepared.length - 17)) {
+            val candidate = prepared.substring(i, i + 17)
+            if (isValidVin(candidate) && candidate[9] in YEAR_CODES && isValidCheckDigit(candidate)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun normalizeOcrChars(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            when (ch) {
+                'I', 'L' -> sb.append(if (ch == 'I') '1' else 'L') // Keep 'L' for LRW & year code L; I is never valid in VIN
+                'O', 'Q' -> sb.append('0')
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
 }

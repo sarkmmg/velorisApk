@@ -69,13 +69,13 @@
     <string name="stop_scan">გაჩერება</string>
     <string name="scanning_status">მიმდინარეობს Tesla BLE მოწყობილობების ძებნა… დარწმუნდით, რომ ავტომობილი ახლოსაა და გაღვიძებულია.</string>
     <string name="scanning_nearby_count">BLE აქტიურია · ნანახია %1$d მოწყობილობა, ვეძებთ Tesla-ს…</string>
-    <string name="scanning_tip_tesla_app">რჩევა: თუ მანქანას სძინავს ან Tesla-ს აპი გახსნილია, გააღეთ კარი/გააღვიძეთ მანქანა ან ჩართეთ «ყველა BLE მოწყობილობა».</string>
+    <string name="scanning_tip_tesla_app">რჩევა: თუ მანქანას სძინავს ან Tesla-ს აპი გახსნილია, გააღეთ კარი ან გააღვიძეთ მანქანა BLE სიგნალის გასააქტიურებლად.</string>
     <string name="show_all_ble_devices">ყველა BLE მოწყობილობის ჩვენება</string>
     <string name="ble_already_connected_phone">დაკავშირებულია ტელეფონთან</string>
     <string name="ble_mode_scan">BLE ძებნა</string>
     <string name="ble_mode_vin">VIN კოდით</string>
-    <string name="ble_scan_mode_desc">VIN კოდის შეყვანა საჭირო არ არის — ძებნა ამოყრის ახლომდებარე BLE მოწყობილობებს, საიდანაც პირდაპირ აირჩევთ თქვენს მანქანას.</string>
-    <string name="ble_vin_mode_desc">არასავალდებულო: შეიყვანეთ 17-სიმბოლოიანი VIN კონკრეტული მანქანის მოსაძებნად და დაშიფრული მართვისთვის.</string>
+    <string name="ble_scan_mode_desc">შეიყვანეთ 17-სიმბოლოიანი VIN კოდი ან დაასკანერეთ კამერით მანქანასთან დასაკავშირებლად.</string>
+    <string name="ble_vin_mode_desc">შეიყვანეთ 17-სიმბოლოიანი VIN ხელით ან დააჭირეთ კამერის ღილაკს საქარე მინიდან, კარის სტიკერიდან ან Tesla-ს ეკრანიდან წასაკითხად.</string>
     <string name="ble_selected_badge">მონიშნულია</string>
     <string name="ble_tesla_badge">Tesla BLE</string>
     <string name="connect_device">დაკავშირება</string>
@@ -366,4 +366,16 @@
     <string name="ble_power_turn_on">BLE-ს ჩართვა აპში</string>
     <string name="ble_disabled_banner">BLE გათიშულია აპლიკაციაში — ჩასართავად დააჭირეთ აქ ან ზედა ღილაკს</string>
     <string name="ble_key_rename_tip">შენიშვნა: Tesla BLE გასაღებს ყოველთვის ამატებს როგორც „Unknown Device“. მანქანის ეკრანზე (Controls → Locks → ✏️) ერთხელ შეგიძლიათ გადაარქვათ „S3XY Drive“.</string>
+    <string name="ble_vin_telemetry_banner">BLE დაკავშირებულია — ბატარეის, კლიმატის და ბრძანებებისთვის შეიყვანეთ 17-ნიშნა VIN (დააჭირეთ აქ)</string>
+    <string name="ble_vin_dialog_title">VIN კოდი მანქანის მონაცემებისთვის</string>
+    <string name="ble_vin_dialog_desc">Tesla ბატარეას, კლიმატს და ბრძანებებს შიფრავს 17-ნიშნა VIN კოდით. შეიყვანეთ ერთხელ და მანქანის ყველა მონაცემი ავტომატურად ჩაიტვირთება.</string>
+    <string name="ble_vin_dialog_save">შენახვა და ჩატვირთვა</string>
+    <string name="ble_vin_matches_car">✓ ემთხვევა დაკავშირებულ Tesla-ს (%1$s)</string>
+    <string name="ble_vin_mismatch_car">⚠ არ ემთხვევა დაკავშირებულ Tesla-ს (%1$s) — გადაამოწმეთ VIN</string>
+    <string name="vin_scanner_button">VIN სკანერი</string>
+    <string name="vin_scanner_title">VIN კოდის სკანირება</string>
+    <string name="vin_scanner_hint">მიმართეთ კამერა 17-ნიშნა VIN კოდს — საქარე მინაზე, კარის სტიკერზე ან Tesla-ს ეკრანზე (Controls → Software).</string>
+    <string name="vin_scanner_subhint">კითხულობს შტრიხკოდსაც და ტექსტსაც · ფოკუსისთვის შეეხეთ ეკრანს</string>
+    <string name="vin_scanner_torch">ფანრის ჩართვა/გამორთვა</string>
+    <string name="vin_scanner_camera_permission_needed">VIN კოდის კამერით დასასკანერებლად საჭიროა კამერის ნებართვა.</string>
 </resources>

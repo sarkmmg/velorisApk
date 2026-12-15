@@ -33,6 +33,7 @@ import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.data.VehicleGarageEntry
 import com.teslakey.companion.server.PairInputResult
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
@@ -246,7 +247,6 @@ class MainActivity : FragmentActivity() {
             val rememberedBleAddress by bleEngine.rememberedBleAddress.collectAsState()
             val discoveredCars by bleEngine.discoveredCars.collectAsState()
             val nearbyBleCount by bleEngine.nearbyBleCount.collectAsState()
-            val showAllBleDevices by bleEngine.showAllBleDevices.collectAsState()
             val enrollmentState by bleEngine.enrollmentState.collectAsState()
             val closureState by bleEngine.closureState.collectAsState()
             val activityState by bleEngine.activityStage.collectAsState()
@@ -319,8 +319,6 @@ class MainActivity : FragmentActivity() {
                     connectionState = connectionState,
                     discoveredCars = discoveredCars,
                     nearbyBleCount = nearbyBleCount,
-                    showAllBleDevices = showAllBleDevices,
-                    onToggleShowAllBle = { bleEngine.setShowAllBleDevices(it) },
                     enrollmentState = enrollmentState,
                     closureState = closureState,
                     activityStage = activityState?.stage,
@@ -347,9 +345,32 @@ class MainActivity : FragmentActivity() {
                     isSyncingTelemetry = isSyncing,
                     telemetryError = telemetryError,
                     onVinChange = { updatedVin ->
-                        val next = bridgeConfig.copy(vin = updatedVin.trim().uppercase())
+                        val clean = updatedVin.trim().uppercase()
+                        val next = bridgeConfig.copy(vin = clean)
                         prefsRepository.saveBridgeConfig(next)
-                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        if (VinUtils.isValidVin(clean)) {
+                            val info = VinUtils.parseVinInfo(clean)
+                            val detectedModelId = when (info?.modelCode) {
+                                'Y' -> "model_y"
+                                '3' -> "model_3"
+                                'S' -> "model_s"
+                                'X' -> "model_x"
+                                'C' -> "cybertruck"
+                                else -> bridgeConfig.vehicleModelId
+                            }
+                            bridgeConfig = prefsRepository.upsertVehicle(
+                                VehicleGarageEntry(
+                                    vin = clean,
+                                    nickname = info?.modelName ?: bridgeConfig.vehicleModelId,
+                                    modelId = detectedModelId,
+                                    paintHex = bridgeConfig.vehiclePaintHex,
+                                    tpmsMinBar = bridgeConfig.tpmsMinBar
+                                ),
+                                makeActive = true
+                            )
+                        } else {
+                            bridgeConfig = prefsRepository.loadBridgeConfig()
+                        }
                         bleEngine.setActiveVin(bridgeConfig.vin)
                         uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
@@ -444,10 +465,58 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     },
-                    onStartScan = { useVinFilter -> bleEngine.startScan(bridgeConfig.vin, useVinFilter = useVinFilter) },
+                    onStartScan = { bleEngine.startScan(bridgeConfig.vin) },
                     onStopScan = { bleEngine.stopScan() },
-                    onConnectCar = { car -> bleEngine.connect(car, bridgeConfig.vin, autoEnroll = false) },
-                    onConfirmAndPairCar = { car -> bleEngine.connect(car, bridgeConfig.vin, autoEnroll = true) },
+                    onConnectCar = { car ->
+                        val resolvedVin = if (VinUtils.isValidVin(bridgeConfig.vin)) {
+                            bridgeConfig.vin
+                        } else {
+                            bleEngine.findKnownVinForCar(car, bridgeConfig.vehicles.map { it.vin })?.also { matchedVin ->
+                                bridgeConfig = if (bridgeConfig.vehicles.any { it.vin.equals(matchedVin, ignoreCase = true) }) {
+                                    prefsRepository.selectActiveVehicle(matchedVin)
+                                } else {
+                                    val info = VinUtils.parseVinInfo(matchedVin)
+                                    prefsRepository.upsertVehicle(
+                                        VehicleGarageEntry(
+                                            vin = matchedVin,
+                                            nickname = info?.modelName ?: bridgeConfig.vehicleModelId,
+                                            modelId = bridgeConfig.vehicleModelId,
+                                            paintHex = bridgeConfig.vehiclePaintHex,
+                                            tpmsMinBar = bridgeConfig.tpmsMinBar
+                                        ),
+                                        makeActive = true
+                                    )
+                                }
+                                uploader.refreshFromPrefs()
+                            } ?: ""
+                        }
+                        bleEngine.connect(car, resolvedVin, autoEnroll = false)
+                    },
+                    onConfirmAndPairCar = { car ->
+                        val resolvedVin = if (VinUtils.isValidVin(bridgeConfig.vin)) {
+                            bridgeConfig.vin
+                        } else {
+                            bleEngine.findKnownVinForCar(car, bridgeConfig.vehicles.map { it.vin })?.also { matchedVin ->
+                                bridgeConfig = if (bridgeConfig.vehicles.any { it.vin.equals(matchedVin, ignoreCase = true) }) {
+                                    prefsRepository.selectActiveVehicle(matchedVin)
+                                } else {
+                                    val info = VinUtils.parseVinInfo(matchedVin)
+                                    prefsRepository.upsertVehicle(
+                                        VehicleGarageEntry(
+                                            vin = matchedVin,
+                                            nickname = info?.modelName ?: bridgeConfig.vehicleModelId,
+                                            modelId = bridgeConfig.vehicleModelId,
+                                            paintHex = bridgeConfig.vehiclePaintHex,
+                                            tpmsMinBar = bridgeConfig.tpmsMinBar
+                                        ),
+                                        makeActive = true
+                                    )
+                                }
+                                uploader.refreshFromPrefs()
+                            } ?: ""
+                        }
+                        bleEngine.connect(car, resolvedVin, autoEnroll = true)
+                    },
                     onDisconnect = { bleEngine.disconnect() },
                     onRefreshSession = { bleEngine.refreshSession() },
                     onEnrollKey = { bleEngine.sendAddKeyToWhitelist() },

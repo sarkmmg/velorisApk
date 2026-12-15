@@ -69,13 +69,13 @@
     <string name="stop_scan">Stop</string>
     <string name="scanning_status">Scanning for nearby Tesla BLE devices… Make sure your car is awake and within range.</string>
     <string name="scanning_nearby_count">BLE active · %1$d nearby devices detected, looking for Tesla…</string>
-    <string name="scanning_tip_tesla_app">Tip: If the official Tesla app is running or the car is asleep, open a door/wake the car, or toggle "Show all BLE devices" below.</string>
+    <string name="scanning_tip_tesla_app">Tip: If the official Tesla app is running or the car is asleep, open a door or wake the car so it broadcasts BLE.</string>
     <string name="show_all_ble_devices">Show all nearby BLE devices</string>
     <string name="ble_already_connected_phone">Connected on phone</string>
     <string name="ble_mode_scan">BLE Scan</string>
     <string name="ble_mode_vin">By VIN</string>
-    <string name="ble_scan_mode_desc">No VIN required — lists nearby BLE vehicles so you can select and connect directly.</string>
-    <string name="ble_vin_mode_desc">Optional: enter your 17-character VIN to find your exact vehicle and enable encrypted controls.</string>
+    <string name="ble_scan_mode_desc">Enter your 17-character VIN or scan it with the camera to connect and unlock full vehicle data.</string>
+    <string name="ble_vin_mode_desc">Enter your 17-character VIN manually or tap the camera button to scan it from the windshield, door sticker, or Tesla touchscreen.</string>
     <string name="ble_selected_badge">Selected</string>
     <string name="ble_tesla_badge">Tesla BLE</string>
     <string name="connect_device">Connect</string>
@@ -366,4 +366,16 @@
     <string name="ble_power_turn_on">Turn On BLE in App</string>
     <string name="ble_disabled_banner">BLE is turned off in S3XY Drive — tap here or the Power button to reconnect</string>
     <string name="ble_key_rename_tip">Note: Tesla BLE always adds third-party keys as \"Unknown Device\". You can rename it to \"S3XY Drive\" once on the car touchscreen (Controls → Locks → ✏️).</string>
+    <string name="ble_vin_telemetry_banner">BLE connected — enter your 17-char VIN to unlock battery, climate &amp; controls (Tap here)</string>
+    <string name="ble_vin_dialog_title">Enter VIN for Live Telemetry</string>
+    <string name="ble_vin_dialog_desc">Tesla encrypts battery, climate, and remote commands using your vehicle\'s 17-character VIN. Enter it once to load all car data automatically.</string>
+    <string name="ble_vin_dialog_save">Save &amp; Load Data</string>
+    <string name="ble_vin_matches_car">✓ Matches connected Tesla (%1$s)</string>
+    <string name="ble_vin_mismatch_car">⚠ Does not match connected Tesla (%1$s) — check VIN</string>
+    <string name="vin_scanner_button">Scan VIN</string>
+    <string name="vin_scanner_title">Scan VIN Code</string>
+    <string name="vin_scanner_hint">Point the camera at the 17-character VIN on the windshield, door sticker, or Tesla screen (Controls → Software).</string>
+    <string name="vin_scanner_subhint">Supports barcodes &amp; text · Tap screen to focus</string>
+    <string name="vin_scanner_torch">Toggle flashlight</string>
+    <string name="vin_scanner_camera_permission_needed">Camera permission is needed to scan your vehicle\'s VIN code.</string>
 </resources>
