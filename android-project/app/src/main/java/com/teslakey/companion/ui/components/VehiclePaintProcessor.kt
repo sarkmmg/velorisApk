@@ -58,6 +58,7 @@ private data class PaintCurve(
  */
 object VehiclePaintProcessor {
     private val cache = LruCache<String, ImageBitmap>(24)
+    private val widgetCache = LruCache<String, Bitmap>(8)
 
     private val curvesByHex = mapOf(
         "#B91C1C" to PaintCurve(
@@ -291,6 +292,133 @@ object VehiclePaintProcessor {
         val imageBitmap = bitmap.asImageBitmap()
         cache.put(cacheKey, imageBitmap)
         return imageBitmap
+    }
+
+    /**
+     * Renders a lightweight (~320px wide) painted vehicle bitmap with feathered dark-background
+     * transparency so it floats cleanly on the Home Screen Widget without hitting RemoteViews
+     * Binder size limits.
+     */
+    fun getOrRenderWidgetBitmap(
+        context: Context,
+        @DrawableRes drawableRes: Int,
+        paintHex: String,
+        modelPreset: VehicleModelPreset,
+        maxWidthPx: Int = 320
+    ): Bitmap? {
+        val normHex = paintHex.uppercase()
+        val cacheKey = "w_${drawableRes}_${normHex}_${modelPreset.id}_${maxWidthPx}"
+        widgetCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(context.resources, drawableRes, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while (bounds.outWidth / (sampleSize * 2) >= maxWidthPx) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeResource(context.resources, drawableRes, decodeOpts) ?: return null
+        val targetW = min(maxWidthPx, decoded.width).coerceAtLeast(1)
+        val targetH = ((decoded.height.toFloat() / decoded.width.toFloat()) * targetW).roundToInt().coerceAtLeast(1)
+        val scaled = if (decoded.width != targetW || decoded.height != targetH) {
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        val bitmap = if (scaled.isMutable && scaled.config == Bitmap.Config.ARGB_8888) {
+            scaled
+        } else {
+            scaled.copy(Bitmap.Config.ARGB_8888, true).also { scaled.recycle() }
+        }
+
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val curve = curvesByHex[normHex]
+        val geom = geometryFor(modelPreset, VehiclePaintViewProfile.HERO_34)
+        val invW = if (w > 1) 1f / (w - 1) else 0f
+        val invH = if (h > 1) 1f / (h - 1) else 0f
+        val isCybertruck = modelPreset == VehicleModelPreset.CYBERTRUCK
+        val modelWeight = if (isCybertruck && normHex != "#1E2028") 0.92f else 1.0f
+
+        var idx = 0
+        for (y in 0 until h) {
+            val ny = y * invH
+            val edgeY = min(smoothstep(0.0f, 0.10f, ny), 1f - smoothstep(0.86f, 1.0f, ny))
+            val floorGate = if (ny > geom.floorY) {
+                lerp(1.0f, 0.22f, smoothstep(geom.floorY, geom.floorY + 0.07f, ny))
+            } else {
+                1.0f
+            }
+            for (x in 0 until w) {
+                val nx = x * invW
+                val argb = pixels[idx]
+                val a = argb ushr 24
+                var r = (argb ushr 16) and 0xFF
+                var g = (argb ushr 8) and 0xFF
+                var b = argb and 0xFF
+
+                val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                if (curve != null && lum > 0.11f) {
+                    val maxC = max(r, max(g, b))
+                    val minC = min(r, min(g, b))
+                    val sat = (maxC - minC) / 255f
+                    val satGate = 1f - smoothstep(0.14f, 0.28f, sat)
+                    if (satGate > 0.01f) {
+                        val shadowGate = smoothstep(0.11f, 0.25f, lum)
+                        val emissiveGate = 1f - smoothstep(0.91f, 0.985f, lum)
+                        val excl = evalExclusionWeight(nx, ny, geom.exclusions)
+                        val paintMask = shadowGate * emissiveGate * satGate * (1f - excl) * floorGate * curve.mix * modelWeight
+                        if (paintMask > 0.005f) {
+                            val tNorm = ((lum - 0.12f) / 0.78f).coerceIn(0f, 1f)
+                            val baseR: Float
+                            val baseG: Float
+                            val baseB: Float
+                            if (tNorm < 0.5f) {
+                                val k = tNorm * 2f
+                                baseR = lerp(curve.shadow[0].toFloat(), curve.mid[0].toFloat(), k)
+                                baseG = lerp(curve.shadow[1].toFloat(), curve.mid[1].toFloat(), k)
+                                baseB = lerp(curve.shadow[2].toFloat(), curve.mid[2].toFloat(), k)
+                            } else {
+                                val k = (tNorm - 0.5f) * 2f
+                                baseR = lerp(curve.mid[0].toFloat(), curve.high[0].toFloat(), k)
+                                baseG = lerp(curve.mid[1].toFloat(), curve.high[1].toFloat(), k)
+                                baseB = lerp(curve.mid[2].toFloat(), curve.high[2].toFloat(), k)
+                            }
+                            val specRaw = smoothstep(curve.specStart, 0.97f, lum)
+                            val spec = specRaw.toDouble().pow(1.6).toFloat() * curve.clearcoat
+                            val finalR = lerp(baseR, curve.specColor[0].toFloat(), spec)
+                            val finalG = lerp(baseG, curve.specColor[1].toFloat(), spec)
+                            val finalB = lerp(baseB, curve.specColor[2].toFloat(), spec)
+
+                            r = lerp(r.toFloat(), finalR, paintMask).roundToInt().coerceIn(0, 255)
+                            g = lerp(g.toFloat(), finalG, paintMask).roundToInt().coerceIn(0, 255)
+                            b = lerp(b.toFloat(), finalB, paintMask).roundToInt().coerceIn(0, 255)
+                        }
+                    }
+                }
+
+                // Softly blend studio black background & outer margins into the dark widget card
+                val edgeX = min(smoothstep(0.0f, 0.08f, nx), 1f - smoothstep(0.92f, 1.0f, nx))
+                val bgAlpha = smoothstep(0.025f, 0.095f, lum)
+                val finalA = (a * edgeX * edgeY * bgAlpha).roundToInt().coerceIn(0, 255)
+                pixels[idx] = (finalA shl 24) or (r shl 16) or (g shl 8) or b
+                idx++
+            }
+        }
+
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+        widgetCache.put(cacheKey, bitmap)
+        return bitmap
     }
 
     private fun evalExclusionWeight(nx: Float, ny: Float, exclusions: List<EllipseMask>): Float {

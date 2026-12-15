@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="30dp"
+    android:height="16dp"
+    android:viewportWidth="36"
+    android:viewportHeight="18">
+    <!-- Battery shell -->
+    <path
+        android:fillColor="#272A33"
+        android:strokeColor="#5A6070"
+        android:strokeWidth="1.4"
+        android:pathData="M3.2,2.2 L29.2,2.2 C30.6,2.2 31.6,3.2 31.6,4.6 L31.6,13.4 C31.6,14.8 30.6,15.8 29.2,15.8 L3.2,15.8 C1.8,15.8 0.8,14.8 0.8,13.4 L0.8,4.6 C0.8,3.2 1.8,2.2 3.2,2.2 Z" />
+    <!-- Battery tip -->
+    <path
+        android:fillColor="#6B7280"
+        android:pathData="M32.8,6.2 L34.2,6.2 C34.8,6.2 35.2,6.6 35.2,7.2 L35.2,10.8 C35.2,11.4 34.8,11.8 34.2,11.8 L32.8,11.8 Z" />
+    <!-- Battery fill bar -->
+    <path
+        android:fillColor="#9CA3AF"
+        android:pathData="M3.4,4.2 L24.5,4.2 C25.2,4.2 25.7,4.7 25.7,5.4 L25.7,12.6 C25.7,13.3 25.2,13.8 24.5,13.8 L3.4,13.8 C2.7,13.8 2.2,13.3 2.2,12.6 L2.2,5.4 C2.2,4.7 2.7,4.2 3.4,4.2 Z" />
+</vector>

@@ -17,6 +17,7 @@ import com.teslakey.companion.MainActivity
 import com.teslakey.companion.R
 import com.teslakey.companion.TeslaMediaApplication
 import com.teslakey.companion.data.LocaleHelper
+import com.teslakey.companion.widget.S3xyDriveWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,6 +95,7 @@ class TeslaBleForegroundService : Service() {
                     serviceScope.launch {
                         container.bleEngine.pollSilentlyIfConnected()
                         container.uploader.flushIfPending()
+                        S3xyDriveWidgetProvider.syncFromEngine(applicationContext, container.bleEngine)
                     }
                 }
             }
@@ -119,6 +121,7 @@ class TeslaBleForegroundService : Service() {
                 if (container.bleEngine.bleEnabled.value && container.prefsRepository.loadBridgeConfig().passivePhoneKeyEnabled) {
                     container.bleEngine.pollSilentlyIfConnected()
                     container.uploader.flushIfPending()
+                    S3xyDriveWidgetProvider.syncFromEngine(applicationContext, container.bleEngine)
                 }
             }
         }

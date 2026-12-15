@@ -133,6 +133,7 @@ class TeslaBleEngine(private val context: Context) {
     private var lastLinkStatus: LinkStatus = LinkStatus.DISCONNECTED
     private var confirmWatchdogJob: Job? = null
     private var headlightsTimerJob: Job? = null
+    private var remoteStartTimerJob: Job? = null
 
     private val _connectionState = MutableStateFlow(BleConnectionState.DISCONNECTED)
     val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
@@ -193,6 +194,9 @@ class TeslaBleEngine(private val context: Context) {
 
     private val _headlightsLit = MutableStateFlow(false)
     val headlightsLit: StateFlow<Boolean> = _headlightsLit.asStateFlow()
+
+    private val _remoteStartActive = MutableStateFlow(false)
+    val remoteStartActive: StateFlow<Boolean> = _remoteStartActive.asStateFlow()
 
     private val _activityStage = MutableStateFlow<Activity?>(null)
     val activityStage: StateFlow<Activity?> = _activityStage.asStateFlow()
@@ -1078,6 +1082,17 @@ class TeslaBleEngine(private val context: Context) {
                 val completedAt = System.currentTimeMillis()
                 lastUserCommandEpochMs = completedAt
                 lastCommandCompletedEpochMs = completedAt
+                if (commandId == "drive") {
+                    remoteStartTimerJob?.cancel()
+                    _remoteStartActive.value = true
+                    remoteStartTimerJob = scope.launch {
+                        delay(REMOTE_START_WINDOW_MS)
+                        _remoteStartActive.value = false
+                    }
+                } else if (commandId == "lock") {
+                    remoteStartTimerJob?.cancel()
+                    _remoteStartActive.value = false
+                }
                 if (expectation != null) {
                     startConfirmationWatchdog(ctrl, commandId, args, expectation)
                 } else {
@@ -1761,7 +1776,7 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     private fun domainForCommand(commandId: String): CommandDomainTag = when {
-        commandId == "lock" || commandId == "unlock" || commandId == "sentry-mode" -> CommandDomainTag.LOCKS
+        commandId == "lock" || commandId == "unlock" || commandId == "sentry-mode" || commandId == "drive" -> CommandDomainTag.LOCKS
         commandId == "climate-set-temp" -> CommandDomainTag.CLIMATE_TEMP
         commandId.startsWith("climate-") || commandId.startsWith("seat-") ||
             commandId == "steering-wheel-heater" || commandId == "preconditioning-max" ||
@@ -1831,6 +1846,7 @@ class TeslaBleEngine(private val context: Context) {
         private const val FULL_TELEMETRY_EVERY_N_POLLS = 3
         private const val BACKGROUND_IDLE_RELEASE_MS = 15_000L
         private const val APPROACH_WATCH_INTERVAL_MS = 20_000L
+        private const val REMOTE_START_WINDOW_MS = 120_000L
         private const val BLE_DISABLED_MESSAGE = "BLE გამორთულია აპლიკაციაში — ჩართეთ ზედა ღილაკით."
         private const val VIN_NEEDED_FOR_ENCRYPTED_COMMANDS =
             "Tesla-ს დაშიფრული ბრძანებებისთვის საჭიროა 17-ნიშნა VIN — შეიყვანეთ „BLE და გასაღები → VIN კოდით“ განყოფილებაში."

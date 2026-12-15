@@ -48,6 +48,7 @@ import com.teslakey.companion.update.ManualUpdateCheckStatus
 import com.teslakey.companion.update.UpdateCheckResult
 import com.teslakey.companion.update.UpdateInstallBus
 import com.teslakey.companion.update.UpdateInstallEvent
+import com.teslakey.companion.widget.S3xyDriveWidgetProvider
 import io.github.teslablecontrol.ble.BlePermissions
 import io.github.teslablecontrol.core.CommandOutcome
 import io.github.teslablecontrol.core.FailureKind
@@ -255,6 +256,7 @@ class MainActivity : FragmentActivity() {
             val lastUpdatedEpochMs by bleEngine.lastUpdatedEpochMs.collectAsState()
             val confirmationState by bleEngine.commandConfirmation.collectAsState()
             val headlightsLit by bleEngine.headlightsLit.collectAsState()
+            val remoteStartActive by bleEngine.remoteStartActive.collectAsState()
             val lastBleError by bleEngine.lastError.collectAsState()
             val currentRssi by bleEngine.currentRssi.collectAsState()
             val proximityStatus by bleEngine.proximityStatus.collectAsState()
@@ -327,6 +329,7 @@ class MainActivity : FragmentActivity() {
                     lastUpdatedEpochMs = lastUpdatedEpochMs,
                     confirmationState = confirmationState,
                     headlightsLit = headlightsLit,
+                    remoteStartActive = remoteStartActive,
                     lastBleError = lastBleError,
                     currentRssi = currentRssi,
                     proximityStatus = proximityStatus,
@@ -338,6 +341,7 @@ class MainActivity : FragmentActivity() {
                             LocaleHelper.setLanguage(this, lang)
                             currentLanguage = lang
                             uploader.syncAccountAndSettings(lang)
+                            S3xyDriveWidgetProvider.requestUpdateAll(this)
                             recreate()
                         }
                     },
@@ -375,12 +379,14 @@ class MainActivity : FragmentActivity() {
                         uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         uploader.syncActiveVehicleSettings()
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
                     },
                     onSelectVehicle = { targetVin ->
                         bridgeConfig = prefsRepository.selectActiveVehicle(targetVin)
                         bleEngine.setActiveVin(bridgeConfig.vin)
                         uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
                     },
                     onAddVehicle = { entry ->
                         bridgeConfig = prefsRepository.upsertVehicle(entry, makeActive = true)
@@ -388,10 +394,12 @@ class MainActivity : FragmentActivity() {
                         uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         uploader.syncActiveVehicleSettings()
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
                     },
                     onSelectAppearance = { modelId, paintHex ->
                         bridgeConfig = prefsRepository.saveVehicleAppearance(modelId, paintHex)
                         uploader.syncActiveVehicleSettings()
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
                     },
                     onUpdateTpmsMinBar = { minBar ->
                         bridgeConfig = prefsRepository.updateActiveVehicleTpmsMinBar(minBar)
@@ -548,6 +556,11 @@ class MainActivity : FragmentActivity() {
                     onFrunkWithBiometric = {
                         executeProtectedCommand {
                             bleEngine.executeCommand("frunk-open")
+                        }
+                    },
+                    onRemoteStartWithBiometric = {
+                        executeProtectedCommand {
+                            bleEngine.executeCommand("drive")
                         }
                     },
                     onWakeVehicle = {

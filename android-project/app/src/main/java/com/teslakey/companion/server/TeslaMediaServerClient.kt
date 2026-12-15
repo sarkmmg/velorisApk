@@ -579,6 +579,7 @@ class TeslaMediaServerClient(
             "wake" -> ResolvedRemoteBleCommand("wake")
             "flash_lights" -> ResolvedRemoteBleCommand("flash-lights")
             "honk" -> ResolvedRemoteBleCommand("honk")
+            "remote_start", "drive", "start" -> ResolvedRemoteBleCommand("drive")
             else -> null
         }
 

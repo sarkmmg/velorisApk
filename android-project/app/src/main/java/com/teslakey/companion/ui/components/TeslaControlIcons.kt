@@ -320,3 +320,48 @@ fun WindowIcon(tint: Color, vented: Boolean, modifier: Modifier = Modifier.size(
         )
     }
 }
+
+/** Wireless key-fob / keyless driving glyph for Remote Start (დაქოქვა). */
+@Composable
+fun RemoteStartIcon(tint: Color, modifier: Modifier = Modifier.size(24.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val waveStroke = Stroke(width = w * 0.072f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        // Outer wireless arc above key fob
+        drawArc(
+            color = tint,
+            startAngle = -140f,
+            sweepAngle = 100f,
+            useCenter = false,
+            topLeft = Offset(w * 0.21f, h * 0.08f),
+            size = Size(w * 0.58f, h * 0.28f),
+            style = waveStroke
+        )
+        // Inner wireless arc
+        drawArc(
+            color = tint,
+            startAngle = -135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(w * 0.31f, h * 0.19f),
+            size = Size(w * 0.38f, h * 0.18f),
+            style = waveStroke
+        )
+        // Rounded Tesla key fob / start transponder body
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.30f, h * 0.36f),
+            size = Size(w * 0.40f, h * 0.54f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = waveStroke
+        )
+        // Center indicator dot on fob
+        drawCircle(
+            color = tint,
+            radius = w * 0.055f,
+            center = Offset(w * 0.50f, h * 0.56f)
+        )
+    }
+}

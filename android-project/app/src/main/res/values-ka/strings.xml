@@ -378,4 +378,23 @@
     <string name="vin_scanner_subhint">კითხულობს შტრიხკოდსაც და ტექსტსაც · ფოკუსისთვის შეეხეთ ეკრანს</string>
     <string name="vin_scanner_torch">ფანრის ჩართვა/გამორთვა</string>
     <string name="vin_scanner_camera_permission_needed">VIN კოდის კამერით დასასკანერებლად საჭიროა კამერის ნებართვა.</string>
+
+    <!-- დისტანციური დაქოქვა და მთავარი ეკრანის ვიჯეტი -->
+    <string name="short_remote_start">დაქოქვა</string>
+    <string name="remote_start_car">მანქანის დაქოქვა</string>
+    <string name="remote_start_active_notice">უგასაღებო დაქოქვა აქტიურია 2 წუთით</string>
+    <string name="widget_name">S3XY Drive მანქანა</string>
+    <string name="widget_description">Tesla BLE სტატუსი, ჩაკეტვა, კლიმატი, დამტენი, კაპოტი და დაქოქვა მთავარი ეკრანიდან.</string>
+    <string name="widget_not_configured">დააჭირეთ მანქანის დასაკავშირებლად</string>
+    <string name="widget_ble_off">BLE გამორთულია</string>
+    <string name="widget_refreshing">განახლება…</string>
+    <string name="widget_sending_command">იგზავნება…</string>
+    <string name="widget_never_updated">განახლება</string>
+    <string name="widget_just_now">ახლახანს</string>
+    <string name="widget_ago_s">%1$dწმ წინ</string>
+    <string name="widget_ago_ms">%1$d:%2$02d წინ</string>
+    <string name="widget_ago_hms">%1$d:%2$02d:%3$02d წინ</string>
+    <string name="widget_remote_start_ready">მზადაა სამოძრაოდ (2 წთ)</string>
+    <string name="widget_cmd_failed">BLE ბრძანება ვერ შესრულდა</string>
+    <string name="widget_no_vehicle_toast">ჯერ გახსენით S3XY Drive და დააკავშირეთ მანქანა.</string>
 </resources>

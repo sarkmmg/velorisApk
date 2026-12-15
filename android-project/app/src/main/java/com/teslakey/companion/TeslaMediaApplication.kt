@@ -10,11 +10,13 @@ import com.teslakey.companion.server.RemoteCommandPoller
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
 import com.teslakey.companion.update.AppUpdater
+import com.teslakey.companion.widget.S3xyDriveWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -41,12 +43,31 @@ class AppContainer(application: Application) {
 
     init {
         val cfg = prefsRepository.loadBridgeConfig()
-        bleEngine.setActiveVin(cfg.vin)
+        bleEngine.setActiveTarget(cfg.vin, cfg.bleVehicleKey)
         bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
         bleEngine.setBleEnabled(cfg.bleEnabled)
         bleEngine.setOnTelemetryUpdatedListener { payload ->
             if (bleEngine.hasLiveBleTelemetry.value) {
                 uploader.submitSnapshot(payload, immediate = true, fromLiveBle = true)
+            }
+        }
+        // Automatically sync Home Screen Widget whenever live BLE state or Remote Start updates
+        appScope.launch {
+            var widgetSyncJob: Job? = null
+            merge(
+                bleEngine.connectionState,
+                bleEngine.sessionReady,
+                bleEngine.controllerState,
+                bleEngine.closureState,
+                bleEngine.bleTelemetry,
+                bleEngine.remoteStartActive,
+                bleEngine.bleEnabled
+            ).collect {
+                widgetSyncJob?.cancel()
+                widgetSyncJob = appScope.launch {
+                    delay(250L)
+                    S3xyDriveWidgetProvider.syncFromEngine(application.applicationContext, bleEngine)
+                }
             }
         }
         remoteCommandPoller.start()

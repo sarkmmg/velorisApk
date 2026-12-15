@@ -411,6 +411,7 @@ class SecurePrefsRepository(context: Context) {
             "frunk",
             "trunk",
             "port",
+            "remote_start",
             "windows",
             "hazards",
             "lights",

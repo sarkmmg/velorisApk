@@ -72,6 +72,7 @@ import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.ChargePortIcon
 import com.teslakey.companion.ui.components.CommandConfirmationBadge
 import com.teslakey.companion.ui.components.FrunkIcon
+import com.teslakey.companion.ui.components.RemoteStartIcon
 import com.teslakey.companion.ui.components.TeslaGridIconTile
 import com.teslakey.companion.ui.components.TeslaHeroVehicleCard
 import com.teslakey.companion.ui.components.TeslaVehicleSchematicCard
@@ -110,6 +111,7 @@ fun VehicleOverviewScreen(
     lastUpdatedEpochMs: Long?,
     confirmationState: CommandConfirmationState?,
     headlightsLit: Boolean,
+    remoteStartActive: Boolean = false,
     passivePhoneKeyEnabled: Boolean,
     quickControlsOrder: List<String> = SecurePrefsRepository.DEFAULT_QUICK_CONTROLS_ORDER,
     lastError: String?,
@@ -125,6 +127,7 @@ fun VehicleOverviewScreen(
     onUnlockWithBiometric: () -> Unit,
     onTrunkWithBiometric: () -> Unit,
     onFrunkWithBiometric: () -> Unit,
+    onRemoteStartWithBiometric: () -> Unit = {},
     onWakeVehicle: () -> Unit,
     onExecuteBleCommand: (String, Map<String, String>) -> Unit,
     onTogglePassivePhoneKey: (Boolean) -> Unit,
@@ -212,6 +215,29 @@ fun VehicleOverviewScreen(
             confirmationState = confirmationState,
             onOpenCharging = onOpenCharging
         )
+
+        if (remoteStartActive) {
+            Surface(
+                color = EmeraldNominal.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RemoteStartIcon(tint = EmeraldNominal, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = stringResource(R.string.remote_start_active_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                }
+            }
+        }
 
         // Single-Slot Priority Alert Banner: Drive Safety Alert takes priority over Low Battery
         if (showDriveSafetyAlert) {
@@ -306,6 +332,7 @@ fun VehicleOverviewScreen(
                 "frunk" -> FrunkIcon(tint = tint, modifier = Modifier.size(iconSize))
                 "trunk" -> TrunkIcon(tint = tint, closedMode = false, modifier = Modifier.size(iconSize))
                 "port" -> ChargePortIcon(tint = tint, modifier = Modifier.size(iconSize))
+                "remote_start" -> RemoteStartIcon(tint = tint, modifier = Modifier.size(iconSize))
                 "windows" -> WindowIcon(tint = tint, vented = vehicleSnapshot.areWindowsOpen == true, modifier = Modifier.size(iconSize))
                 "mirrors" -> Icon(Icons.Rounded.Flip, null, tint = tint, modifier = Modifier.size(iconSize))
                 "lights" -> Icon(Icons.Rounded.LightMode, null, tint = tint, modifier = Modifier.size(iconSize))
@@ -324,6 +351,7 @@ fun VehicleOverviewScreen(
             "frunk" -> stringResource(R.string.short_frunk)
             "trunk" -> stringResource(R.string.short_trunk)
             "port" -> stringResource(R.string.short_port)
+            "remote_start" -> stringResource(R.string.short_remote_start)
             "windows" -> stringResource(R.string.short_vent)
             "mirrors" -> stringResource(R.string.short_mirrors)
             "lights" -> stringResource(R.string.short_flash)
@@ -340,6 +368,7 @@ fun VehicleOverviewScreen(
             "frunk" -> closureState.frunkOpen || telemetry?.frunkOpen == true
             "trunk" -> closureState.trunkOpen || telemetry?.trunkOpen == true
             "port" -> closureState.chargePortOpen || isCharging
+            "remote_start" -> remoteStartActive
             "windows" -> vehicleSnapshot.areWindowsOpen == true || (telemetry?.windowPositionPct ?: 0) > 0
             "mirrors" -> telemetry?.mirrorsFolded == true
             "lights" -> headlightsLit || telemetry?.headlightsOn == true
@@ -351,7 +380,7 @@ fun VehicleOverviewScreen(
         }
 
         fun activeAccent(id: String): Color = when (id) {
-            "climate", "wake" -> EmeraldNominal
+            "climate", "wake", "remote_start" -> EmeraldNominal
             "port" -> if (isCharging) EmeraldNominal else TeslaCrimson
             "mirrors" -> S3xyCyan
             "hazards", "fog_lights" -> AmberWarning
@@ -366,6 +395,7 @@ fun VehicleOverviewScreen(
                 "frunk" -> onFrunkWithBiometric()
                 "trunk" -> if (closureState.trunkOpen) onExecuteBleCommand("trunk-close", emptyMap()) else onTrunkWithBiometric()
                 "port" -> onExecuteBleCommand(if (closureState.chargePortOpen) "charge-port-close" else "charge-port-open", emptyMap())
+                "remote_start" -> onRemoteStartWithBiometric()
                 "windows" -> onExecuteBleCommand(if (vehicleSnapshot.areWindowsOpen == true) "windows-close" else "windows-vent", emptyMap())
                 "mirrors" -> onExecuteBleCommand(if (telemetry?.mirrorsFolded == true) "mirrors-unfold" else "mirrors-fold", emptyMap())
                 "lights" -> onExecuteBleCommand("flash-lights", emptyMap())

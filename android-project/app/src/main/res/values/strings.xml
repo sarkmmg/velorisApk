@@ -378,4 +378,23 @@
     <string name="vin_scanner_subhint">Supports barcodes &amp; text · Tap screen to focus</string>
     <string name="vin_scanner_torch">Toggle flashlight</string>
     <string name="vin_scanner_camera_permission_needed">Camera permission is needed to scan your vehicle\'s VIN code.</string>
+
+    <!-- Remote Start (Keyless Driving) & Home Screen Widget -->
+    <string name="short_remote_start">Start</string>
+    <string name="remote_start_car">Start Car</string>
+    <string name="remote_start_active_notice">Keyless driving enabled for 2 minutes</string>
+    <string name="widget_name">S3XY Drive Vehicle</string>
+    <string name="widget_description">Quick Tesla BLE status, lock, climate, charging, frunk &amp; remote start widget.</string>
+    <string name="widget_not_configured">Tap to pair vehicle</string>
+    <string name="widget_ble_off">BLE Off</string>
+    <string name="widget_refreshing">Syncing…</string>
+    <string name="widget_sending_command">Sending…</string>
+    <string name="widget_never_updated">Tap to sync</string>
+    <string name="widget_just_now">just now</string>
+    <string name="widget_ago_s">%1$ds ago</string>
+    <string name="widget_ago_ms">%1$d:%2$02d ago</string>
+    <string name="widget_ago_hms">%1$d:%2$02d:%3$02d ago</string>
+    <string name="widget_remote_start_ready">Ready to drive (2 min)</string>
+    <string name="widget_cmd_failed">BLE command failed</string>
+    <string name="widget_no_vehicle_toast">Open S3XY Drive to pair your Tesla first.</string>
 </resources>
