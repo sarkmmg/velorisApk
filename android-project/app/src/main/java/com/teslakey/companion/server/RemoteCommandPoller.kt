@@ -100,7 +100,7 @@ class RemoteCommandPoller(
                     vin = cleanVin,
                     commandId = cmd.id,
                     errorMessage = "BLE is turned off in S3XY Drive",
-                    failedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis()
                 )
                 continue
             }
@@ -126,7 +126,7 @@ class RemoteCommandPoller(
                     vin = cleanVin,
                     commandId = cmd.id,
                     errorMessage = errorReason,
-                    failedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis()
                 )
             }
         }
