@@ -511,5 +511,95 @@ test('buildRtdbJsonUrl appends ?auth={idToken} only when a Firebase Auth ID toke
   );
 });
 
+test('Web Preview rtdbClient never performs live network PUT/PATCH/DELETE calls to Firebase', async () => {
+  const rtdb = await import('./rtdbClient');
+  let fetchCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('Web Preview must never send live network requests to Firebase RTDB');
+  }) as typeof fetch;
+
+  try {
+    const profileRes = await rtdb.syncRtdbProfile('sarkmmg', 'sarkmmg@gmail.com');
+    assert.equal(profileRes.ok, true);
+    assert.equal(profileRes.note, 'local-preview');
+
+    const telemetryRes = await rtdb.syncRtdbVehicleTelemetry('sarkmmg', '5YJYGDEF1LF009721', {
+      vin: '5YJYGDEF1LF009721',
+      battery: 67,
+      rangeKm: 246,
+      odometerKm: 28410,
+      insideTemp: 22.5,
+      outsideTemp: 2.0,
+      targetTemp: 22.0,
+      climateOn: true,
+      locked: false,
+      sentry: false,
+      frunkOpen: false,
+      trunkOpen: false,
+      chargePortOpen: false,
+      windowsOpen: false,
+      gear: 'P',
+      speed: 0,
+      charging: {
+        state: 'Disconnected',
+        powerKw: 0,
+        minutesToFull: null,
+        limit: 80,
+        voltage: null,
+        currentA: null,
+        addedKwh: null,
+      },
+      tires: { fl: 2.9, fr: 2.9, rl: 2.9, rr: 2.9 },
+      software: '2025.2.6',
+      asleep: false,
+      updatedAt: Date.now(),
+    });
+    assert.equal(telemetryRes.ok, true);
+    assert.equal(telemetryRes.method, 'PATCH');
+
+    const guestDel = await rtdb.deleteRtdbGuestNamespace('guest_test123');
+    assert.equal(guestDel.ok, true);
+    assert.equal(guestDel.method, 'DELETE');
+
+    const nonGuestDel = await rtdb.deleteRtdbGuestNamespace('sarkmmg');
+    assert.equal(nonGuestDel.ok, false);
+
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('mapTeslemetryToFirebase prefers usable_battery_level and floors fractional battery levels to match Tesla UI', () => {
+  const res = mapTeslemetryToFirebase(
+    {
+      response: {
+        state: 'online',
+        charge_state: {
+          battery_level: 24,
+          usable_battery_level: 23,
+        },
+      },
+    },
+    1733400000000
+  );
+  assert.equal(res.payload?.battery, 23);
+
+  const fractional = mapTeslemetryToFirebase(
+    {
+      response: {
+        state: 'online',
+        charge_state: {
+          battery_level: 23.9,
+        },
+      },
+    },
+    1733400000000
+  );
+  assert.equal(fractional.payload?.battery, 23);
+});
+
 
 

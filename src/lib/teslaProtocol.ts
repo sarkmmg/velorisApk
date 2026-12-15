@@ -999,10 +999,22 @@ export function mapTeslemetryToFirebase(
   const outsideTemp = typeof climate.outside_temp === 'number' ? climate.outside_temp : 0;
   const carVersion = typeof vState.car_version === 'string' ? vState.car_version : 'unknown';
 
+  const rawBatteryLevel =
+    typeof charge.battery_level === 'number' ? Math.floor(charge.battery_level) : null;
+  const usableBatteryLevel =
+    typeof charge.usable_battery_level === 'number'
+      ? Math.floor(charge.usable_battery_level)
+      : null;
+  const battery =
+    usableBatteryLevel !== null &&
+    (usableBatteryLevel > 0 || rawBatteryLevel === null || rawBatteryLevel <= 2)
+      ? usableBatteryLevel
+      : (rawBatteryLevel ?? 0);
+
   return {
     isAsleep: false,
     payload: {
-      battery: typeof charge.battery_level === 'number' ? Math.round(charge.battery_level) : 0,
+      battery,
       rangeKm: Math.round(rangeMiles * MILES_TO_KM),
       odometerKm: Math.round(odometerMiles * MILES_TO_KM),
       charging: {

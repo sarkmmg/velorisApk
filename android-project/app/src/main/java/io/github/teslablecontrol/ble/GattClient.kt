@@ -163,7 +163,8 @@ internal class GattClient(
             val fromVehicle = resolvedService.getCharacteristic(FROM_VEHICLE)
                 ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "vehicle read characteristic missing")
             subscribe(g, fromVehicle)
-            g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+            // Use BALANCED priority so Android shares the BLE radio smoothly with the official Tesla app's Phone Key
+            g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
             delay(100L)
         } catch (e: TimeoutCancellationException) {
             close()

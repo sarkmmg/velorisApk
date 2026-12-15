@@ -2,7 +2,6 @@ package com.teslakey.companion.server
 
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
-import com.teslakey.companion.data.MediaHistoryRecord
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.TrustedDeviceRecord
 import com.teslakey.companion.telemetry.TelemetryMapper
@@ -10,7 +9,6 @@ import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -74,18 +72,21 @@ data class PendingVehicleCommand(
     val createdAt: Long
 )
 
-@Serializable
-private data class RtdbVehicleCommandBody(
-    val command: String,
-    val deviceId: String,
-    val createdAt: Long,
-    val status: String = "sent"
+data class ParsedVehicleCommands(
+    val pendingFresh: List<PendingVehicleCommand>,
+    val staleOrExpiredIds: List<String>
+)
+
+data class ResolvedRemoteBleCommand(
+    val commandId: String,
+    val args: Map<String, String> = emptyMap()
 )
 
 @Serializable
-private data class RtdbCommandExecutedPatchBody(
-    val status: String = "executed",
-    val executedAt: Long
+private data class RtdbCommandErrorPatchBody(
+    val status: String = "error",
+    val error: String,
+    val updatedAt: Long
 )
 
 @Serializable
@@ -98,11 +99,16 @@ private data class RtdbPairIndexBody(
 /**
  * Direct Firebase Realtime Database REST client for S3XY Drive.
  *
- * Base URL: https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia
- * - Account-wide data: /teslamedia/{userKey}/{profile, settings, history, account/pairCode, devices/{deviceId}}
- * - Per-VIN isolation: /teslamedia/{userKey}/vehicles/{VIN}/{telemetry, settings, commands}
- * - Deterministic 6-digit pair index: /teslamedia/_pairIndex/{pairCode}
- * - Global admin config: /teslamedia/_globalConfig/defaultTheme
+ * Clean strict schema under Base URL: https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia
+ * - /teslamedia/_globalConfig/defaultTheme
+ * - /teslamedia/_pairIndex/{6-digit-code} -> { userKey, email, updatedAt }
+ * - /teslamedia/{userKey}/account/pairCode
+ * - /teslamedia/{userKey}/profile -> { userKey, email, updatedAt }
+ * - /teslamedia/{userKey}/settings -> { language, theme, quickControlsOrder, updatedAt }
+ * - /teslamedia/{userKey}/devices/{deviceId} -> { deviceId, label, trusted, lastSeen }
+ * - /teslamedia/{userKey}/vehicles/{VIN}/settings -> { model, paintColor, tpmsMinBar, updatedAt }
+ * - /teslamedia/{userKey}/vehicles/{VIN}/telemetry -> real BLE telemetry via PATCH only
+ * - /teslamedia/{userKey}/vehicles/{VIN}/commands -> temporary remote command queue (deleted after execution/expiry)
  */
 class TeslaMediaServerClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -271,11 +277,13 @@ class TeslaMediaServerClient(
         patchJson("${encodeSegment(userKey)}/settings", body)
     }
 
-    suspend fun syncHistory(userKey: String, items: List<MediaHistoryRecord>): RtdbWriteResult =
-        withContext(Dispatchers.IO) {
-            val body = json.encodeToString(ListSerializer(MediaHistoryRecord.serializer()), items)
-            putJson("${encodeSegment(userKey)}/history", body)
+    suspend fun deleteGuestNamespace(guestUserKey: String): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = guestUserKey.trim()
+        if (!cleanKey.startsWith("guest_") || cleanKey.length <= "guest_".length) {
+            return@withContext RtdbWriteResult.Error("Refusing to delete non-guest namespace")
         }
+        deletePath(encodeSegment(cleanKey))
+    }
 
     suspend fun registerTrustedDevice(userKey: String, device: TrustedDeviceRecord): RtdbWriteResult =
         withContext(Dispatchers.IO) {
@@ -308,9 +316,16 @@ class TeslaMediaServerClient(
         vin: String,
         payload: VehicleTelemetryPayload
     ): RtdbWriteResult = withContext(Dispatchers.IO) {
-        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin).ifEmpty { "DEFAULT_VEHICLE" }
-        val bodyJson = TelemetryMapper.encodePayloadJson(payload.copy(vin = cleanVin))
-        putJson("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/telemetry", bodyJson)
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext RtdbWriteResult.Error("Blocked telemetry upload without a valid live VIN")
+        }
+        if (TelemetryMapper.isPlaceholderTelemetry(payload)) {
+            return@withContext RtdbWriteResult.Error("Blocked default/placeholder telemetry upload")
+        }
+        val bodyJson = TelemetryMapper.encodeCleanRtdbTelemetryPatchJson(payload, cleanVin)
+        patchJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/telemetry", bodyJson)
     }
 
     suspend fun syncVehicleSettings(
@@ -320,7 +335,11 @@ class TeslaMediaServerClient(
         paintColor: String,
         tpmsMinBar: Double
     ): RtdbWriteResult = withContext(Dispatchers.IO) {
-        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin).ifEmpty { "DEFAULT_VEHICLE" }
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext RtdbWriteResult.Error("Blocked vehicle settings sync without a valid live VIN")
+        }
         val body = json.encodeToString(
             RtdbVehicleSettingsBody.serializer(),
             RtdbVehicleSettingsBody(
@@ -330,44 +349,47 @@ class TeslaMediaServerClient(
                 updatedAt = System.currentTimeMillis()
             )
         )
-        putJson("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/settings", body)
+        putJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/settings", body)
     }
 
-    suspend fun pushVehicleCommand(
+    suspend fun fetchVehicleCommands(
         userKey: String,
         vin: String,
-        command: String,
-        deviceId: String
-    ): RtdbWriteResult = withContext(Dispatchers.IO) {
-        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin).ifEmpty { "DEFAULT_VEHICLE" }
-        val cmdId = "cmd_${System.currentTimeMillis()}"
-        val body = json.encodeToString(
-            RtdbVehicleCommandBody.serializer(),
-            RtdbVehicleCommandBody(
-                command = command,
-                deviceId = deviceId,
-                createdAt = System.currentTimeMillis()
-            )
-        )
-        putJson("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/commands/$cmdId", body)
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): ParsedVehicleCommands = withContext(Dispatchers.IO) {
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (userKey.isBlank() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext ParsedVehicleCommands(emptyList(), emptyList())
+        }
+        val raw = getRaw("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/commands")
+        parseVehicleCommandsJson(raw, nowEpochMs = nowEpochMs)
     }
 
     suspend fun fetchPendingVehicleCommands(
         userKey: String,
         vin: String,
         nowEpochMs: Long = System.currentTimeMillis()
-    ): List<PendingVehicleCommand> = withContext(Dispatchers.IO) {
+    ): List<PendingVehicleCommand> = fetchVehicleCommands(userKey, vin, nowEpochMs).pendingFresh
+
+    suspend fun deleteVehicleCommand(
+        userKey: String,
+        vin: String,
+        commandId: String
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
         val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
-        if (userKey.isBlank() || cleanVin.isEmpty()) return@withContext emptyList()
-        val raw = getRaw("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/commands")
-        parsePendingCommandsJson(raw, nowEpochMs = nowEpochMs)
+        val cleanCmdId = commandId.trim()
+        if (userKey.isBlank() || cleanVin.isEmpty() || cleanCmdId.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing command path parameters")
+        }
+        deletePath("${encodeSegment(userKey)}/vehicles/${encodeSegment(cleanVin)}/commands/${encodeSegment(cleanCmdId)}")
     }
 
-    suspend fun markVehicleCommandExecuted(
+    suspend fun markVehicleCommandError(
         userKey: String,
         vin: String,
         commandId: String,
-        executedAt: Long = System.currentTimeMillis()
+        errorMessage: String,
+        updatedAt: Long = System.currentTimeMillis()
     ): RtdbWriteResult = withContext(Dispatchers.IO) {
         val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
         val cleanCmdId = commandId.trim()
@@ -375,10 +397,11 @@ class TeslaMediaServerClient(
             return@withContext RtdbWriteResult.Error("Missing command path parameters")
         }
         val body = json.encodeToString(
-            RtdbCommandExecutedPatchBody.serializer(),
-            RtdbCommandExecutedPatchBody(
-                status = "executed",
-                executedAt = executedAt
+            RtdbCommandErrorPatchBody.serializer(),
+            RtdbCommandErrorPatchBody(
+                status = "error",
+                error = errorMessage.take(200),
+                updatedAt = updatedAt
             )
         )
         patchJson(
@@ -465,37 +488,98 @@ class TeslaMediaServerClient(
     companion object {
         const val SERVER_BASE = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL
         const val RTDB_BASE_URL = SecurePrefsRepository.RTDB_BASE_URL
-        const val PENDING_COMMAND_MAX_AGE_MS = 30_000L
+        const val PENDING_COMMAND_MAX_AGE_MS = 60_000L
         private const val MAX_FUTURE_CLOCK_SKEW_MS = 60_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val SIX_DIGIT_CODE_REGEX = Regex("^\\d{6}$")
         private val parserJson = Json { ignoreUnknownKeys = true }
 
+        fun parseVehicleCommandsJson(
+            rawJson: String?,
+            nowEpochMs: Long = System.currentTimeMillis(),
+            maxAgeMs: Long = PENDING_COMMAND_MAX_AGE_MS
+        ): ParsedVehicleCommands {
+            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") {
+                return ParsedVehicleCommands(emptyList(), emptyList())
+            }
+            val rootObj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return ParsedVehicleCommands(emptyList(), emptyList())
+
+            val pendingFresh = mutableListOf<PendingVehicleCommand>()
+            val staleOrExpiredIds = mutableListOf<String>()
+
+            for ((entryKey, element) in rootObj.entries) {
+                val obj = runCatching { element.jsonObject }.getOrNull()
+                if (obj == null) {
+                    staleOrExpiredIds += entryKey
+                    continue
+                }
+                val status = obj["status"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val command = obj["command"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L
+                val updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: createdAt
+                val ageMs = if (createdAt > 0L) nowEpochMs - createdAt else Long.MAX_VALUE
+
+                if (status.equals("pending", ignoreCase = true)) {
+                    if (command.isEmpty() || createdAt <= 0L || ageMs > maxAgeMs) {
+                        staleOrExpiredIds += entryKey
+                    } else if (ageMs >= -MAX_FUTURE_CLOCK_SKEW_MS) {
+                        pendingFresh += PendingVehicleCommand(
+                            id = entryKey,
+                            command = command,
+                            status = status,
+                            createdAt = createdAt
+                        )
+                    }
+                } else {
+                    // Clean up completed, legacy "sent", or aged-out "error" entries (> 60s)
+                    val finishedAgeMs = if (updatedAt > 0L) nowEpochMs - updatedAt else Long.MAX_VALUE
+                    if (status.equals("executed", ignoreCase = true) ||
+                        status.equals("sent", ignoreCase = true) ||
+                        finishedAgeMs > maxAgeMs
+                    ) {
+                        staleOrExpiredIds += entryKey
+                    }
+                }
+            }
+
+            return ParsedVehicleCommands(
+                pendingFresh = pendingFresh.sortedBy { it.createdAt },
+                staleOrExpiredIds = staleOrExpiredIds
+            )
+        }
+
         fun parsePendingCommandsJson(
             rawJson: String?,
             nowEpochMs: Long = System.currentTimeMillis(),
             maxAgeMs: Long = PENDING_COMMAND_MAX_AGE_MS
-        ): List<PendingVehicleCommand> {
-            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return emptyList()
-            val rootObj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
-                ?: return emptyList()
-            return rootObj.entries.mapNotNull { (entryKey, element) ->
-                val obj = runCatching { element.jsonObject }.getOrNull() ?: return@mapNotNull null
-                val status = obj["status"]?.jsonPrimitive?.content?.trim().orEmpty()
-                if (!status.equals("pending", ignoreCase = true)) return@mapNotNull null
-                val command = obj["command"]?.jsonPrimitive?.content?.trim().orEmpty()
-                if (command.isEmpty()) return@mapNotNull null
-                val createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
-                if (createdAt <= 0L) return@mapNotNull null
-                val ageMs = nowEpochMs - createdAt
-                if (ageMs > maxAgeMs || ageMs < -MAX_FUTURE_CLOCK_SKEW_MS) return@mapNotNull null
-                PendingVehicleCommand(
-                    id = entryKey,
-                    command = command,
-                    status = status,
-                    createdAt = createdAt
-                )
-            }.sortedBy { it.createdAt }
+        ): List<PendingVehicleCommand> = parseVehicleCommandsJson(rawJson, nowEpochMs, maxAgeMs).pendingFresh
+
+        fun resolveRemoteBleCommand(
+            remoteCommand: String,
+            isLocked: Boolean,
+            isClimateOn: Boolean,
+            isTrunkOpen: Boolean,
+            isChargePortOpen: Boolean,
+            isSentryOn: Boolean = false
+        ): ResolvedRemoteBleCommand? = when (remoteCommand.trim().lowercase(java.util.Locale.US)) {
+            "toggle_lock" -> ResolvedRemoteBleCommand(if (isLocked) "unlock" else "lock")
+            "lock" -> ResolvedRemoteBleCommand("lock")
+            "unlock" -> ResolvedRemoteBleCommand("unlock")
+            "toggle_climate" -> ResolvedRemoteBleCommand(if (isClimateOn) "climate-off" else "climate-on")
+            "climate_on" -> ResolvedRemoteBleCommand("climate-on")
+            "climate_off" -> ResolvedRemoteBleCommand("climate-off")
+            "open_frunk" -> ResolvedRemoteBleCommand("frunk-open")
+            "toggle_trunk" -> ResolvedRemoteBleCommand(if (isTrunkOpen) "trunk-close" else "trunk-open")
+            "toggle_charge_port" -> ResolvedRemoteBleCommand(if (isChargePortOpen) "charge-port-close" else "charge-port-open")
+            "toggle_sentry" -> ResolvedRemoteBleCommand(
+                commandId = "sentry-mode",
+                args = mapOf("STATE" to if (isSentryOn) "off" else "on")
+            )
+            "wake" -> ResolvedRemoteBleCommand("wake")
+            "flash_lights" -> ResolvedRemoteBleCommand("flash-lights")
+            "honk" -> ResolvedRemoteBleCommand("honk")
+            else -> null
         }
 
         fun resolveRemoteBleCommandId(
@@ -503,17 +587,16 @@ class TeslaMediaServerClient(
             isLocked: Boolean,
             isClimateOn: Boolean,
             isTrunkOpen: Boolean,
-            isChargePortOpen: Boolean
-        ): String? = when (remoteCommand.trim().lowercase(java.util.Locale.US)) {
-            "toggle_lock" -> if (isLocked) "unlock" else "lock"
-            "lock" -> "lock"
-            "unlock" -> "unlock"
-            "toggle_climate" -> if (isClimateOn) "climate-off" else "climate-on"
-            "open_frunk" -> "frunk-open"
-            "toggle_trunk" -> if (isTrunkOpen) "trunk-close" else "trunk-open"
-            "toggle_charge_port" -> if (isChargePortOpen) "charge-port-close" else "charge-port-open"
-            else -> null
-        }
+            isChargePortOpen: Boolean,
+            isSentryOn: Boolean = false
+        ): String? = resolveRemoteBleCommand(
+            remoteCommand = remoteCommand,
+            isLocked = isLocked,
+            isClimateOn = isClimateOn,
+            isTrunkOpen = isTrunkOpen,
+            isChargePortOpen = isChargePortOpen,
+            isSentryOn = isSentryOn
+        )?.commandId
 
         /**
          * Resolves the current Firebase Auth ID token (`FirebaseAuth.getInstance().currentUser.getIdToken(...)`)

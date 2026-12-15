@@ -137,8 +137,8 @@
     <string name="charge_schedule_cancel">გაუქმება</string>
     <string name="honk_horn">სიგნალი</string>
     <string name="flash_lights">ფარები</string>
-    <string name="passive_mode_title">ავტომატური გაღება / ჩაკეტვა</string>
-    <string name="passive_mode_desc">მიახლოებისას გაიღება (&gt;= -66 dBm) და დაშორებისას ჩაიკეტება (&lt;= -84 dBm)</string>
+    <string name="passive_mode_title">პასიური გასაღები (ჩუმი გაღება)</string>
+    <string name="passive_mode_desc">ინარჩუნებს BLE გასაღებს ფონში — მიახლოებისას სარკეები და სიგნალი არ ჩაირთვება, კარი გაიღება ჩუმად სახელურის მოწევისას</string>
     <string name="require_biometric_title">ტელეფონის PIN/ბიომეტრია გაღებაზე</string>
     <string name="biometric_unlock_title">დაადასტურეთ ბრძანება</string>
     <string name="biometric_unlock_subtitle">საჭიროა ბიომეტრიული ან მოწყობილობის პაროლით დადასტურება</string>
@@ -355,9 +355,13 @@
     <string name="update_check_failed_with_reason">განახლების შემოწმება ვერ მოხერხდა. შეამოწმეთ ინტერნეტი (%1$s).</string>
     <string name="update_download_failed">გადმოწერა ვერ მოხერხდა. სცადეთ ხელახლა.</string>
 
-    <!-- BLE აღდგენა და დავიწყება -->
+    <!-- BLE აღდგენა, გათიშვის ღილაკი და გასაღების სახელი -->
     <string name="ble_remembered_vehicle_title">დამახსოვრებული BLE მანქანა</string>
     <string name="ble_reconnect_button">🔄 ხელახლა დაკავშირება</string>
     <string name="ble_forget_reset_button">🗑️ დავიწყება (Reset BLE)</string>
     <string name="ble_connecting_progress">უკავშირდება…</string>
+    <string name="ble_power_turn_off">BLE-ს სრულად გათიშვა აპში</string>
+    <string name="ble_power_turn_on">BLE-ს ჩართვა აპში</string>
+    <string name="ble_disabled_banner">BLE გათიშულია აპლიკაციაში — ჩასართავად დააჭირეთ აქ ან ზედა ღილაკს</string>
+    <string name="ble_key_rename_tip">შენიშვნა: Tesla BLE გასაღებს ყოველთვის ამატებს როგორც „Unknown Device“. მანქანის ეკრანზე (Controls → Locks → ✏️) ერთხელ შეგიძლიათ გადაარქვათ „S3XY Drive“.</string>
 </resources>

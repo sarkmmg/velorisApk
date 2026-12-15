@@ -751,6 +751,21 @@ private fun KeyEnrollmentCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Surface(
+                color = SurfaceElevated,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.ble_key_rename_tip),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
     }
 }

@@ -60,6 +60,7 @@ class TeslaBleForegroundService : Service() {
         }
 
         registerScreenOnReceiver()
+        (applicationContext as? TeslaMediaApplication)?.container?.remoteCommandPoller?.start()
         startBackgroundPollLoop()
     }
 
@@ -68,6 +69,7 @@ class TeslaBleForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        (applicationContext as? TeslaMediaApplication)?.container?.remoteCommandPoller?.start()
         return START_STICKY
     }
 
@@ -86,6 +88,9 @@ class TeslaBleForegroundService : Service() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action == Intent.ACTION_SCREEN_ON) {
                     val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
+                    if (!container.bleEngine.bleEnabled.value) return
+                    val cfg = container.prefsRepository.loadBridgeConfig()
+                    if (!cfg.passivePhoneKeyEnabled) return
                     serviceScope.launch {
                         container.bleEngine.pollSilentlyIfConnected()
                         container.uploader.flushIfPending()
@@ -111,8 +116,10 @@ class TeslaBleForegroundService : Service() {
             val container = (applicationContext as? TeslaMediaApplication)?.container ?: return@launch
             while (isActive) {
                 delay(BACKGROUND_POLL_INTERVAL_MS)
-                container.bleEngine.pollSilentlyIfConnected()
-                container.uploader.flushIfPending()
+                if (container.bleEngine.bleEnabled.value && container.prefsRepository.loadBridgeConfig().passivePhoneKeyEnabled) {
+                    container.bleEngine.pollSilentlyIfConnected()
+                    container.uploader.flushIfPending()
+                }
             }
         }
     }

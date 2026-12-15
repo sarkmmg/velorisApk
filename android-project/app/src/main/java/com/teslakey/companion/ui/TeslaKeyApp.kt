@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
@@ -154,6 +155,8 @@ fun TeslaKeyApp(
     hasRequiredPermissions: Boolean,
     hasCameraPermission: Boolean,
     isBluetoothEnabled: Boolean,
+    bleEnabled: Boolean = true,
+    onToggleBleEnabled: (Boolean) -> Unit = {},
     isLocationRequiredAndOff: Boolean,
     connectionState: BleConnectionState,
     discoveredCars: List<DiscoveredTesla>,
@@ -641,7 +644,7 @@ fun TeslaKeyApp(
                                 },
                                 actions = {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(end = 10.dp)
                                     ) {
@@ -650,7 +653,7 @@ fun TeslaKeyApp(
                                             shape = RoundedCornerShape(10.dp),
                                             border = BorderStroke(1.dp, HairlineBorder),
                                             modifier = Modifier
-                                                .size(34.dp)
+                                                .size(32.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable { onSelectDestination(TeslaKeyDestination.QR_PAIR) }
                                         ) {
@@ -659,30 +662,34 @@ fun TeslaKeyApp(
                                                     imageVector = Icons.Rounded.QrCode2,
                                                     contentDescription = stringResource(R.string.nav_qr_pair),
                                                     tint = S3xyCyan,
-                                                    modifier = Modifier.size(16.dp)
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                         }
                                         if (isVehicleConfirmed) {
-                                            val isBtConnectedReady = isBluetoothEnabled &&
+                                            val isBtConnectedReady = bleEnabled &&
+                                                isBluetoothEnabled &&
                                                 connectionState == BleConnectionState.CONNECTED &&
                                                 sessionReady
-                                            val isBtConnecting = isBluetoothEnabled && (
+                                            val isBtConnecting = bleEnabled && isBluetoothEnabled && (
                                                 connectionState == BleConnectionState.CONNECTING ||
                                                 connectionState == BleConnectionState.SCANNING ||
                                                 (connectionState == BleConnectionState.CONNECTED && !sessionReady)
                                             )
                                             val btTint = when {
+                                                !bleEnabled -> TextSecondary.copy(alpha = 0.55f)
                                                 isBtConnectedReady -> EmeraldNominal
                                                 isBtConnecting -> AmberWarning
                                                 else -> TeslaCrimson
                                             }
                                             val btContainerColor = when {
+                                                !bleEnabled -> SurfaceCard
                                                 isBtConnectedReady -> EmeraldNominal.copy(alpha = 0.14f)
                                                 isBtConnecting -> AmberWarning.copy(alpha = 0.14f)
                                                 else -> TeslaCrimson.copy(alpha = 0.16f)
                                             }
                                             val btBorderColor = when {
+                                                !bleEnabled -> HairlineBorder
                                                 isBtConnectedReady -> EmeraldNominal.copy(alpha = 0.50f)
                                                 isBtConnecting -> AmberWarning.copy(alpha = 0.50f)
                                                 else -> TeslaCrimson.copy(alpha = 0.60f)
@@ -692,20 +699,20 @@ fun TeslaKeyApp(
                                                 shape = RoundedCornerShape(10.dp),
                                                 border = BorderStroke(1.dp, btBorderColor),
                                                 modifier = Modifier
-                                                    .size(34.dp)
+                                                    .size(32.dp)
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .clickable { onSelectDestination(TeslaKeyDestination.CONNECTION) }
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
                                                         imageVector = when {
-                                                            !isBluetoothEnabled -> Icons.Rounded.BluetoothDisabled
+                                                            !bleEnabled || !isBluetoothEnabled -> Icons.Rounded.BluetoothDisabled
                                                             connectionState == BleConnectionState.CONNECTED -> Icons.Rounded.BluetoothConnected
                                                             else -> Icons.Rounded.Bluetooth
                                                         },
                                                         contentDescription = stringResource(R.string.nav_connection),
                                                         tint = btTint,
-                                                        modifier = Modifier.size(16.dp)
+                                                        modifier = Modifier.size(15.dp)
                                                     )
                                                 }
                                             }
@@ -714,16 +721,16 @@ fun TeslaKeyApp(
                                                 shape = RoundedCornerShape(10.dp),
                                                 border = BorderStroke(1.dp, HairlineBorder),
                                                 modifier = Modifier
-                                                    .size(34.dp)
+                                                    .size(32.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = !isSyncingTelemetry) {
+                                                    .clickable(enabled = bleEnabled && !isSyncingTelemetry) {
                                                         onSyncTelemetryNow(true)
                                                     }
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
-                                                    if (isSyncingTelemetry) {
+                                                    if (isSyncingTelemetry && bleEnabled) {
                                                         CircularProgressIndicator(
-                                                            modifier = Modifier.size(15.dp),
+                                                            modifier = Modifier.size(14.dp),
                                                             strokeWidth = 1.8.dp,
                                                             color = EmeraldNominal
                                                         )
@@ -731,16 +738,86 @@ fun TeslaKeyApp(
                                                         Icon(
                                                             imageVector = Icons.Rounded.Refresh,
                                                             contentDescription = stringResource(R.string.poll_now),
-                                                            tint = TextPrimary,
-                                                            modifier = Modifier.size(16.dp)
+                                                            tint = if (bleEnabled) TextPrimary else TextSecondary.copy(alpha = 0.45f),
+                                                            modifier = Modifier.size(15.dp)
                                                         )
                                                     }
+                                                }
+                                            }
+                                        }
+                                        // Master In-App BLE Power Switch (completely turns off & disconnects BLE until re-enabled)
+                                        if (isVehicleConfirmed || !bleEnabled) {
+                                            val powerContainerColor = if (bleEnabled) {
+                                                SurfaceCard
+                                            } else {
+                                                TeslaCrimson.copy(alpha = 0.22f)
+                                            }
+                                            val powerBorderColor = if (bleEnabled) {
+                                                HairlineBorder
+                                            } else {
+                                                TeslaCrimson.copy(alpha = 0.85f)
+                                            }
+                                            val powerTint = if (bleEnabled) {
+                                                if (connectionState == BleConnectionState.CONNECTED) EmeraldNominal else TextPrimary
+                                            } else {
+                                                TeslaCrimson
+                                            }
+                                            Surface(
+                                                color = powerContainerColor,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, powerBorderColor),
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onToggleBleEnabled(!bleEnabled) }
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PowerSettingsNew,
+                                                        contentDescription = stringResource(
+                                                            if (bleEnabled) R.string.ble_power_turn_off else R.string.ble_power_turn_on
+                                                        ),
+                                                        tint = powerTint,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
                                                 }
                                             }
                                         }
                                     }
                                 }
                             )
+                            if (!bleEnabled) {
+                                Surface(
+                                    color = TeslaCrimson.copy(alpha = 0.16f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleBleEnabled(true) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PowerSettingsNew,
+                                            contentDescription = null,
+                                            tint = TeslaCrimson,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.ble_disabled_banner),
+                                            color = TextPrimary,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
                             HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f), thickness = 1.dp)
                         }
                     },

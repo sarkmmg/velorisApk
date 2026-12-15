@@ -166,6 +166,10 @@ export const BleKeyTab: React.FC<BleKeyTabProps> = ({
             </div>
           )}
 
+          <p className="rounded-lg border border-zinc-800 bg-[#0d0d10] px-2.5 py-2 text-[11px] leading-relaxed text-zinc-400">
+            {t.bleKeyRenameTip}
+          </p>
+
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"

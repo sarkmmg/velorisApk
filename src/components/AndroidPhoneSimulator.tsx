@@ -14,6 +14,7 @@ import {
   MapPin,
   Menu,
   Plus,
+  Power,
   QrCode,
   RefreshCw,
   Settings,
@@ -70,10 +71,12 @@ export interface AndroidPhoneSimulatorProps {
   onSetGlobalDefaultTheme: (theme: AppThemeMode) => void;
   onAddMediaHistory: (title: string, url: string) => void;
   bluetoothEnabled: boolean;
+  bleAppEnabled: boolean;
   permissionsGranted: boolean;
   showOnboarding: boolean;
   onCloseOnboarding: () => void;
   onToggleBluetooth: (enabled: boolean) => void;
+  onToggleBleAppEnabled: (enabled: boolean) => void;
   onGrantPermissions: () => void;
   bleConnected: boolean;
   bleScanning: boolean;
@@ -141,10 +144,12 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
   onSetGlobalDefaultTheme,
   onAddMediaHistory,
   bluetoothEnabled,
+  bleAppEnabled,
   permissionsGranted,
   showOnboarding,
   onCloseOnboarding,
   onToggleBluetooth,
+  onToggleBleAppEnabled,
   onGrantPermissions,
   bleConnected,
   bleScanning,
@@ -422,7 +427,9 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
             aria-label={t.navBleKey}
             data-testid="topbar-bluetooth-btn"
             data-bt-status={
-              !bluetoothEnabled
+              !bleAppEnabled
+                ? 'app_off'
+                : !bluetoothEnabled
                 ? 'off'
                 : bleConnected
                 ? 'connected'
@@ -431,14 +438,16 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
                 : 'disconnected'
             }
             className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
-              bluetoothEnabled && bleConnected
+              !bleAppEnabled
+                ? 'border-zinc-800 bg-[#121216] text-zinc-500'
+                : bluetoothEnabled && bleConnected
                 ? 'border-emerald-500/50 bg-emerald-950/35 text-emerald-400'
                 : bluetoothEnabled && bleScanning
                 ? 'border-amber-500/50 bg-amber-950/35 text-amber-400'
                 : 'border-red-500/60 bg-red-950/40 text-red-500'
             }`}
           >
-            {bluetoothEnabled ? (
+            {bleAppEnabled && bluetoothEnabled ? (
               <Bluetooth className="w-3.5 h-3.5" />
             ) : (
               <BluetoothOff className="w-3.5 h-3.5" />
@@ -448,13 +457,48 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
           <button
             type="button"
             onClick={onRefreshTelemetry}
+            disabled={!bleAppEnabled}
             aria-label="Refresh telemetry"
-            className="h-8 w-8 rounded-xl border border-zinc-800 bg-[#121216] flex items-center justify-center text-zinc-300 hover:border-zinc-600 transition-colors"
+            className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
+              bleAppEnabled
+                ? 'border-zinc-800 bg-[#121216] text-zinc-300 hover:border-zinc-600'
+                : 'border-zinc-800/70 bg-[#121216] text-zinc-600 cursor-not-allowed'
+            }`}
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleBleAppEnabled(!bleAppEnabled)}
+            aria-label={bleAppEnabled ? t.blePowerTurnOff : t.blePowerTurnOn}
+            title={bleAppEnabled ? t.blePowerTurnOff : t.blePowerTurnOn}
+            data-testid="topbar-ble-power-btn"
+            data-ble-enabled={bleAppEnabled ? 'true' : 'false'}
+            className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
+              bleAppEnabled
+                ? bleConnected
+                  ? 'border-zinc-800 bg-[#121216] text-emerald-400 hover:border-zinc-600'
+                  : 'border-zinc-800 bg-[#121216] text-zinc-200 hover:border-zinc-600'
+                : 'border-red-500/80 bg-red-950/50 text-red-400 hover:bg-red-950/70'
+            }`}
+          >
+            <Power className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
+
+      {!bleAppEnabled && (
+        <button
+          type="button"
+          onClick={() => onToggleBleAppEnabled(true)}
+          data-testid="ble-disabled-banner"
+          className="w-full px-3.5 py-2 bg-red-950/50 border-b border-red-500/40 flex items-center gap-2 text-left text-[11px] text-zinc-100 hover:bg-red-950/70 transition-colors shrink-0"
+        >
+          <Power className="w-3.5 h-3.5 text-red-400 shrink-0" />
+          <span className="leading-snug">{t.bleDisabledBanner}</span>
+        </button>
+      )}
 
       {/* Main Scrollable Screen Body */}
       <div ref={scrollBodyRef} className="flex-1 overflow-y-auto px-3.5 py-3.5 space-y-3.5">

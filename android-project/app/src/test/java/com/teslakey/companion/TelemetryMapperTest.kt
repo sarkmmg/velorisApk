@@ -92,4 +92,73 @@ class TelemetryMapperTest {
         assertTrue(TelemetryMapper.isVehicleAsleep("""{"state":"offline"}"""))
         assertFalse(TelemetryMapper.isVehicleAsleep("""{"response":{"state":"online"}}"""))
     }
+
+    @Test
+    fun `rejects placeholder simulator telemetry and fake VINs while encoding clean RTDB PATCH JSON`() {
+        val fakePayload = com.teslakey.companion.telemetry.VehicleTelemetryPayload(
+            vin = "5YJ3E1EA1NF000001",
+            battery = 41,
+            rangeKm = 149,
+            odometerKm = 28410,
+            updatedAt = 1733400000000L
+        )
+        assertTrue(TelemetryMapper.isPlaceholderTelemetry(fakePayload))
+        assertTrue(TelemetryMapper.isPlaceholderTelemetry(com.teslakey.companion.telemetry.VehicleTelemetryPayload()))
+
+        assertFalse(com.teslakey.companion.data.SecurePrefsRepository.isAllowedLiveVin("DEFAULT_VEHICLE"))
+        assertFalse(com.teslakey.companion.data.SecurePrefsRepository.isAllowedLiveVin("5YJ3E1EA1NF000001"))
+        assertFalse(com.teslakey.companion.data.SecurePrefsRepository.isAllowedLiveVin("5YJYGDEF1LF008001"))
+        assertTrue(com.teslakey.companion.data.SecurePrefsRepository.isAllowedLiveVin("5YJYGDEF1LF009721"))
+
+        val realPayload = com.teslakey.companion.telemetry.VehicleTelemetryPayload(
+            vin = "5YJYGDEF1LF009721",
+            battery = 67,
+            rangeKm = 246,
+            insideTemp = 22.5,
+            climateOn = true,
+            locked = false,
+            updatedAt = 1733400000000L
+        )
+        assertFalse(TelemetryMapper.isPlaceholderTelemetry(realPayload))
+        val patch = TelemetryMapper.encodeCleanRtdbTelemetryPatchJson(realPayload, "5YJYGDEF1LF009721")
+        assertTrue(patch.contains("\"battery\":67"))
+        assertTrue(patch.contains("\"rangeKm\":246"))
+        assertTrue(patch.contains("\"vin\":\"5YJYGDEF1LF009721\""))
+        assertFalse(patch.contains("\"software\""))
+        assertFalse(patch.contains("\"asleep\""))
+        assertFalse(patch.contains("\"odometerKm\":null"))
+    }
+
+    @Test
+    fun `prefers usable_battery_level over raw battery_level and floors fractional percentages`() {
+        val coldWeatherJson = """
+            {
+              "response": {
+                "vin": "5YJYGDEF1LF009721",
+                "state": "online",
+                "charge_state": {
+                  "battery_level": 24,
+                  "usable_battery_level": 23
+                }
+              }
+            }
+        """.trimIndent()
+        val payload = TelemetryMapper.mapToVehiclePayload(coldWeatherJson, nowEpochMs = 1733400000000L)
+        assertEquals(23, payload.battery)
+
+        val fractionalJson = """
+            {
+              "response": {
+                "vin": "5YJYGDEF1LF009721",
+                "state": "online",
+                "charge_state": {
+                  "battery_level": 23.8
+                }
+              }
+            }
+        """.trimIndent()
+        val fractionalPayload = TelemetryMapper.mapToVehiclePayload(fractionalJson, nowEpochMs = 1733400000000L)
+        assertEquals(23, fractionalPayload.battery)
+    }
 }
+

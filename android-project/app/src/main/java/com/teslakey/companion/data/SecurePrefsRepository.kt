@@ -91,6 +91,7 @@ class SecurePrefsRepository(context: Context) {
             .putString(KEY_VEHICLE_ID, config.vehicleId.trim())
             .putString(KEY_VIN, activeVin)
             .putBoolean(KEY_PASSIVE_PHONE_KEY, config.passivePhoneKeyEnabled)
+            .putBoolean(KEY_BLE_ENABLED, config.bleEnabled)
             .putBoolean(KEY_ENROLLED, config.isKeyEnrolled)
             .putBoolean(KEY_REQUIRE_BIOMETRIC, config.requireBiometricConfirmation)
             .putBoolean(KEY_UPLOAD_TELEMETRY, config.uploadTelemetryEnabled)
@@ -142,7 +143,8 @@ class SecurePrefsRepository(context: Context) {
         return BridgeConfig(
             vehicleId = prefs.getString(KEY_VEHICLE_ID, "") ?: "",
             vin = activeVin,
-            passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, true),
+            passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, false),
+            bleEnabled = prefs.getBoolean(KEY_BLE_ENABLED, true),
             isKeyEnrolled = prefs.getBoolean(KEY_ENROLLED, false),
             requireBiometricConfirmation = prefs.getBoolean(KEY_REQUIRE_BIOMETRIC, false),
             deviceId = deviceId,
@@ -350,6 +352,10 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_PASSIVE_PHONE_KEY, enabled).apply()
     }
 
+    fun setBleEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLE_ENABLED, enabled).apply()
+    }
+
     fun setOnboardingCompleted(done: Boolean) {
         prefs.edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
     }
@@ -447,6 +453,8 @@ class SecurePrefsRepository(context: Context) {
             return "$DEFAULT_SERVER_BASE_URL/?pairKey=$clean"
         }
 
+        fun guestUserKey(deviceId: String): String = deriveUserKey(null, deviceId)
+
         fun isAdminUserKey(userKey: String?): Boolean {
             return userKey?.trim()?.lowercase() == ADMIN_USER_KEY
         }
@@ -454,6 +462,27 @@ class SecurePrefsRepository(context: Context) {
         fun sanitizeVinKey(rawVin: String?): String {
             return rawVin?.trim()?.uppercase()?.replace(Regex("[^A-Z0-9]"), "")?.take(17).orEmpty()
         }
+
+        /**
+         * Returns true only for a valid 17-character live VIN (never empty, never DEFAULT_VEHICLE,
+         * and never known simulator/demo placeholder VINs like ...000001 / ...8001).
+         */
+        fun isAllowedLiveVin(rawVin: String?): Boolean {
+            val clean = sanitizeVinKey(rawVin)
+            if (clean.length != 17) return false
+            if (!LIVE_VIN_REGEX.matches(clean)) return false
+            if (clean in DEMO_PLACEHOLDER_VINS) return false
+            if (clean.endsWith("008001") || clean.endsWith("000001")) return false
+            return true
+        }
+
+        private val LIVE_VIN_REGEX = Regex("^[A-HJ-NPR-Z0-9]{17}$")
+        private val DEMO_PLACEHOLDER_VINS = setOf(
+            "5YJ3E1EA1NF000001",
+            "7SAYGDEE5PF123456",
+            "5YJYGDEE5PF008001",
+            "7SAYGDEE5PF008001"
+        )
 
         fun clampTpmsMinBar(raw: Double): Double {
             val clamped = raw.coerceIn(1.8, 3.5)
@@ -498,6 +527,7 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_VEHICLE_ID = "vehicle_id"
         private const val KEY_VIN = "vehicle_vin"
         private const val KEY_PASSIVE_PHONE_KEY = "passive_phone_key"
+        private const val KEY_BLE_ENABLED = "s3xy_ble_enabled"
         private const val KEY_ENROLLED = "key_enrolled"
         private const val KEY_REQUIRE_BIOMETRIC = "require_biometric"
         private const val KEY_DEVICE_ID = "teslamedia_device_id"
@@ -526,7 +556,8 @@ class SecurePrefsRepository(context: Context) {
 data class BridgeConfig(
     val vehicleId: String = "",
     val vin: String = "",
-    val passivePhoneKeyEnabled: Boolean = true,
+    val passivePhoneKeyEnabled: Boolean = false,
+    val bleEnabled: Boolean = true,
     val isKeyEnrolled: Boolean = false,
     val requireBiometricConfirmation: Boolean = false,
     val deviceId: String = "",

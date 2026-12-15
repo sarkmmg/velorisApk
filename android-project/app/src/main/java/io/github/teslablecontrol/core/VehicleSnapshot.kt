@@ -135,7 +135,16 @@ data class VehicleSnapshot(
             else -> null
         }
 
-    val batteryLevel: Int? get() = charge?.takeIf { it.hasBatteryLevel() }?.batteryLevel
+    /**
+     * Usable battery percentage matching Tesla's in-car touchscreen and official Tesla app.
+     * Raw `battery_level` includes temperature/buffer offset and is often 1%+ higher than `usable_battery_level`.
+     */
+    val batteryLevel: Int?
+        get() = charge?.takeIf {
+            it.hasUsableBatteryLevel() &&
+                (it.usableBatteryLevel > 0 || !it.hasBatteryLevel() || it.batteryLevel <= 2)
+        }?.usableBatteryLevel
+            ?: charge?.takeIf { it.hasBatteryLevel() }?.batteryLevel
     val chargeLimit: Int? get() = optimistic.chargeLimit ?: charge?.takeIf { it.hasChargeLimitSoc() }?.chargeLimitSoc
 
     /** Rated range in miles, as reported by the car. */

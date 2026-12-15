@@ -1,7 +1,11 @@
 package com.teslakey.companion.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -18,6 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.ConnectException
@@ -27,6 +32,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -257,6 +263,11 @@ class AppUpdater(
                 }
             }
 
+            if (!hasValidZipMagic(tempFile)) {
+                tempFile.delete()
+                return@withContext Result.failure(IllegalStateException("Downloaded file is not a valid APK archive"))
+            }
+
             if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
@@ -297,40 +308,227 @@ class AppUpdater(
     }
 
     /**
-     * Checks `canRequestPackageInstalls()`:
-     * - If not yet granted, opens `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` for this app and
-     *   returns [InstallLaunchResult.PermissionRequired].
-     * - If granted, launches the Android package installer via `FileProvider`.
+     * Validates APK ZIP integrity, package ID, version downgrade, and signing-certificate match
+     * against the currently installed S3XY Drive build. Returns `null` if valid or a clear error.
      */
-    fun installApk(context: Context, apkFile: File): InstallLaunchResult {
-        if (!apkFile.exists() || apkFile.length() <= 0L) {
-            return InstallLaunchResult.Failed("APK file not found")
+    private fun validateDownloadedApk(context: Context, apkFile: File): String? {
+        if (!apkFile.exists() || apkFile.length() < 1024L) {
+            return "APK ფაილი არ მოიძებნა ან არასრულია."
+        }
+        if (!hasValidZipMagic(apkFile)) {
+            return "ჩამოტვირთული ფაილი დაზიანებულია (არასწორი APK არქივი)."
+        }
+
+        val pm = context.packageManager
+        val archiveInfo = readArchivePackageInfo(pm, apkFile)
+            ?: return "APK ფაილის წაკითხვა ვერ მოხერხდა (დაზიანებული ან არასრული გადმოწერა)."
+
+        if (archiveInfo.packageName != context.packageName) {
+            return "პაკეტის სახელი არ ემთხვევა (${archiveInfo.packageName})."
+        }
+
+        val installedInfo = readInstalledPackageInfo(pm, context.packageName)
+        if (installedInfo != null) {
+            val archiveVersionCode = extractLongVersionCode(archiveInfo)
+            val installedVersionCode = extractLongVersionCode(installedInfo)
+            if (archiveVersionCode < installedVersionCode) {
+                return "ჩამოტვირთული ვერსია ($archiveVersionCode) უფრო ძველია ვიდრე დაყენებული ($installedVersionCode)."
+            }
+
+            val archiveSigners = extractSignerSha256Set(archiveInfo)
+            val installedSigners = extractSignerSha256Set(installedInfo)
+            if (archiveSigners.isNotEmpty() && installedSigners.isNotEmpty() && archiveSigners.intersect(installedSigners).isEmpty()) {
+                return "APK სხვა ხელმოწერითაა აწყობილი (Signature mismatch) — განახლებისთვის ჯერ წაშალეთ ძველი აპი და დააყენეთ ახალი APK, ხოლო მომავალი განახლებებისთვის GitHub Secrets-ში დაამატეთ მუდმივი KEYSTORE_BASE64."
+            }
+        }
+        return null
+    }
+
+    /**
+     * Validates the downloaded APK, verifies `canRequestPackageInstalls()`, and installs via
+     * Android's native [PackageInstaller.Session] (with `FileProvider` `ACTION_VIEW` fallback).
+     */
+    suspend fun installApk(context: Context, apkFile: File): InstallLaunchResult {
+        val validationError = withContext(Dispatchers.IO) {
+            validateDownloadedApk(context, apkFile)
+        }
+        if (validationError != null) {
+            return InstallLaunchResult.Failed(validationError)
         }
 
         if (!canRequestPackageInstalls(context)) {
-            return try {
-                openUnknownAppSourcesSettings(context)
-                InstallLaunchResult.PermissionRequired
-            } catch (e: Exception) {
-                InstallLaunchResult.Failed(e.message ?: "Unable to open install permission settings")
+            return withContext(Dispatchers.Main) {
+                try {
+                    openUnknownAppSourcesSettings(context)
+                    InstallLaunchResult.PermissionRequired
+                } catch (e: Exception) {
+                    InstallLaunchResult.Failed(e.message ?: "Unable to open install permission settings")
+                }
             }
         }
 
-        return try {
-            val apkUri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, APK_MIME_TYPE)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(installIntent)
-            InstallLaunchResult.InstallerLaunched
-        } catch (e: Exception) {
-            InstallLaunchResult.Failed(e.message ?: "Unable to launch installer")
+        // Primary path: native PackageInstaller.Session (most reliable on Android 12–15 / Samsung One UI)
+        val sessionError = withContext(Dispatchers.IO) {
+            runCatching {
+                installViaPackageInstallerSession(context, apkFile)
+            }.exceptionOrNull()
         }
+        if (sessionError == null) {
+            return InstallLaunchResult.InstallerLaunched
+        }
+
+        // Fallback path: FileProvider ACTION_VIEW
+        return withContext(Dispatchers.Main) {
+            try {
+                val apkUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    apkFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, APK_MIME_TYPE)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(installIntent)
+                InstallLaunchResult.InstallerLaunched
+            } catch (e: Exception) {
+                InstallLaunchResult.Failed(
+                    e.message ?: sessionError.message ?: "Unable to launch Android installer"
+                )
+            }
+        }
+    }
+
+    private fun installViaPackageInstallerSession(context: Context, apkFile: File) {
+        val packageInstaller = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            setSize(apkFile.length())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            }
+        }
+
+        val sessionId = packageInstaller.createSession(params)
+        var session: PackageInstaller.Session? = null
+        try {
+            session = packageInstaller.openSession(sessionId)
+            session.openWrite(TARGET_APK_NAME, 0, apkFile.length()).use { out ->
+                FileInputStream(apkFile).use { input ->
+                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                    }
+                    out.flush()
+                    session.fsync(out)
+                }
+            }
+
+            val callbackIntent = Intent(context, UpdateInstallReceiver::class.java)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                sessionId,
+                callbackIntent,
+                flags
+            )
+            session.commit(pendingIntent.intentSender)
+        } catch (t: Throwable) {
+            runCatching { session?.abandon() }
+            throw t
+        } finally {
+            runCatching { session?.close() }
+        }
+    }
+
+    private fun hasValidZipMagic(file: File): Boolean {
+        if (!file.exists() || file.length() < 4L) return false
+        return runCatching {
+            val header = ByteArray(4)
+            FileInputStream(file).use { input ->
+                val count = input.read(header)
+                count == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun readArchivePackageInfo(pm: PackageManager, apkFile: File): PackageInfo? = runCatching {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            }
+            else -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            }
+        }
+    }.getOrNull()
+
+    private fun readInstalledPackageInfo(pm: PackageManager, packageName: String): PackageInfo? = runCatching {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            }
+            else -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            }
+        }
+    }.getOrNull()
+
+    private fun extractLongVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }
+
+    private fun extractSignerSha256Set(info: PackageInfo): Set<String> {
+        val rawSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo != null) {
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+            } else {
+                null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        return rawSignatures.mapNotNull { sig ->
+            runCatching {
+                digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
     }
 
     companion object {

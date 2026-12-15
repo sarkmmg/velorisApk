@@ -215,8 +215,8 @@ export const STRINGS = {
     confirmEnrolled: 'დადასტურდა ეკრანზე',
     lock: 'ჩაკეტვა',
     unlock: 'გაღება',
-    passiveMode: 'პასიური ტელეფონ-გასაღები',
-    passiveDesc: 'ავტომატური გაღება მიახლოებისას (საწყისად გამორთულია)',
+    passiveMode: 'პასიური გასაღები (ჩუმი გაღება)',
+    passiveDesc: 'მიახლოებისას სარკეებისა და სიგნალის გარეშე — კარი გაიღება სახელურის მოწევისას',
     biometricTitle: 'დაადასტურეთ ბრძანება',
     biometricSubtitle: 'გაღებისა და საბარგულისთვის საჭიროა ბიომეტრიული დადასტურება',
     biometricConfirm: 'ბიომეტრიით დადასტურება',
@@ -227,6 +227,11 @@ export const STRINGS = {
     permDeniedTitle: 'BLE ნებართვა უარყოფილია',
     permDeniedDesc: 'Android 12+ მოითხოვს BLUETOOTH_SCAN და BLUETOOTH_CONNECT ნებართვებს.',
     grantPerms: 'ნებართვების მინიჭება',
+    blePowerTurnOff: 'BLE-ს სრულად გათიშვა აპში',
+    blePowerTurnOn: 'BLE-ს ჩართვა აპში',
+    bleDisabledBanner: 'BLE გათიშულია აპლიკაციაში — ჩასართავად დააჭირეთ აქ ან ზედა ღილაკს',
+    bleKeyRenameTip:
+      'შენიშვნა: Tesla BLE გასაღებს ყოველთვის ამატებს როგორც „Unknown Device“. მანქანის ეკრანზე (Controls → Locks → ✏️) ერთხელ შეგიძლიათ გადაარქვათ „S3XY Drive“.',
 
     // Status & Settings
     battery: 'ბატარეა',
@@ -492,8 +497,8 @@ export const STRINGS = {
     confirmEnrolled: 'Confirm Console Tap',
     lock: 'Lock',
     unlock: 'Unlock',
-    passiveMode: 'Passive Phone-Key Mode',
-    passiveDesc: 'Auto-unlock when approaching the vehicle (off by default)',
+    passiveMode: 'Passive Phone Key (Silent Entry)',
+    passiveDesc: 'Silent on approach (no chime/mirrors) — unlocks when you pull the door handle',
     biometricTitle: 'Confirm Vehicle Command',
     biometricSubtitle: 'Biometric or device credential verification required',
     biometricConfirm: 'Verify with Biometrics',
@@ -504,6 +509,11 @@ export const STRINGS = {
     permDeniedTitle: 'BLE Permission Denied',
     permDeniedDesc: 'Android 12+ requires BLUETOOTH_SCAN and BLUETOOTH_CONNECT.',
     grantPerms: 'Grant Permissions',
+    blePowerTurnOff: 'Turn Off BLE in App',
+    blePowerTurnOn: 'Turn On BLE in App',
+    bleDisabledBanner: 'BLE is turned off in S3XY Drive — tap here or the Power button to reconnect',
+    bleKeyRenameTip:
+      'Note: Tesla BLE always adds third-party keys as "Unknown Device". You can rename it to "S3XY Drive" once on the car touchscreen (Controls → Locks → ✏️).',
 
     // Status & Settings
     battery: 'Battery',

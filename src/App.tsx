@@ -28,14 +28,13 @@ import {
   vinToBleLocalName,
 } from './lib/teslaProtocol';
 import {
+  deleteRtdbGuestNamespace,
   fetchRtdbGlobalDefaultTheme,
   fetchRtdbTrustedDevices,
   lookupRtdbPairCode,
-  pushRtdbVehicleCommand,
   registerRtdbTrustedDevice,
   removeRtdbTrustedDevice,
   RtdbRequestResult,
-  syncRtdbMediaHistory,
   syncRtdbPairIndexAndAccountCode,
   syncRtdbProfile,
   syncRtdbUserSettings,
@@ -311,11 +310,24 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
 
   const [bluetoothEnabled, setBluetoothEnabled] = useState(true);
+  const [bleAppEnabled, setBleAppEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('s3xy_ble_enabled_v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [permissionsGranted, setPermissionsGranted] = useState(true);
   const [showOnboarding, setShowOnboarding] = useState(false);
 
   const [bleScanning, setBleScanning] = useState(false);
-  const [bleConnected, setBleConnected] = useState(true);
+  const [bleConnected, setBleConnected] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('s3xy_ble_enabled_v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [discoveredDevices, setDiscoveredDevices] = useState<
     { localName: string; address: string; rssi: number }[]
   >([]);
@@ -442,6 +454,10 @@ export default function App() {
     if (!nextUserKey.startsWith('guest_')) {
       const pairRes = await syncRtdbPairIndexAndAccountCode(nextUserKey, email);
       appendRtdbLog(pairRes.indexResult, `pairCode=${pairRes.pairCode} -> ${nextUserKey}`);
+
+      const guestKey = `guest_${stateSnap.deviceId}`;
+      const cleanupRes = await deleteRtdbGuestNamespace(guestKey);
+      appendRtdbLog(cleanupRes, `cleaned ${guestKey}`);
     }
   };
 
@@ -576,19 +592,8 @@ export default function App() {
     });
   };
 
-  const recordRemoteCommand = (command: string, payload?: Record<string, unknown>) => {
-    const snap = simStateRef.current;
-    if (!snap.uploadEnabled) return;
-    const cmdId = `cmd_${Date.now()}`;
-    void pushRtdbVehicleCommand(snap.userKey, snap.vin, {
-      id: cmdId,
-      command,
-      payload,
-      createdAt: Date.now(),
-      deviceId: snap.deviceId,
-    }).then((res) => {
-      appendRtdbLog(res, command);
-    });
+  const recordRemoteCommand = (_command: string, _payload?: Record<string, unknown>) => {
+    // Local phone button taps execute directly over BLE only; never pollute /commands in Firebase.
   };
 
   const appendBleFrameLog = (command: string, rawPayloadBytes: number[]) => {
@@ -981,9 +986,6 @@ export default function App() {
     };
     const nextHistory = [entry, ...simStateRef.current.mediaHistory].slice(0, 20);
     setSimState((prev) => ({ ...prev, mediaHistory: nextHistory }));
-    void syncRtdbMediaHistory(simStateRef.current.userKey, nextHistory).then((res) =>
-      appendRtdbLog(res, `history +1 (${title})`)
-    );
   };
 
   const handleSetGear = (gear: VehicleGear) => {
@@ -1077,7 +1079,25 @@ export default function App() {
     );
   };
 
+  const handleToggleBleAppEnabled = (enabled: boolean) => {
+    setBleAppEnabled(enabled);
+    try {
+      localStorage.setItem('s3xy_ble_enabled_v1', enabled ? '1' : '0');
+    } catch {
+      // Ignore storage quota errors
+    }
+    if (!enabled) {
+      setBleScanning(false);
+      setBleConnected(false);
+      appendBleFrameLog('BLE_POWER_OFF (disconnected by user)', [0x00, 0x00]);
+    } else if (bluetoothEnabled) {
+      setBleConnected(true);
+      appendBleFrameLog('BLE_POWER_ON (reconnected)', [0x08, 0x02, 0x12, 0x04]);
+    }
+  };
+
   const handleStartScan = () => {
+    if (!bleAppEnabled) return;
     setBleScanning(true);
     const targetName = isValidVin(simState.vin)
       ? vinToBleLocalName(simState.vin)
@@ -1092,6 +1112,7 @@ export default function App() {
   };
 
   const handleConnectDevice = (localName: string) => {
+    if (!bleAppEnabled) return;
     setBleScanning(false);
     setBleConnected(true);
     appendBleFrameLog(
@@ -1628,10 +1649,12 @@ export default function App() {
                 onSetGlobalDefaultTheme={handleSetGlobalDefaultTheme}
                 onAddMediaHistory={handleAddMediaHistory}
                 bluetoothEnabled={bluetoothEnabled}
+                bleAppEnabled={bleAppEnabled}
                 permissionsGranted={permissionsGranted}
                 showOnboarding={showOnboarding}
                 onCloseOnboarding={() => setShowOnboarding(false)}
                 onToggleBluetooth={setBluetoothEnabled}
+                onToggleBleAppEnabled={handleToggleBleAppEnabled}
                 onGrantPermissions={() => setPermissionsGranted(true)}
                 bleConnected={bleConnected}
                 bleScanning={bleScanning}

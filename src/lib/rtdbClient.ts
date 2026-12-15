@@ -1,8 +1,6 @@
-import { getCurrentFirebaseIdToken } from '../firebase';
 import {
   ADMIN_USER_KEY,
   AppThemeMode,
-  buildRtdbJsonUrl,
   buildRtdbPaths,
   computePairCode,
   DEFAULT_TPMS_MIN_BAR,
@@ -67,66 +65,129 @@ export interface RtdbRequestResult<T = unknown> {
   note?: string;
 }
 
-// Local mirror for deterministic 6-digit _pairIndex entries so Preview linking works offline or unauthenticated
-const localPairIndexFallback = new Map<string, RtdbPairIndexEntry>([
+/**
+ * Purely local in-memory preview store for the Web Simulator (`src/`).
+ * Real Firebase RTDB writes (PUT/PATCH/DELETE) are intentionally disabled here so
+ * simulator defaults (e.g. 41% / 149 km / 28410 km or demo VINs) NEVER pollute
+ * the production `/teslamedia` database.
+ */
+const localPreviewStore = new Map<string, unknown>([
+  ['_globalConfig/defaultTheme', 's3xy'],
   [
-    computePairCode(ADMIN_USER_KEY),
+    `_pairIndex/${computePairCode(ADMIN_USER_KEY)}`,
     {
       userKey: ADMIN_USER_KEY,
       email: 'sarkmmg@gmail.com',
       updatedAt: Date.now(),
-    },
+    } satisfies RtdbPairIndexEntry,
   ],
 ]);
+
+function normalizeStoreKey(relativePath: string): string {
+  return relativePath.replace(/^\/+|\/+$/g, '');
+}
+
+function readLocalCollectionOrValue<T>(key: string): T | null {
+  if (localPreviewStore.has(key)) {
+    return (localPreviewStore.get(key) as T) ?? null;
+  }
+  const prefix = `${key}/`;
+  const collected: Record<string, unknown> = {};
+  let found = false;
+  for (const [k, v] of localPreviewStore.entries()) {
+    if (k.startsWith(prefix)) {
+      const childKey = k.slice(prefix.length);
+      if (!childKey.includes('/')) {
+        collected[childKey] = v;
+        found = true;
+      }
+    }
+  }
+  return found ? (collected as T) : null;
+}
 
 async function rtdbRequest<T = unknown>(
   method: 'GET' | 'PUT' | 'PATCH' | 'DELETE',
   relativePath: string,
   body?: unknown
 ): Promise<RtdbRequestResult<T>> {
-  const fullDisplayPath = `/teslamedia/${relativePath.replace(/^\/+/, '')}`;
-  const init: RequestInit = {
-    method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  };
-  try {
-    const idToken = await getCurrentFirebaseIdToken(false);
-    let res = await fetch(buildRtdbJsonUrl(relativePath, idToken), init);
+  const key = normalizeStoreKey(relativePath);
+  const fullDisplayPath = `/teslamedia/${key}`;
 
-    // If token expired and server returned 401, force-refresh Firebase ID token and retry once
-    if (res.status === 401) {
-      const refreshedToken = await getCurrentFirebaseIdToken(true);
-      if (refreshedToken && refreshedToken !== idToken) {
-        res = await fetch(buildRtdbJsonUrl(relativePath, refreshedToken), init);
-      }
-    }
-
-    let parsed: T | null = null;
-    if (res.ok && method !== 'DELETE') {
-      try {
-        parsed = (await res.json()) as T;
-      } catch {
-        parsed = null;
-      }
-    }
+  if (method === 'GET') {
+    const value = readLocalCollectionOrValue<T>(key);
     return {
-      ok: res.ok,
-      status: res.status,
+      ok: true,
+      status: 200,
       method,
       path: fullDisplayPath,
-      data: parsed,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      method,
-      path: fullDisplayPath,
-      data: null,
-      note: err instanceof Error ? err.message : 'Network unavailable (cached locally)',
+      data: value,
+      note: 'local-preview',
     };
   }
+
+  if (method === 'PUT') {
+    localPreviewStore.set(key, body ?? null);
+    return {
+      ok: true,
+      status: 200,
+      method,
+      path: fullDisplayPath,
+      data: (body as T) ?? null,
+      note: 'local-preview',
+    };
+  }
+
+  if (method === 'PATCH') {
+    const existing = localPreviewStore.get(key);
+    const merged =
+      existing && typeof existing === 'object' && body && typeof body === 'object'
+        ? { ...(existing as Record<string, unknown>), ...(body as Record<string, unknown>) }
+        : body ?? null;
+    localPreviewStore.set(key, merged);
+    return {
+      ok: true,
+      status: 200,
+      method,
+      path: fullDisplayPath,
+      data: (merged as T) ?? null,
+      note: 'local-preview',
+    };
+  }
+
+  // DELETE (also removes nested keys under the deleted path)
+  localPreviewStore.delete(key);
+  const prefix = `${key}/`;
+  for (const existingKey of Array.from(localPreviewStore.keys())) {
+    if (existingKey.startsWith(prefix)) {
+      localPreviewStore.delete(existingKey);
+    }
+  }
+  return {
+    ok: true,
+    status: 200,
+    method: 'DELETE',
+    path: fullDisplayPath,
+    data: null,
+    note: 'local-preview',
+  };
+}
+
+export async function deleteRtdbGuestNamespace(
+  guestUserKey: string
+): Promise<RtdbRequestResult<null>> {
+  const cleanKey = guestUserKey.trim();
+  if (!cleanKey.startsWith('guest_')) {
+    return {
+      ok: false,
+      status: 400,
+      method: 'DELETE',
+      path: `/teslamedia/${cleanKey}`,
+      data: null,
+      note: 'Only guest_* namespaces can be deleted',
+    };
+  }
+  return rtdbRequest<null>('DELETE', cleanKey);
 }
 
 export async function syncRtdbProfile(
@@ -161,14 +222,6 @@ export async function fetchRtdbUserSettings(
   return rtdbRequest<Partial<RtdbUserSettings>>('GET', paths.relative.settings);
 }
 
-export async function syncRtdbMediaHistory(
-  userKey: string,
-  history: RtdbMediaHistoryEntry[]
-): Promise<RtdbRequestResult<RtdbMediaHistoryEntry[]>> {
-  const paths = buildRtdbPaths(userKey);
-  return rtdbRequest<RtdbMediaHistoryEntry[]>('PUT', paths.relative.history, history);
-}
-
 export async function registerRtdbTrustedDevice(
   userKey: string,
   device: RtdbTrustedDevice
@@ -198,39 +251,27 @@ export async function syncRtdbVehicleTelemetry(
   telemetry: VehicleTelemetryPayload
 ): Promise<RtdbRequestResult<Record<string, unknown>>> {
   const paths = buildRtdbPaths(userKey, vin);
-  const payload = {
+  const payload: Record<string, unknown> = {
     vin: telemetry.vin,
     battery: telemetry.battery,
-    range: telemetry.rangeKm,
     rangeKm: telemetry.rangeKm,
-    speed: telemetry.speed,
-    gear: telemetry.gear,
-    lights: telemetry.lighting ?? {
-      headlights: false,
-      fogLights: false,
-      taillights: false,
-      brakeLights: false,
-      hazards: false,
-    },
-    windows: telemetry.windowsOpen ?? false,
-    windowPositionPct: telemetry.windowPositionPct ?? 0,
-    frunkOpen: telemetry.frunkOpen ?? false,
-    trunkOpen: telemetry.trunkOpen ?? false,
-    chargePortOpen: telemetry.chargePortOpen ?? false,
-    tpms: telemetry.tires,
+    odometerKm: telemetry.odometerKm,
     insideTemp: telemetry.insideTemp,
     outsideTemp: telemetry.outsideTemp,
     targetTemp: telemetry.targetTemp,
     climateOn: telemetry.climateOn,
     locked: telemetry.locked,
     sentry: telemetry.sentry,
+    frunkOpen: telemetry.frunkOpen ?? false,
+    trunkOpen: telemetry.trunkOpen ?? false,
+    chargePortOpen: telemetry.chargePortOpen ?? false,
+    gear: telemetry.gear,
+    speed: telemetry.speed,
     charging: telemetry.charging,
-    odometerKm: telemetry.odometerKm,
-    software: telemetry.software,
-    asleep: telemetry.asleep,
+    tires: telemetry.tires,
     updatedAt: telemetry.updatedAt,
   };
-  return rtdbRequest<Record<string, unknown>>('PUT', paths.relative.vehicleTelemetry, payload);
+  return rtdbRequest<Record<string, unknown>>('PATCH', paths.relative.vehicleTelemetry, payload);
 }
 
 export async function syncRtdbVehicleSettings(
@@ -248,15 +289,6 @@ export async function syncRtdbVehicleSettings(
   return rtdbRequest<RtdbVehicleSettings>('PUT', paths.relative.vehicleSettings, payload);
 }
 
-export async function pushRtdbVehicleCommand(
-  userKey: string,
-  vin: string,
-  cmd: RtdbVehicleCommand
-): Promise<RtdbRequestResult<RtdbVehicleCommand>> {
-  const paths = buildRtdbPaths(userKey, vin);
-  return rtdbRequest<RtdbVehicleCommand>('PUT', `${paths.relative.vehicleCommands}/${cmd.id}`, cmd);
-}
-
 export async function syncRtdbPairIndexAndAccountCode(
   userKey: string,
   email: string | null
@@ -272,7 +304,6 @@ export async function syncRtdbPairIndexAndAccountCode(
     email,
     updatedAt: Date.now(),
   };
-  localPairIndexFallback.set(pairCode, entry);
 
   const paths = buildRtdbPaths(cleanKey);
   const [indexResult, accountResult] = await Promise.all([
@@ -301,14 +332,6 @@ export async function lookupRtdbPairCode(code: string): Promise<{
     } else if (typeof result.data === 'object' && typeof result.data.userKey === 'string') {
       resolvedKey = result.data.userKey.trim().toLowerCase();
       resolvedEmail = typeof result.data.email === 'string' ? result.data.email : null;
-    }
-  }
-
-  if (!resolvedKey) {
-    const fallback = localPairIndexFallback.get(cleanCode);
-    if (fallback?.userKey) {
-      resolvedKey = fallback.userKey;
-      resolvedEmail = fallback.email;
     }
   }
 

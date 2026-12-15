@@ -45,6 +45,8 @@ import com.teslakey.companion.update.AppUpdater
 import com.teslakey.companion.update.InstallLaunchResult
 import com.teslakey.companion.update.ManualUpdateCheckStatus
 import com.teslakey.companion.update.UpdateCheckResult
+import com.teslakey.companion.update.UpdateInstallBus
+import com.teslakey.companion.update.UpdateInstallEvent
 import io.github.teslablecontrol.ble.BlePermissions
 import io.github.teslablecontrol.core.CommandOutcome
 import io.github.teslablecontrol.core.FailureKind
@@ -141,9 +143,49 @@ class MainActivity : FragmentActivity() {
         webShellUrl = bridgeConfig.serverBaseUrl
         bleEngine.setActiveVin(bridgeConfig.vin)
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
+        bleEngine.setBleEnabled(bridgeConfig.bleEnabled)
         refreshSystemFlags()
         initializeOnboardingQueue()
         handleIncomingIntent(intent)
+
+        // Surface native Android PackageInstaller session results (e.g. confirmation prompt or error)
+        lifecycleScope.launch {
+            UpdateInstallBus.events.collect { event ->
+                when (event) {
+                    is UpdateInstallEvent.PendingUserAction -> {
+                        runCatching {
+                            startActivity(event.confirmIntent)
+                        }.onFailure { err ->
+                            updateUiState = updateUiState.copy(
+                                showDialog = true,
+                                awaitingInstallPermission = false,
+                                downloadError = err.message ?: "Unable to open Android installer."
+                            )
+                        }
+                    }
+                    UpdateInstallEvent.Success -> {
+                        updateUiState = updateUiState.copy(
+                            showDialog = false,
+                            awaitingInstallPermission = false,
+                            downloadError = null,
+                            downloadedApkFile = null
+                        )
+                    }
+                    UpdateInstallEvent.Cancelled -> {
+                        updateUiState = updateUiState.copy(
+                            awaitingInstallPermission = false
+                        )
+                    }
+                    is UpdateInstallEvent.Error -> {
+                        updateUiState = updateUiState.copy(
+                            showDialog = true,
+                            awaitingInstallPermission = false,
+                            downloadError = event.message
+                        )
+                    }
+                }
+            }
+        }
 
         // Quiet background update check once per app session
         if (!container.hasAutoCheckedUpdateThisSession) {
@@ -176,8 +218,9 @@ class MainActivity : FragmentActivity() {
                 prefsRepository.saveFirebaseIdToken(user.idToken)
             }
             if (!bridgeConfig.googleAccountEmail.equals(user.email, ignoreCase = true)) {
+                val previousUserKey = bridgeConfig.userKey
                 bridgeConfig = prefsRepository.saveGoogleAccount(user.email, user.displayName)
-                uploader.refreshFromPrefs()
+                uploader.onAccountSignedIn(previousUserKey, currentLanguage)
             }
         }
 
@@ -188,6 +231,7 @@ class MainActivity : FragmentActivity() {
             }
 
             val connectionState by bleEngine.connectionState.collectAsState()
+            val bleEnabled by bleEngine.bleEnabled.collectAsState()
             val isScanning by bleEngine.isScanning.collectAsState()
             val isConnecting by bleEngine.isConnecting.collectAsState()
             val isPairing by bleEngine.isPairing.collectAsState()
@@ -222,8 +266,8 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            LaunchedEffect(hasPermissions, isBluetoothEnabled, bridgeConfig.isKeyEnrolled, bridgeConfig.vin) {
-                if (hasPermissions && isBluetoothEnabled && bridgeConfig.isKeyEnrolled && VinUtils.isValidVin(bridgeConfig.vin)) {
+            LaunchedEffect(hasPermissions, isBluetoothEnabled, bleEnabled, bridgeConfig.isKeyEnrolled, bridgeConfig.vin) {
+                if (bleEnabled && hasPermissions && isBluetoothEnabled && bridgeConfig.isKeyEnrolled && VinUtils.isValidVin(bridgeConfig.vin)) {
                     bleEngine.autoConnectIfRemembered(bridgeConfig.vin)
                 }
             }
@@ -256,6 +300,12 @@ class MainActivity : FragmentActivity() {
                     hasRequiredPermissions = hasPermissions,
                     hasCameraPermission = hasCameraPermission,
                     isBluetoothEnabled = isBluetoothEnabled,
+                    bleEnabled = bleEnabled,
+                    onToggleBleEnabled = { enabled ->
+                        prefsRepository.setBleEnabled(enabled)
+                        bridgeConfig = bridgeConfig.copy(bleEnabled = enabled)
+                        bleEngine.setBleEnabled(enabled)
+                    },
                     isLocationRequiredAndOff = isLocationRequiredAndOff,
                     connectionState = connectionState,
                     discoveredCars = discoveredCars,
@@ -292,17 +342,20 @@ class MainActivity : FragmentActivity() {
                         prefsRepository.saveBridgeConfig(next)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                         bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         uploader.syncActiveVehicleSettings()
                     },
                     onSelectVehicle = { targetVin ->
                         bridgeConfig = prefsRepository.selectActiveVehicle(targetVin)
                         bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                     },
                     onAddVehicle = { entry ->
                         bridgeConfig = prefsRepository.upsertVehicle(entry, makeActive = true)
                         bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         uploader.syncActiveVehicleSettings()
                     },
@@ -397,38 +450,33 @@ class MainActivity : FragmentActivity() {
                     onReconnectBle = { bleEngine.reconnectActiveVehicle(bridgeConfig.vin) },
                     onForgetBle = {
                         bleEngine.forgetBleVehicle(bridgeConfig.vin)
+                        uploader.setLiveBleTelemetryReady(false)
                         bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false)
                         prefsRepository.setKeyEnrolled(false)
                     },
                     onLock = {
                         bleEngine.executeCommand("lock")
-                        uploader.logRemoteCommand("lock")
                     },
                     onUnlockWithBiometric = {
                         executeProtectedCommand {
                             bleEngine.executeCommand("unlock")
-                            uploader.logRemoteCommand("unlock")
                         }
                     },
                     onTrunkWithBiometric = {
                         executeProtectedCommand {
                             bleEngine.executeCommand("trunk-open")
-                            uploader.logRemoteCommand("trunk-open")
                         }
                     },
                     onFrunkWithBiometric = {
                         executeProtectedCommand {
                             bleEngine.executeCommand("frunk-open")
-                            uploader.logRemoteCommand("frunk-open")
                         }
                     },
                     onWakeVehicle = {
                         bleEngine.executeCommand("wake")
-                        uploader.logRemoteCommand("wake")
                     },
                     onExecuteBleCommand = { cmd, args ->
                         bleEngine.executeCommand(cmd, args)
-                        uploader.logRemoteCommand(cmd)
                     },
                     onTogglePassivePhoneKey = { enabled ->
                         bridgeConfig = bridgeConfig.copy(passivePhoneKeyEnabled = enabled)
@@ -452,13 +500,17 @@ class MainActivity : FragmentActivity() {
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                     },
                     onSendNow = {
-                        uploader.sendNow(bleEngine.bleTelemetry.value)
+                        uploader.sendNow(
+                            fallbackPayload = bleEngine.bleTelemetry.value,
+                            hasLiveTelemetry = bleEngine.hasLiveBleTelemetry.value
+                        )
                     },
                     onSaveConfig = { updated ->
                         prefsRepository.saveBridgeConfig(updated)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                         webShellUrl = bridgeConfig.serverBaseUrl
                         bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         uploader.syncAccountAndSettings(currentLanguage)
                         uploader.syncActiveVehicleSettings()
@@ -470,12 +522,14 @@ class MainActivity : FragmentActivity() {
                     onDismissAppUpdate = { dismissAppUpdateDialog() },
                     onResetBleKey = {
                         bleEngine.resetKeyAndClearSessions()
+                        uploader.setLiveBleTelemetryReady(false)
                         bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false)
                         prefsRepository.setKeyEnrolled(false)
                         activeDestination = TeslaKeyDestination.CONNECTION
                     },
                     onResetAll = {
                         bleEngine.resetKeyAndClearSessions()
+                        uploader.setLiveBleTelemetryReady(false)
                         runCatching { stopService(Intent(this, TeslaBleForegroundService::class.java)) }
                         prefsRepository.clearAll()
                         clearWebShellCache()
@@ -503,7 +557,7 @@ class MainActivity : FragmentActivity() {
             onboardingStepDenied = false
             advanceOnboardingStep()
         }
-        if (hasPermissions && isBluetoothEnabled && VinUtils.isValidVin(bridgeConfig.vin)) {
+        if (bridgeConfig.bleEnabled && hasPermissions && isBluetoothEnabled && VinUtils.isValidVin(bridgeConfig.vin)) {
             lifecycleScope.launch {
                 bleEngine.pollSilentlyIfConnected()
                 uploader.flushIfPending()
@@ -725,8 +779,8 @@ class MainActivity : FragmentActivity() {
                         is CommandOutcome.Success -> {
                             runOnUiThread { isAsleep = false }
                             val payload = bleEngine.bleTelemetry.value
-                            if (payload != null) {
-                                uploader.submitSnapshot(payload, immediate = true)
+                            if (payload != null && bleEngine.hasLiveBleTelemetry.value) {
+                                uploader.submitSnapshot(payload, immediate = true, fromLiveBle = true)
                             }
                         }
                         is CommandOutcome.Failure -> {
@@ -770,13 +824,12 @@ class MainActivity : FragmentActivity() {
     private fun handleGoogleSignInSuccess(user: GoogleAuthUser) {
         isSigningInGoogle = false
         googleAuthError = null
+        val previousUserKey = bridgeConfig.userKey
         if (!user.idToken.isNullOrBlank()) {
             prefsRepository.saveFirebaseIdToken(user.idToken)
         }
         bridgeConfig = prefsRepository.saveGoogleAccount(user.email, user.displayName)
-        uploader.refreshFromPrefs()
-        uploader.syncAccountAndSettings(currentLanguage)
-        uploader.syncActiveVehicleSettings()
+        uploader.onAccountSignedIn(previousUserKey, currentLanguage)
     }
 
     private fun openLocationSettings() {
@@ -860,11 +913,17 @@ class MainActivity : FragmentActivity() {
                     )
                     triggerApkInstall(apkFile)
                 },
-                onFailure = {
+                onFailure = { err ->
+                    val detail = err.message?.trim().orEmpty()
+                    val msg = if (detail.isNotEmpty()) {
+                        "${getString(R.string.update_download_failed)} ($detail)"
+                    } else {
+                        getString(R.string.update_download_failed)
+                    }
                     updateUiState = updateUiState.copy(
                         isDownloading = false,
                         downloadProgress = 0,
-                        downloadError = getString(R.string.update_download_failed)
+                        downloadError = msg
                     )
                 }
             )
@@ -872,26 +931,29 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun triggerApkInstall(apkFile: File) {
-        when (val result = appUpdater.installApk(this, apkFile)) {
-            InstallLaunchResult.InstallerLaunched -> {
-                updateUiState = updateUiState.copy(
-                    awaitingInstallPermission = false,
-                    downloadError = null,
-                    showDialog = false
-                )
-            }
-            InstallLaunchResult.PermissionRequired -> {
-                updateUiState = updateUiState.copy(
-                    awaitingInstallPermission = true,
-                    downloadError = null,
-                    showDialog = true
-                )
-            }
-            is InstallLaunchResult.Failed -> {
-                updateUiState = updateUiState.copy(
-                    awaitingInstallPermission = false,
-                    downloadError = result.message
-                )
+        lifecycleScope.launch {
+            when (val result = appUpdater.installApk(this@MainActivity, apkFile)) {
+                InstallLaunchResult.InstallerLaunched -> {
+                    updateUiState = updateUiState.copy(
+                        awaitingInstallPermission = false,
+                        downloadError = null,
+                        showDialog = false
+                    )
+                }
+                InstallLaunchResult.PermissionRequired -> {
+                    updateUiState = updateUiState.copy(
+                        awaitingInstallPermission = true,
+                        downloadError = null,
+                        showDialog = true
+                    )
+                }
+                is InstallLaunchResult.Failed -> {
+                    updateUiState = updateUiState.copy(
+                        showDialog = true,
+                        awaitingInstallPermission = false,
+                        downloadError = result.message
+                    )
+                }
             }
         }
     }

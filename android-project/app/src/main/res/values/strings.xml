@@ -137,8 +137,8 @@
     <string name="charge_schedule_cancel">Cancel Sched.</string>
     <string name="honk_horn">Honk</string>
     <string name="flash_lights">Flash Lights</string>
-    <string name="passive_mode_title">Auto Unlock / Walk-Away Lock</string>
-    <string name="passive_mode_desc">Auto-unlocks when you approach (&gt;= -66 dBm) and auto-locks when you walk away (&lt;= -84 dBm)</string>
+    <string name="passive_mode_title">Passive Phone Key (Silent Entry)</string>
+    <string name="passive_mode_desc">Keeps BLE Phone Key session ready in background — doors stay silent and mirrors stay folded until you pull the handle</string>
     <string name="require_biometric_title">Require PIN / Biometric on Unlock</string>
     <string name="biometric_unlock_title">Confirm Vehicle Command</string>
     <string name="biometric_unlock_subtitle">Biometric or device credential verification required</string>
@@ -355,9 +355,13 @@
     <string name="update_check_failed_with_reason">Could not check for updates. Check your internet connection (%1$s).</string>
     <string name="update_download_failed">Download failed. Please try again.</string>
 
-    <!-- BLE Recovery & Reset -->
+    <!-- BLE Recovery, Power Switch & Key Rename Tip -->
     <string name="ble_remembered_vehicle_title">Remembered BLE Vehicle</string>
     <string name="ble_reconnect_button">🔄 Reconnect</string>
     <string name="ble_forget_reset_button">🗑️ Forget (Reset BLE)</string>
     <string name="ble_connecting_progress">Connecting…</string>
+    <string name="ble_power_turn_off">Turn Off BLE in App</string>
+    <string name="ble_power_turn_on">Turn On BLE in App</string>
+    <string name="ble_disabled_banner">BLE is turned off in S3XY Drive — tap here or the Power button to reconnect</string>
+    <string name="ble_key_rename_tip">Note: Tesla BLE always adds third-party keys as \"Unknown Device\". You can rename it to \"S3XY Drive\" once on the car touchscreen (Controls → Locks → ✏️).</string>
 </resources>

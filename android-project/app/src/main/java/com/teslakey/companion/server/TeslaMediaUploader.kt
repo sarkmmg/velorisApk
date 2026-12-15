@@ -1,8 +1,8 @@
 package com.teslakey.companion.server
 
-import com.teslakey.companion.data.MediaHistoryRecord
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.TrustedDeviceRecord
+import com.teslakey.companion.telemetry.TelemetryMapper
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -57,6 +57,8 @@ class TeslaMediaUploader(
     private val queueLock = Mutex()
     @Volatile
     private var latestPending: VehicleTelemetryPayload? = null
+    @Volatile
+    private var hasLiveBleTelemetry: Boolean = false
     private var backoffIndex = 0
     private var nextAllowedAttemptMs = 0L
     private var workerJob: Job? = null
@@ -95,6 +97,8 @@ class TeslaMediaUploader(
             if (cfg.googleAccountEmail.isNotBlank()) {
                 client.syncProfile(cfg.userKey, cfg.googleAccountEmail)
             }
+            // Ensure no leftover temporary guest_{deviceId} node remains for an already linked device
+            cleanupGuestNamespaceNow(SecurePrefsRepository.guestUserKey(cfg.deviceId))
         }
         val remoteDevices = if (cfg.isLinked) client.fetchTrustedDevices(cfg.userKey) else emptyList()
         val remoteTheme = client.fetchGlobalDefaultTheme()
@@ -116,6 +120,10 @@ class TeslaMediaUploader(
         if (currentCfg.isLinked) {
             return PairLinkResult.Error("Sign out first to link a different account")
         }
+        val previousGuestKeys = linkedSetOf(
+            currentCfg.userKey,
+            SecurePrefsRepository.guestUserKey(currentCfg.deviceId)
+        )
 
         val resolved: PairLinkResult = when (val parsed = TeslaMediaServerClient.parsePairingInput(rawInput)) {
             is PairInputResult.PairKey -> PairLinkResult.Success(userKey = parsed.userKey, email = "")
@@ -132,7 +140,10 @@ class TeslaMediaUploader(
                 lastSeen = System.currentTimeMillis()
             )
             client.syncPairIndexAndAccountCode(updatedCfg.userKey, updatedCfg.googleAccountEmail)
+            client.syncProfile(updatedCfg.userKey, updatedCfg.googleAccountEmail)
             client.registerTrustedDevice(updatedCfg.userKey, deviceRecord)
+            // Immediately delete temporary /teslamedia/guest_{deviceId}.json once linked to permanent account
+            cleanupGuestNamespaceNow(*previousGuestKeys.toTypedArray())
             val devices = client.fetchTrustedDevices(updatedCfg.userKey)
             _state.update {
                 it.copy(
@@ -142,11 +153,71 @@ class TeslaMediaUploader(
                     lastError = null
                 )
             }
-            if (latestPending != null) {
+            if (hasLiveBleTelemetry && latestPending != null) {
                 triggerUploadLoop(immediate = true)
             }
         }
         return resolved
+    }
+
+    suspend fun cleanupGuestNamespaceNow(vararg candidateGuestKeys: String) {
+        candidateGuestKeys
+            .map { it.trim() }
+            .filter { it.startsWith("guest_") && it.length > "guest_".length }
+            .distinct()
+            .forEach { guestKey ->
+                runCatching { client.deleteGuestNamespace(guestKey) }
+            }
+    }
+
+    fun onAccountSignedIn(previousUserKey: String, language: String) {
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            val guestKeys = linkedSetOf(
+                previousUserKey,
+                SecurePrefsRepository.guestUserKey(cfg.deviceId)
+            )
+            if (cfg.isLinked) {
+                client.syncPairIndexAndAccountCode(cfg.userKey, cfg.googleAccountEmail)
+                client.syncProfile(cfg.userKey, cfg.googleAccountEmail)
+                client.syncUserSettings(
+                    userKey = cfg.userKey,
+                    theme = cfg.effectiveTheme,
+                    language = language,
+                    quickControlsOrder = cfg.quickControlsOrder
+                )
+                val deviceRecord = TrustedDeviceRecord(
+                    deviceId = cfg.deviceId,
+                    label = prefs.defaultDeviceLabel(),
+                    trusted = true,
+                    lastSeen = System.currentTimeMillis()
+                )
+                client.registerTrustedDevice(cfg.userKey, deviceRecord)
+                if (SecurePrefsRepository.isAllowedLiveVin(cfg.vin)) {
+                    client.syncVehicleSettings(
+                        userKey = cfg.userKey,
+                        vin = cfg.vin,
+                        model = cfg.vehicleModelId.ifBlank { "model_y" },
+                        paintColor = cfg.vehiclePaintHex,
+                        tpmsMinBar = cfg.tpmsMinBar
+                    )
+                }
+                // Immediately delete temporary /teslamedia/guest_{deviceId}.json
+                cleanupGuestNamespaceNow(*guestKeys.toTypedArray())
+                val devices = client.fetchTrustedDevices(cfg.userKey)
+                _state.update {
+                    it.copy(
+                        userKey = cfg.userKey,
+                        activeVin = cfg.vin,
+                        trustedDevices = if (devices.isNotEmpty()) devices else listOf(deviceRecord),
+                        lastError = null
+                    )
+                }
+                if (hasLiveBleTelemetry && latestPending != null) {
+                    triggerUploadLoop(immediate = true)
+                }
+            }
+        }
     }
 
     suspend fun refreshTrustedDevices() {
@@ -207,7 +278,7 @@ class TeslaMediaUploader(
     fun syncActiveVehicleSettings() {
         scope.launch {
             val cfg = prefs.loadBridgeConfig()
-            if (cfg.vin.isBlank()) return@launch
+            if (!SecurePrefsRepository.isAllowedLiveVin(cfg.vin)) return@launch
             client.syncVehicleSettings(
                 userKey = cfg.userKey,
                 vin = cfg.vin,
@@ -215,21 +286,6 @@ class TeslaMediaUploader(
                 paintColor = cfg.vehiclePaintHex,
                 tpmsMinBar = cfg.tpmsMinBar
             )
-        }
-    }
-
-    fun logRemoteCommand(command: String) {
-        scope.launch {
-            val cfg = prefs.loadBridgeConfig()
-            if (cfg.vin.isBlank()) return@launch
-            client.pushVehicleCommand(cfg.userKey, cfg.vin, command, cfg.deviceId)
-        }
-    }
-
-    fun syncMediaHistory(items: List<MediaHistoryRecord>) {
-        scope.launch {
-            val cfg = prefs.loadBridgeConfig()
-            client.syncHistory(cfg.userKey, items)
         }
     }
 
@@ -254,16 +310,38 @@ class TeslaMediaUploader(
         }
     }
 
-    fun submitSnapshot(payload: VehicleTelemetryPayload, immediate: Boolean = false) {
-        latestPending = payload
+    fun setLiveBleTelemetryReady(ready: Boolean) {
+        hasLiveBleTelemetry = ready
+        if (!ready) {
+            latestPending = null
+        }
+    }
+
+    fun submitSnapshot(
+        payload: VehicleTelemetryPayload,
+        immediate: Boolean = false,
+        fromLiveBle: Boolean = true
+    ) {
+        if (!fromLiveBle) return
+        if (TelemetryMapper.isPlaceholderTelemetry(payload)) return
         val cfg = prefs.loadBridgeConfig()
+        val targetVin = SecurePrefsRepository.sanitizeVinKey(payload.vin ?: cfg.vin)
+        if (!SecurePrefsRepository.isAllowedLiveVin(targetVin)) return
+
+        hasLiveBleTelemetry = true
+        latestPending = payload.copy(vin = targetVin)
         if (!cfg.uploadTelemetryEnabled) return
         triggerUploadLoop(immediate = immediate)
     }
 
-    fun sendNow(fallbackPayload: VehicleTelemetryPayload?) {
-        if (fallbackPayload != null) {
-            latestPending = fallbackPayload
+    fun sendNow(fallbackPayload: VehicleTelemetryPayload?, hasLiveTelemetry: Boolean = hasLiveBleTelemetry) {
+        if (!hasLiveTelemetry) return
+        if (fallbackPayload != null && !TelemetryMapper.isPlaceholderTelemetry(fallbackPayload)) {
+            val cfg = prefs.loadBridgeConfig()
+            val targetVin = SecurePrefsRepository.sanitizeVinKey(fallbackPayload.vin ?: cfg.vin)
+            if (SecurePrefsRepository.isAllowedLiveVin(targetVin)) {
+                latestPending = fallbackPayload.copy(vin = targetVin)
+            }
         }
         backoffIndex = 0
         nextAllowedAttemptMs = 0L
@@ -272,7 +350,7 @@ class TeslaMediaUploader(
     }
 
     fun flushIfPending() {
-        if (latestPending != null) {
+        if (hasLiveBleTelemetry && latestPending != null) {
             triggerUploadLoop(immediate = false)
         }
     }
@@ -285,7 +363,7 @@ class TeslaMediaUploader(
         workerJob = scope.launch {
             while (true) {
                 val cfg = prefs.loadBridgeConfig()
-                if (!cfg.uploadTelemetryEnabled) break
+                if (!cfg.uploadTelemetryEnabled || !hasLiveBleTelemetry) break
 
                 val now = System.currentTimeMillis()
                 if (now < nextAllowedAttemptMs) {
@@ -298,7 +376,9 @@ class TeslaMediaUploader(
                 } ?: break
 
                 val targetVin = SecurePrefsRepository.sanitizeVinKey(snapshot.vin ?: cfg.vin)
-                    .ifEmpty { "DEFAULT_VEHICLE" }
+                if (!SecurePrefsRepository.isAllowedLiveVin(targetVin) || TelemetryMapper.isPlaceholderTelemetry(snapshot)) {
+                    continue
+                }
 
                 _state.update { it.copy(isUploading = true, userKey = cfg.userKey, activeVin = targetVin) }
                 val res = client.uploadVehicleTelemetry(

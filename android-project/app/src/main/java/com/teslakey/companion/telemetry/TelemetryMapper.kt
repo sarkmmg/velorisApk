@@ -107,7 +107,13 @@ object TelemetryMapper {
         val vehicleState = container["vehicle_state"]?.jsonObject
         val climateState = container["climate_state"]?.jsonObject
 
-        val battery = chargeState?.get("battery_level")?.jsonPrimitive?.intOrNull
+        val usableBattery = chargeState?.get("usable_battery_level")?.jsonPrimitive?.doubleOrNull?.toInt()
+        val rawBattery = chargeState?.get("battery_level")?.jsonPrimitive?.doubleOrNull?.toInt()
+        val battery = if (usableBattery != null && (usableBattery > 0 || rawBattery == null || rawBattery <= 2)) {
+            usableBattery
+        } else {
+            rawBattery
+        }
         val rangeKm = chargeState?.get("battery_range")?.jsonPrimitive?.doubleOrNull?.let { (it * MILES_TO_KM).roundToInt() }
         val odometerKm = vehicleState?.get("odometer")?.jsonPrimitive?.doubleOrNull?.let { (it * MILES_TO_KM).roundToInt() }
 
@@ -182,6 +188,102 @@ object TelemetryMapper {
 
     fun encodePayloadJson(payload: VehicleTelemetryPayload): String {
         return jsonSerializer.encodeToString(VehicleTelemetryPayload.serializer(), payload)
+    }
+
+    /**
+     * Returns true if [payload] matches known simulator/default placeholder numbers
+     * (41% / 149 km / 28410 km) or contains no real BLE measurements at all.
+     */
+    fun isPlaceholderTelemetry(payload: VehicleTelemetryPayload): Boolean {
+        if (payload.battery == 41 && payload.rangeKm == 149 && payload.odometerKm == 28410) {
+            return true
+        }
+        val hasAnyRealSignal = payload.battery != null ||
+            payload.rangeKm != null ||
+            payload.odometerKm != null ||
+            payload.insideTemp != null ||
+            payload.outsideTemp != null ||
+            payload.targetTemp != null ||
+            payload.climateOn != null ||
+            payload.locked != null ||
+            payload.sentry != null ||
+            payload.frunkOpen != null ||
+            payload.trunkOpen != null ||
+            payload.chargePortOpen != null ||
+            payload.charging != null ||
+            payload.tires != null
+        if (!hasAnyRealSignal) return true
+
+        val allNumericZeroWithoutState = (payload.battery ?: 0) == 0 &&
+            (payload.rangeKm ?: 0) == 0 &&
+            (payload.odometerKm ?: 0) == 0 &&
+            payload.insideTemp == null &&
+            payload.outsideTemp == null &&
+            payload.targetTemp == null &&
+            payload.climateOn == null &&
+            payload.locked == null &&
+            payload.sentry == null &&
+            payload.frunkOpen == null &&
+            payload.trunkOpen == null &&
+            payload.chargePortOpen == null &&
+            payload.charging == null &&
+            payload.tires == null
+        return allNumericZeroWithoutState
+    }
+
+    /**
+     * Encodes ONLY the strict allowed clean RTDB telemetry keys for PATCH
+     * `/teslamedia/{userKey}/vehicles/{VIN}/telemetry.json` (omitting null fields so partial
+     * BLE refreshes never erase previously confirmed live values).
+     */
+    fun encodeCleanRtdbTelemetryPatchJson(
+        payload: VehicleTelemetryPayload,
+        vin: String
+    ): String {
+        val obj = kotlinx.serialization.json.buildJsonObject {
+            put("vin", kotlinx.serialization.json.JsonPrimitive(vin))
+            payload.battery?.let { put("battery", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.rangeKm?.let { put("rangeKm", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.odometerKm?.let { put("odometerKm", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.insideTemp?.let { put("insideTemp", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.outsideTemp?.let { put("outsideTemp", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.targetTemp?.let { put("targetTemp", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.climateOn?.let { put("climateOn", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.locked?.let { put("locked", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.sentry?.let { put("sentry", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.frunkOpen?.let { put("frunkOpen", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.trunkOpen?.let { put("trunkOpen", kotlinx.serialization.json.JsonPrimitive(it)) }
+            payload.chargePortOpen?.let { put("chargePortOpen", kotlinx.serialization.json.JsonPrimitive(it)) }
+            put("gear", kotlinx.serialization.json.JsonPrimitive(payload.gear.ifBlank { "P" }))
+            put("speed", kotlinx.serialization.json.JsonPrimitive(payload.speed))
+            payload.charging?.let { ch ->
+                val chObj = kotlinx.serialization.json.buildJsonObject {
+                    ch.state?.let { put("state", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    ch.powerKw?.let { put("powerKw", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    ch.minutesToFull?.let { put("minutesToFull", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    ch.limit?.let { put("limit", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    ch.amps?.let { put("amps", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    ch.voltage?.let { put("voltage", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    ch.energyAddedKwh?.let { put("energyAddedKwh", kotlinx.serialization.json.JsonPrimitive(it)) }
+                }
+                if (chObj.isNotEmpty()) {
+                    put("charging", chObj)
+                }
+            }
+            payload.tires?.let { t ->
+                val tObj = kotlinx.serialization.json.buildJsonObject {
+                    t.fl?.let { put("fl", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    t.fr?.let { put("fr", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    t.rl?.let { put("rl", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    t.rr?.let { put("rr", kotlinx.serialization.json.JsonPrimitive(it)) }
+                }
+                if (tObj.isNotEmpty()) {
+                    put("tires", tObj)
+                }
+            }
+            put("updatedAt", kotlinx.serialization.json.JsonPrimitive(payload.updatedAt ?: System.currentTimeMillis()))
+        }
+        return obj.toString()
     }
 
     private fun Double.roundOneDecimal(): Double = (this * 10.0).roundToInt() / 10.0

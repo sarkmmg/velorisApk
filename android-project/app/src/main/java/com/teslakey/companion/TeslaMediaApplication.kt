@@ -34,7 +34,7 @@ class AppContainer(application: Application) {
         }
     )
     val uploader = TeslaMediaUploader(prefsRepository, serverClient, appScope)
-    val remoteCommandPoller = RemoteCommandPoller(prefsRepository, serverClient, bleEngine, appScope)
+    val remoteCommandPoller = RemoteCommandPoller(prefsRepository, serverClient, bleEngine, uploader, appScope)
     val appUpdater = AppUpdater(application.applicationContext)
     @Volatile
     var hasAutoCheckedUpdateThisSession: Boolean = false
@@ -43,8 +43,11 @@ class AppContainer(application: Application) {
         val cfg = prefsRepository.loadBridgeConfig()
         bleEngine.setActiveVin(cfg.vin)
         bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
+        bleEngine.setBleEnabled(cfg.bleEnabled)
         bleEngine.setOnTelemetryUpdatedListener { payload ->
-            uploader.submitSnapshot(payload, immediate = true)
+            if (bleEngine.hasLiveBleTelemetry.value) {
+                uploader.submitSnapshot(payload, immediate = true, fromLiveBle = true)
+            }
         }
         remoteCommandPoller.start()
     }
@@ -63,12 +66,14 @@ class TeslaMediaApplication : Application() {
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
+                container.bleEngine.onAppForegrounded()
                 startForegroundPolling()
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 foregroundPollJob?.cancel()
                 foregroundPollJob = null
+                container.bleEngine.onAppBackgrounded()
             }
         })
     }
