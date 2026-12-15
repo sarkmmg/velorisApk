@@ -22,12 +22,20 @@ android {
 
     signingConfigs {
         getByName("debug") {
-            val localDebugKeystore = file("debug.keystore")
-            if (localDebugKeystore.exists()) {
-                storeFile = localDebugKeystore
+            val candidates = listOfNotNull(
+                file("debug.keystore"),
+                System.getProperty("user.home")?.takeIf { it.isNotBlank() }?.let { file("$it/.android/debug.keystore") },
+                System.getenv("HOME")?.takeIf { it.isNotBlank() }?.let { file("$it/.android/debug.keystore") }
+            )
+            val chosenKeystore = candidates.firstOrNull { it.exists() && it.length() > 100L }
+            if (chosenKeystore != null) {
+                storeFile = chosenKeystore
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
+                println("S3XY Drive signingConfig[debug]: using permanent keystore ${chosenKeystore.absolutePath} (${chosenKeystore.length()} bytes)")
+            } else {
+                println("S3XY Drive signingConfig[debug]: no permanent keystore found in ${candidates.map { it.absolutePath }}, falling back to AGP default")
             }
         }
     }

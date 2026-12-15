@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,7 +72,9 @@ fun AppUpdateDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Version transition pill
@@ -110,17 +111,13 @@ fun AppUpdateDialog(
                             color = SurfaceElevated,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, HairlineBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 150.dp)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = update.releaseNotes,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextPrimary,
-                                modifier = Modifier
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(12.dp)
+                                modifier = Modifier.padding(12.dp)
                             )
                         }
                     }
