@@ -350,9 +350,9 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_battery_text, batteryText)
             val batteryColor = when {
                 snap.batteryPct == null -> Color.parseColor("#8E95A3")
-                snap.charging -> Color.parseColor("#22C55E")
-                snap.batteryPct <= 20 -> Color.parseColor("#EF4444")
-                else -> Color.parseColor("#D1D5DB")
+                snap.batteryPct < 20 -> Color.parseColor("#EF4444")
+                snap.batteryPct < 30 -> Color.parseColor("#F59E0B")
+                else -> Color.parseColor("#22C55E")
             }
             views.setTextColor(R.id.widget_battery_text, batteryColor)
 

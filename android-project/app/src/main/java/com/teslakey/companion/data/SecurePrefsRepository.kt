@@ -13,7 +13,7 @@ import java.util.UUID
 data class VehicleGarageEntry(
     val vin: String,
     val nickname: String = "",
-    val modelId: String = "model_y",
+    val modelId: String = "modely",
     val paintHex: String = "#E4E4E7",
     val tpmsMinBar: Double = SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR
 )
@@ -235,7 +235,7 @@ class SecurePrefsRepository(context: Context) {
             } else {
                 current.vehicles + VehicleGarageEntry(
                     vin = activeVin,
-                    modelId = current.vehicleModelId.ifBlank { "model_y" },
+                    modelId = current.vehicleModelId.ifBlank { "modely" },
                     paintHex = current.vehiclePaintHex,
                     tpmsMinBar = clamped
                 )
@@ -394,7 +394,7 @@ class SecurePrefsRepository(context: Context) {
                 0,
                 VehicleGarageEntry(
                     vin = cleanActive,
-                    modelId = modelId.ifBlank { "model_y" },
+                    modelId = modelId.ifBlank { "modely" },
                     paintHex = paintHex.ifBlank { "#E4E4E7" },
                     tpmsMinBar = DEFAULT_TPMS_MIN_BAR
                 )

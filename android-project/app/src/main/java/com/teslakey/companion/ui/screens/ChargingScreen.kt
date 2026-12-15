@@ -80,6 +80,7 @@ import com.teslakey.companion.ui.components.TeslaCircleIconButton
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.components.VehiclePaintViewProfile
 import com.teslakey.companion.ui.components.rememberPaintedVehicleBitmap
+import com.teslakey.companion.ui.components.resolveBatteryLevelColor
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -112,7 +113,8 @@ fun ChargingScreen(
     val isCharging = vehicleSnapshot.isCharging ?:
         telemetry?.charging?.state.equals("Charging", ignoreCase = true)
     val batteryPct = vehicleSnapshot.batteryLevel ?: telemetry?.battery
-    val lowBattery = batteryPct != null && batteryPct <= 20
+    val batteryColor = resolveBatteryLevelColor(batteryPct, isCharging)
+    val lowBattery = batteryPct != null && batteryPct < 20
     val rangeKm = telemetry?.rangeKm
     val liveLimit = vehicleSnapshot.chargeLimit ?: telemetry?.charging?.limit ?: 80
     val maxAmps = charge?.takeIf { it.hasChargeCurrentRequestMax() && it.chargeCurrentRequestMax > 0 }
@@ -326,7 +328,7 @@ fun ChargingScreen(
                         Icon(
                             imageVector = if (isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.Bolt,
                             contentDescription = null,
-                            tint = if (isCharging) EmeraldNominal else TextPrimary,
+                            tint = batteryColor,
                             modifier = Modifier.size(30.dp)
                         )
                         Column {
@@ -445,7 +447,7 @@ fun ChargingScreen(
                         ) {}
                         // Active battery fill
                         Surface(
-                            color = if (isCharging) EmeraldNominal else TeslaCrimson,
+                            color = batteryColor,
                             shape = RoundedCornerShape(7.dp),
                             modifier = Modifier
                                 .fillMaxWidth(fillFraction)

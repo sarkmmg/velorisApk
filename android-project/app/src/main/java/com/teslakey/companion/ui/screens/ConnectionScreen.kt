@@ -563,12 +563,20 @@ fun ConnectionScreen(
                     }
                 } else if (expectedBleName != null) {
                     if (vinInfo != null) {
-                        val vehicleDesc = listOfNotNull(vinInfo.modelYear?.toString(), vinInfo.modelName).joinToString(" ")
+                        val vehicleDesc = vinInfo.shortTitle
                         Text(
                             text = stringResource(R.string.vin_vehicle_detected, vehicleDesc),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = EmeraldNominal
                         )
+                        if (vinInfo.compactSpecs.isNotBlank()) {
+                            Text(
+                                text = vinInfo.compactSpecs,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

@@ -140,7 +140,7 @@ fun VehicleOverviewScreen(
     val haptic = LocalHapticFeedback.current
     val isLocked = closureState.locked
     val batteryPct = vehicleSnapshot.batteryLevel ?: telemetry?.battery
-    val lowBattery = batteryPct != null && batteryPct <= 20
+    val lowBattery = batteryPct != null && batteryPct < 20
     val isClimateOn = vehicleSnapshot.isClimateOn == true
     val isCharging = vehicleSnapshot.isCharging ?: (
         telemetry?.charging?.state.equals("Charging", ignoreCase = true) ||

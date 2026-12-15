@@ -437,4 +437,19 @@
     <string name="distance_from_car_m">~%1$d მ მანქანიდან</string>
     <string name="route_from_car_action">მარშრუტი მანქანიდან · Google Maps</string>
     <string name="search_chargers_here_action">დამტენები</string>
+
+    <!-- VIN კოდის გაშიფვრა და ავტომობილის სრული მონაცემები -->
+    <string name="vin_specs_title">ავტომობილის მონაცემები (VIN)</string>
+    <string name="vin_specs_auto_detected">VIN-ით ავტომატურად ამოცნობილია</string>
+    <string name="vin_specs_manual_fallback">VIN-ით მოდელი ვერ ამოიცნო — აირჩიეთ ხელით:</string>
+    <string name="vin_spec_model">მოდელი</string>
+    <string name="vin_spec_year">გამოშვების წელი</string>
+    <string name="vin_spec_drive">ძრავა / წამყვანი</string>
+    <string name="vin_spec_battery">ბატარეის ტიპი</string>
+    <string name="vin_spec_body">ძარის ტიპი</string>
+    <string name="vin_spec_plant">ქარხანა</string>
+    <string name="vin_spec_manufacturer">მწარმოებელი</string>
+    <string name="vin_spec_serial">სერიული №</string>
+    <string name="vin_spec_tap_details">დააჭირეთ სრული აღწერისთვის</string>
+    <string name="vin_spec_unknown">უცნობია</string>
 </resources>

@@ -414,4 +414,72 @@ class QrPairingParserTest {
             assertFalse(com.teslakey.companion.ble.ProximityPhoneKeyEngine.shouldPlayLockUnlockSound(event, moving))
         }
     }
+
+    @Test
+    fun `classifies battery color tiers strictly at 30 percent and 20 percent thresholds`() {
+        val unknown = com.teslakey.companion.ble.BatteryColorTier.UNKNOWN
+        val red = com.teslakey.companion.ble.BatteryColorTier.CRITICAL_RED
+        val amber = com.teslakey.companion.ble.BatteryColorTier.LOW_AMBER
+        val green = com.teslakey.companion.ble.BatteryColorTier.HEALTHY_GREEN
+
+        assertEquals(unknown, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(null))
+        assertEquals(red, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(0))
+        assertEquals(red, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(10))
+        assertEquals(red, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(19))
+        assertEquals(amber, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(20))
+        assertEquals(amber, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(25))
+        assertEquals(amber, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(29))
+        assertEquals(green, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(30))
+        assertEquals(green, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(50))
+        assertEquals(green, com.teslakey.companion.ble.VinUtils.classifyBatteryColorTier(100))
+    }
+
+    @Test
+    fun `decodes full Tesla VIN specs across models, years, factories, and rejects non-Tesla auto-detect`() {
+        // 2023 Model Y Dual Motor AWD Long Range (Fremont, USA)
+        val modelY = com.teslakey.companion.ble.VinUtils.parseVinInfo("7SAYGDEE5PF123456")!!
+        assertTrue(modelY.isKnownTeslaModel)
+        assertEquals('Y', modelY.modelCode)
+        assertEquals("Model Y", modelY.modelName)
+        assertEquals(2023, modelY.modelYear)
+        assertEquals("2023 Model Y", modelY.shortTitle)
+        assertEquals("Dual Motor AWD (Long Range)", modelY.driveUnit)
+        assertEquals("Electric (Lithium-Ion NMC / NCA)", modelY.batteryType)
+        assertEquals("Fremont, CA (USA)", modelY.plantLocation)
+        assertEquals("123456", modelY.serialNumber)
+
+        // 2024 Model 3 Giga Shanghai LFP Single Motor RWD
+        val model3 = com.teslakey.companion.ble.VinUtils.parseVinInfo("LRW3E7FS0RC654321")!!
+        assertTrue(model3.isKnownTeslaModel)
+        assertEquals("Model 3", model3.modelName)
+        assertEquals(2024, model3.modelYear)
+        assertEquals("Electric (LFP · Lithium Iron Phosphate)", model3.batteryType)
+        assertEquals("Shanghai (Giga Shanghai, China)", model3.plantLocation)
+
+        // 2022 Model S Plaid (Fremont)
+        val modelS = com.teslakey.companion.ble.VinUtils.parseVinInfo("5YJSA1E60NF000042")!!
+        assertTrue(modelS.isKnownTeslaModel)
+        assertEquals("Model S", modelS.modelName)
+        assertEquals(2022, modelS.modelYear)
+        assertEquals("Tri Motor AWD (Plaid)", modelS.driveUnit)
+
+        // 2024 Cybertruck Cyberbeast (Giga Texas)
+        val cyber = com.teslakey.companion.ble.VinUtils.parseVinInfo("7G2CEHEE0RA000777")!!
+        assertTrue(cyber.isKnownTeslaModel)
+        assertEquals("Cybertruck", cyber.modelName)
+        assertEquals(2024, cyber.modelYear)
+        assertEquals("Tri Motor AWD (Cyberbeast)", cyber.driveUnit)
+        assertEquals("Austin, TX (Giga Texas, USA)", cyber.plantLocation)
+
+        // 2025 Model Y Juniper (Giga Berlin)
+        val juniper = com.teslakey.companion.ble.VinUtils.parseVinInfo("XP7YGCEK0SB111222")!!
+        assertTrue(juniper.isKnownTeslaModel)
+        assertEquals("Model Y Juniper", juniper.modelName)
+        assertEquals(2025, juniper.modelYear)
+        assertEquals("Berlin-Brandenburg (Giga Berlin, Germany)", juniper.plantLocation)
+
+        // Non-Tesla VIN should NOT trigger automatic Tesla model detection (falls back to manual selection)
+        val nonTesla = com.teslakey.companion.ble.VinUtils.parseVinInfo("WBA3A5C50CF256991")!!
+        assertFalse(nonTesla.isKnownTeslaModel)
+    }
 }

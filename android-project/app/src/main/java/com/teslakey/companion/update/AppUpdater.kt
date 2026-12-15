@@ -34,6 +34,7 @@ import java.net.URLDecoder
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 import javax.net.ssl.SSLException
 
 data class UpdateInfo(
@@ -261,9 +262,15 @@ class AppUpdater(
                     tempFile.delete()
                     return@withContext Result.failure(IllegalStateException("Downloaded APK is empty"))
                 }
+                if (totalBytes > 0L && downloadedBytes != totalBytes) {
+                    tempFile.delete()
+                    return@withContext Result.failure(
+                        IllegalStateException("Incomplete APK download ($downloadedBytes / $totalBytes bytes)")
+                    )
+                }
             }
 
-            if (!hasValidZipMagic(tempFile)) {
+            if (!hasValidZipMagic(tempFile) || !hasValidApkZipStructure(tempFile)) {
                 tempFile.delete()
                 return@withContext Result.failure(IllegalStateException("Downloaded file is not a valid APK archive"))
             }
@@ -313,15 +320,20 @@ class AppUpdater(
      */
     private fun validateDownloadedApk(context: Context, apkFile: File): String? {
         if (!apkFile.exists() || apkFile.length() < 1024L) {
+            apkFile.delete()
             return "APK ფაილი არ მოიძებნა ან არასრულია."
         }
-        if (!hasValidZipMagic(apkFile)) {
-            return "ჩამოტვირთული ფაილი დაზიანებულია (არასწორი APK არქივი)."
+        if (!hasValidZipMagic(apkFile) || !hasValidApkZipStructure(apkFile)) {
+            apkFile.delete()
+            return "ჩამოტვირთული ფაილი დაზიანებულია ან არასრულია (არასწორი APK არქივი)."
         }
 
         val pm = context.packageManager
         val archiveInfo = readArchivePackageInfo(pm, apkFile)
-            ?: return "APK ფაილის წაკითხვა ვერ მოხერხდა (დაზიანებული ან არასრული გადმოწერა)."
+        if (archiveInfo == null) {
+            apkFile.delete()
+            return "APK ფაილის წაკითხვა ვერ მოხერხდა (დაზიანებული ან არასრული გადმოწერა)."
+        }
 
         if (archiveInfo.packageName != context.packageName) {
             return "პაკეტის სახელი არ ემთხვევა (${archiveInfo.packageName})."
@@ -455,6 +467,21 @@ class AppUpdater(
                     header[1] == 0x4B.toByte() &&
                     header[2] == 0x03.toByte() &&
                     header[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Verifies the APK ZIP End-of-Central-Directory and essential Android entries (`AndroidManifest.xml`,
+     * `classes.dex`) so truncated or corrupted downloads never reach Android PackageInstaller.
+     */
+    private fun hasValidApkZipStructure(file: File): Boolean {
+        if (!file.exists() || file.length() < 1024L) return false
+        return runCatching {
+            ZipFile(file).use { zip ->
+                val manifest = zip.getEntry("AndroidManifest.xml")
+                val dex = zip.getEntry("classes.dex")
+                manifest != null && manifest.size > 0L && dex != null && dex.size > 0L
             }
         }.getOrDefault(false)
     }

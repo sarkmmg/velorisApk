@@ -21,8 +21,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -31,10 +33,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teslakey.companion.R
 import com.teslakey.companion.ble.VehicleClosureState
+import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.TeslaVehicleSchematicCard
+import com.teslakey.companion.ui.components.VehicleVinDetailsCard
+import com.teslakey.companion.ui.components.resolveBatteryLevelColor
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -120,6 +125,8 @@ fun TelemetryScreen(
             }
         }
 
+        val decodedVinInfo = remember(vin) { VinUtils.parseVinInfo(vin) }
+
         // Visual Car Schematic right at top of Telemetry
         TeslaVehicleSchematicCard(
             vin = vin,
@@ -135,6 +142,10 @@ fun TelemetryScreen(
             lastUpdatedEpochMs = lastUpdatedEpochMs,
             interactive = false
         )
+
+        if (decodedVinInfo != null) {
+            VehicleVinDetailsCard(vinInfo = decodedVinInfo)
+        }
 
         if (isAsleep) {
             Surface(
@@ -195,6 +206,11 @@ fun TelemetryScreen(
                 MetricTile(
                     label = stringResource(R.string.battery_label),
                     value = telemetry.battery?.let { "$it%" } ?: "—",
+                    valueColor = resolveBatteryLevelColor(
+                        batteryPct = telemetry.battery,
+                        isCharging = snapshot.isCharging == true ||
+                            telemetry.charging?.state.equals("Charging", ignoreCase = true)
+                    ),
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
@@ -406,7 +422,8 @@ fun TelemetryScreen(
 private fun MetricTile(
     label: String,
     value: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    valueColor: Color = TextPrimary
 ) {
     Surface(
         modifier = modifier,
@@ -424,7 +441,7 @@ private fun MetricTile(
                 style = MaterialTheme.typography.headlineMedium,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary
+                color = valueColor
             )
         }
     }

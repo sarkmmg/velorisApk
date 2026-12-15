@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Icon
@@ -37,6 +38,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -61,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.teslakey.companion.R
 import com.teslakey.companion.ble.CommandConfirmationState
 import com.teslakey.companion.ble.CommandDomainTag
+import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
@@ -100,6 +105,16 @@ fun TeslaHeroVehicleCard(
     val isCharging = snapshot.isCharging == true ||
         telemetry?.charging?.state.equals("Charging", ignoreCase = true) ||
         (telemetry?.charging?.powerKw ?: 0.0) > 0.0
+    val batteryTint = resolveBatteryLevelColor(batteryPct, isCharging)
+    val vinInfo = remember(vin) { VinUtils.parseVinInfo(vin) }
+    var showVinDetailsDialog by remember { mutableStateOf(false) }
+
+    if (showVinDetailsDialog && vinInfo != null) {
+        VehicleVinDetailsDialog(
+            vinInfo = vinInfo,
+            onDismiss = { showVinDetailsDialog = false }
+        )
+    }
     val gear = if (isCharging) "P" else (telemetry?.gear?.takeIf { it.isNotBlank() } ?: "P")
     val headlightsActive = headlightsLit || telemetry?.headlightsOn == true
     val fogLightsActive = telemetry?.fogLightsOn == true
@@ -176,7 +191,7 @@ fun TeslaHeroVehicleCard(
                         Icon(
                             imageVector = if (isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                             contentDescription = null,
-                            tint = if (isCharging) EmeraldNominal else AmberWarning,
+                            tint = batteryTint,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -238,16 +253,51 @@ fun TeslaHeroVehicleCard(
                     }
                 }
 
-                Text(
-                    text = modelPreset.displayName,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = vinInfo != null) { showVinDetailsDialog = true }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = modelPreset.displayName,
+                        fontSize = 20.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (vinInfo != null) {
+                        val subtitle = listOfNotNull(
+                            vinInfo.modelYear?.toString(),
+                            vinInfo.driveUnit?.substringBefore(" (")
+                        ).joinToString(" · ")
+                        if (subtitle.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = subtitle,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = S3xyCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = stringResource(R.string.vin_specs_title),
+                                    tint = S3xyCyan.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Hero 3/4 Photorealistic Studio Vehicle Render with Body-Only Clearcoat Paint Shader

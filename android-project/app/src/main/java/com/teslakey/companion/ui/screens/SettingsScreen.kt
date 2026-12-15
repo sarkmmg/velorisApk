@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teslakey.companion.BuildConfig
 import com.teslakey.companion.R
+import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
@@ -64,6 +65,7 @@ import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.components.VehiclePaints
+import com.teslakey.companion.ui.components.VehicleVinDetailsCard
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -120,6 +122,7 @@ fun SettingsScreen(
     var adminStatusMsg by remember { mutableStateOf<String?>(null) }
 
     val modelPreset = VehicleModelPreset.resolve(config.vehicleModelId, config.vin)
+    val decodedVinInfo = remember(vin) { VinUtils.parseVinInfo(vin) }
 
     LaunchedEffect(config.userKey) {
         onRefreshTrustedDevices()
@@ -127,6 +130,7 @@ fun SettingsScreen(
 
     if (showAppearanceSheet) {
         VehicleAppearanceSheet(
+            vin = config.vin,
             selectedModel = modelPreset,
             selectedPaintHex = config.vehiclePaintHex,
             onSelectAppearance = onSelectAppearance,
@@ -560,7 +564,11 @@ fun SettingsScreen(
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 modifier = Modifier.size(14.dp)
                             ) {}
-                            Text(modelPreset.displayName, color = TextSecondary, fontSize = 12.sp)
+                            Text(
+                                text = decodedVinInfo?.shortTitle?.takeIf { it.isNotBlank() } ?: modelPreset.displayName,
+                                color = TextSecondary,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }
@@ -568,7 +576,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = vin,
                     onValueChange = {
-                        vin = it.uppercase().take(17)
+                        vin = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17)
                         savedBanner = false
                     },
                     label = { Text(stringResource(R.string.vin_label)) },
@@ -576,6 +584,10 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (decodedVinInfo != null) {
+                    VehicleVinDetailsCard(vinInfo = decodedVinInfo)
+                }
 
                 // Editable Car Browser Base URL (default https://teslamedia.onrender.com)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

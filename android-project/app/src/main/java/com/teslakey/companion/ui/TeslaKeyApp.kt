@@ -1392,12 +1392,19 @@ private fun QuickVinDialog(
                     }
                 }
                 if (vinInfo != null) {
-                    val desc = listOfNotNull(vinInfo.modelYear?.toString(), vinInfo.modelName).joinToString(" ")
                     Text(
-                        text = stringResource(R.string.vin_vehicle_detected, desc),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary
+                        text = stringResource(R.string.vin_vehicle_detected, vinInfo.shortTitle),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = EmeraldNominal
                     )
+                    if (vinInfo.compactSpecs.isNotBlank()) {
+                        Text(
+                            text = vinInfo.compactSpecs,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
                 }
                 if (matchesConnectedCar != null && connectedBleLocalName != null) {
                     Text(

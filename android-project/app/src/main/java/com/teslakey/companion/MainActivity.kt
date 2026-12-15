@@ -204,6 +204,7 @@ class MainActivity : FragmentActivity() {
                         updateUiState = updateUiState.copy(
                             showDialog = true,
                             awaitingInstallPermission = false,
+                            downloadedApkFile = null,
                             downloadError = event.message
                         )
                     }
@@ -396,21 +397,18 @@ class MainActivity : FragmentActivity() {
                         prefsRepository.saveBridgeConfig(next)
                         if (VinUtils.isValidVin(clean)) {
                             val info = VinUtils.parseVinInfo(clean)
-                            val detectedModelId = when (info?.modelCode) {
-                                'Y' -> "model_y"
-                                '3' -> "model_3"
-                                'S' -> "model_s"
-                                'X' -> "model_x"
-                                'C' -> "cybertruck"
-                                else -> bridgeConfig.vehicleModelId
-                            }
+                            val detectedModelId = VehicleModelPreset.fromVin(clean)?.id
+                                ?: bridgeConfig.vehicleModelId
+                            val existingEntry = bridgeConfig.vehicles.firstOrNull { it.vin.equals(clean, ignoreCase = true) }
                             bridgeConfig = prefsRepository.upsertVehicle(
                                 VehicleGarageEntry(
                                     vin = clean,
-                                    nickname = info?.modelName ?: bridgeConfig.vehicleModelId,
+                                    nickname = existingEntry?.nickname?.takeIf { it.isNotBlank() }
+                                        ?: info?.shortTitle?.takeIf { it.isNotBlank() }
+                                        ?: VehicleModelPreset.resolve(detectedModelId, clean).displayName,
                                     modelId = detectedModelId,
-                                    paintHex = bridgeConfig.vehiclePaintHex,
-                                    tpmsMinBar = bridgeConfig.tpmsMinBar
+                                    paintHex = existingEntry?.paintHex ?: bridgeConfig.vehiclePaintHex,
+                                    tpmsMinBar = existingEntry?.tpmsMinBar ?: bridgeConfig.tpmsMinBar
                                 ),
                                 makeActive = true
                             )
@@ -526,11 +524,13 @@ class MainActivity : FragmentActivity() {
                                     prefsRepository.selectActiveVehicle(matchedVin)
                                 } else {
                                     val info = VinUtils.parseVinInfo(matchedVin)
+                                    val detectedModelId = VehicleModelPreset.fromVin(matchedVin)?.id
+                                        ?: bridgeConfig.vehicleModelId
                                     prefsRepository.upsertVehicle(
                                         VehicleGarageEntry(
                                             vin = matchedVin,
-                                            nickname = info?.modelName ?: bridgeConfig.vehicleModelId,
-                                            modelId = bridgeConfig.vehicleModelId,
+                                            nickname = info?.shortTitle ?: VehicleModelPreset.resolve(detectedModelId, matchedVin).displayName,
+                                            modelId = detectedModelId,
                                             paintHex = bridgeConfig.vehiclePaintHex,
                                             tpmsMinBar = bridgeConfig.tpmsMinBar
                                         ),
@@ -551,11 +551,13 @@ class MainActivity : FragmentActivity() {
                                     prefsRepository.selectActiveVehicle(matchedVin)
                                 } else {
                                     val info = VinUtils.parseVinInfo(matchedVin)
+                                    val detectedModelId = VehicleModelPreset.fromVin(matchedVin)?.id
+                                        ?: bridgeConfig.vehicleModelId
                                     prefsRepository.upsertVehicle(
                                         VehicleGarageEntry(
                                             vin = matchedVin,
-                                            nickname = info?.modelName ?: bridgeConfig.vehicleModelId,
-                                            modelId = bridgeConfig.vehicleModelId,
+                                            nickname = info?.shortTitle ?: VehicleModelPreset.resolve(detectedModelId, matchedVin).displayName,
+                                            modelId = detectedModelId,
                                             paintHex = bridgeConfig.vehiclePaintHex,
                                             tpmsMinBar = bridgeConfig.tpmsMinBar
                                         ),
@@ -685,7 +687,25 @@ class MainActivity : FragmentActivity() {
                         )
                     },
                     onSaveConfig = { updated ->
-                        prefsRepository.saveBridgeConfig(updated)
+                        val cleanVin = SecurePrefsRepository.sanitizeVinKey(updated.vin)
+                        val autoModelId = VehicleModelPreset.fromVin(cleanVin)?.id
+                        val resolvedConfig = if (autoModelId != null) {
+                            val updatedVehicles = updated.vehicles.map { entry ->
+                                if (entry.vin.equals(cleanVin, ignoreCase = true)) {
+                                    entry.copy(modelId = autoModelId)
+                                } else {
+                                    entry
+                                }
+                            }
+                            updated.copy(
+                                vin = cleanVin,
+                                vehicleModelId = autoModelId,
+                                vehicles = updatedVehicles
+                            )
+                        } else {
+                            updated.copy(vin = cleanVin)
+                        }
+                        prefsRepository.saveBridgeConfig(resolvedConfig)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                         webShellUrl = bridgeConfig.serverBaseUrl
                         bleEngine.setActiveVin(bridgeConfig.vin)
@@ -695,6 +715,7 @@ class MainActivity : FragmentActivity() {
                         uploader.refreshFromPrefs()
                         uploader.syncAccountAndSettings(currentLanguage)
                         uploader.syncActiveVehicleSettings()
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
                         syncBackgroundServiceState()
                     },
                     onClearWebCache = { clearWebShellCache() },
@@ -1160,6 +1181,7 @@ class MainActivity : FragmentActivity() {
                     updateUiState = updateUiState.copy(
                         showDialog = true,
                         awaitingInstallPermission = false,
+                        downloadedApkFile = null,
                         downloadError = result.message
                     )
                 }

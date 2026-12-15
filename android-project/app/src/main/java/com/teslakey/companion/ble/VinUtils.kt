@@ -2,17 +2,41 @@ package com.teslakey.companion.ble
 
 import java.security.MessageDigest
 
+enum class BatteryColorTier {
+    UNKNOWN,
+    CRITICAL_RED,   // < 20% (0..19%)
+    LOW_AMBER,      // 20..29%
+    HEALTHY_GREEN   // >= 30% (30..100%)
+}
+
 data class VehicleVinInfo(
     val modelCode: Char,
     val modelName: String,
     val modelYear: Int?,
     val isBlePhoneKeySupported: Boolean,
-    val usesWirelessChargerNfc: Boolean
-)
+    val usesWirelessChargerNfc: Boolean,
+    val vin: String = "",
+    val wmi: String = "",
+    val isKnownTeslaModel: Boolean = false,
+    val manufacturer: String? = null,
+    val bodyType: String? = null,
+    val batteryType: String? = null,
+    val driveUnit: String? = null,
+    val plantLocation: String? = null,
+    val serialNumber: String? = null
+) {
+    /** Compact title such as "2023 Model Y" or "Model 3". */
+    val shortTitle: String
+        get() = listOfNotNull(modelYear?.toString(), modelName).joinToString(" ")
+
+    /** Compact one-line technical summary such as "Dual Motor AWD (Long Range) · Fremont, CA (USA)". */
+    val compactSpecs: String
+        get() = listOfNotNull(driveUnit, batteryType, plantLocation).joinToString(" · ")
+}
 
 /**
  * Computes Tesla's BLE advertisement local name from a 17-character VIN
- * and decodes model / year compatibility & NFC reader location.
+ * and decodes full vehicle specifications (model, year, body, battery, drive unit, plant, NFC location).
  *
  * Verified against github.com/teslamotors/vehicle-command (pkg/protocol/protocol.md):
  * Tesla vehicles advertise: "S" + lowercase hex of first 8 bytes of SHA1(VIN) + "C".
@@ -21,6 +45,19 @@ object VinUtils {
     private val VIN_REGEX = Regex("^[A-HJ-NPR-Z0-9]{17}$")
     val BLE_NAME_REGEX = Regex("^S[0-9a-fA-F]{16}[A-Z]$")
     val MODERN_BLE_NAME_REGEX = Regex("^Tesla\\s+[A-Z0-9]{6}$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Classifies battery percentage into display color tiers:
+     * - 30..100% -> HEALTHY_GREEN
+     * - 20..29%  -> LOW_AMBER (orange)
+     * - 0..19%   -> CRITICAL_RED (red in all cases)
+     */
+    fun classifyBatteryColorTier(batteryPct: Int?): BatteryColorTier = when {
+        batteryPct == null -> BatteryColorTier.UNKNOWN
+        batteryPct < 20 -> BatteryColorTier.CRITICAL_RED
+        batteryPct < 30 -> BatteryColorTier.LOW_AMBER
+        else -> BatteryColorTier.HEALTHY_GREEN
+    }
 
     private val YEAR_CODES = mapOf(
         'A' to 2010, 'B' to 2011, 'C' to 2012, 'D' to 2013, 'E' to 2014,
@@ -56,20 +93,110 @@ object VinUtils {
         val normalized = vin.trim().uppercase()
         if (!isValidVin(normalized)) return null
 
+        val wmi = normalized.take(3)
         val modelCode = normalized[3]
+        val bodyCode = normalized[4]
+        val batteryCode = normalized[6]
+        val driveCode = normalized[7]
         val yearCode = normalized[9]
+        val plantCode = normalized[10]
+        val serialNumber = normalized.substring(11, 17)
         val year = YEAR_CODES[yearCode]
-        val modelName = when (modelCode) {
-            '3' -> "Model 3"
-            'Y' -> "Model Y"
-            'S' -> "Model S"
-            'X' -> "Model X"
-            'C' -> "Cybertruck"
+        val isKnownTesla = wmi in TESLA_WMIS && modelCode in TESLA_MODEL_CODES
+
+        val modelName = when {
+            !isKnownTesla -> "Tesla"
+            modelCode == '3' -> "Model 3"
+            modelCode == 'Y' -> if ((year ?: 0) >= 2025) "Model Y Juniper" else "Model Y"
+            modelCode == 'S' -> "Model S"
+            modelCode == 'X' -> "Model X"
+            modelCode == 'C' -> "Cybertruck"
+            modelCode == 'R' -> "Roadster"
             else -> "Tesla"
         }
 
+        val manufacturer = when (wmi) {
+            "5YJ" -> "Tesla, Inc. (USA)"
+            "7SA" -> "Tesla, Inc. (USA · MPV)"
+            "7G2" -> "Tesla, Inc. (USA · Truck)"
+            "LRW" -> "Tesla China (Giga Shanghai)"
+            "XP7" -> "Tesla Europe (Giga Berlin)"
+            "SFZ" -> "Tesla Motors UK"
+            else -> null
+        }
+
+        val bodyType = if (!isKnownTesla) null else when {
+            modelCode == 'C' && bodyCode == 'E' -> "Crew Cab Pickup 4-Door (LHD)"
+            bodyCode == 'A' -> "Hatchback 5-Door (LHD)"
+            bodyCode == 'B' -> "Hatchback 5-Door (RHD)"
+            bodyCode == 'C' -> "SUV / MPV 5-Door (LHD)"
+            bodyCode == 'D' -> "SUV / MPV 5-Door (RHD)"
+            bodyCode == 'E' -> "Sedan 4-Door (LHD)"
+            bodyCode == 'F' -> "Sedan 4-Door (RHD)"
+            bodyCode == 'G' -> "SUV / Crossover 5-Door (LHD)"
+            bodyCode == 'H' -> "SUV / Crossover 5-Door (RHD)"
+            else -> null
+        }
+
+        val batteryType = if (!isKnownTesla) null else when (batteryCode) {
+            'E' -> "Electric (Lithium-Ion NMC / NCA)"
+            'F' -> "Electric (LFP · Lithium Iron Phosphate)"
+            'H' -> "High Capacity Lithium-Ion"
+            'S' -> "Standard Capacity Lithium-Ion"
+            'V' -> "Ultra Capacity Lithium-Ion"
+            else -> null
+        }
+
+        val driveUnit = if (!isKnownTesla) null else when (modelCode) {
+            '3', 'Y' -> when (driveCode) {
+                'A' -> "Single Motor RWD (Standard)"
+                'B' -> "Dual Motor AWD (Long Range)"
+                'C' -> "Dual Motor AWD (Performance)"
+                'D' -> "Single Motor RWD"
+                'E' -> "Dual Motor AWD (Long Range)"
+                'F' -> "Dual Motor AWD (Performance)"
+                'J' -> "Single Motor RWD (Standard)"
+                'K' -> "Dual Motor AWD (Long Range)"
+                'L' -> "Dual Motor AWD (Performance)"
+                'R' -> "Single Motor RWD (Hairpin)"
+                'S' -> "Single Motor RWD"
+                'T' -> "Dual Motor AWD (Performance)"
+                else -> null
+            }
+            'S', 'X' -> when (driveCode) {
+                '1' -> "Single Motor RWD"
+                '2' -> "Dual Motor AWD"
+                '3', '4' -> "Dual Motor AWD (Performance)"
+                '5' -> "Dual Motor AWD (Long Range)"
+                '6' -> "Tri Motor AWD (Plaid)"
+                'C' -> "Dual Motor AWD"
+                'G' -> "Single Motor RWD"
+                'N' -> "Single Motor RWD"
+                'P' -> "Single Motor RWD (Performance)"
+                else -> null
+            }
+            'C' -> when (driveCode) {
+                'D' -> "Dual Motor AWD"
+                'E' -> "Tri Motor AWD (Cyberbeast)"
+                else -> null
+            }
+            else -> null
+        }
+
+        val plantLocation = if (!isKnownTesla) null else when (plantCode) {
+            'F' -> "Fremont, CA (USA)"
+            'A' -> "Austin, TX (Giga Texas, USA)"
+            'C' -> "Shanghai (Giga Shanghai, China)"
+            'B' -> "Berlin-Brandenburg (Giga Berlin, Germany)"
+            'P' -> "Palo Alto, CA (USA)"
+            'R' -> "Reno, NV (Giga Nevada, USA)"
+            '1' -> "Menlo Park, CA (USA)"
+            '3' -> "Hethel (UK)"
+            else -> null
+        }
+
         // Pre-2021 Model S and Model X do not support Tesla BLE Vehicle Command protocol.
-        val isPre2021LegacySX = (modelCode == 'S' || modelCode == 'X') && (year != null && year < 2021)
+        val isPre2021LegacySX = isKnownTesla && (modelCode == 'S' || modelCode == 'X') && (year != null && year < 2021)
         val isBleSupported = !isPre2021LegacySX
 
         // Legacy Model 3 (<2024) and legacy Model Y (<2025) read NFC cards behind the cupholders;
@@ -86,13 +213,22 @@ object VinUtils {
             modelName = modelName,
             modelYear = year,
             isBlePhoneKeySupported = isBleSupported,
-            usesWirelessChargerNfc = usesWirelessChargerNfc
+            usesWirelessChargerNfc = usesWirelessChargerNfc,
+            vin = normalized,
+            wmi = wmi,
+            isKnownTeslaModel = isKnownTesla,
+            manufacturer = manufacturer,
+            bodyType = bodyType,
+            batteryType = batteryType,
+            driveUnit = driveUnit,
+            plantLocation = plantLocation,
+            serialNumber = serialNumber
         )
     }
 
     private val TESLA_WMIS = setOf("5YJ", "7SA", "7G2", "LRW", "XP7", "SFZ")
     private val NORTH_AMERICAN_TESLA_WMIS = setOf("5YJ", "7SA", "7G2")
-    private val TESLA_MODEL_CODES = setOf('3', 'Y', 'S', 'X', 'C')
+    private val TESLA_MODEL_CODES = setOf('3', 'Y', 'S', 'X', 'C', 'R')
     private val VIN_WEIGHTS = intArrayOf(8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
     private val VIN_TRANSLITERATION = mapOf(
         'A' to 1, 'B' to 2, 'C' to 3, 'D' to 4, 'E' to 5, 'F' to 6, 'G' to 7, 'H' to 8,

@@ -27,6 +27,9 @@ android {
                 System.getProperty("user.home")?.takeIf { it.isNotBlank() }?.let { file("$it/.android/debug.keystore") },
                 System.getenv("HOME")?.takeIf { it.isNotBlank() }?.let { file("$it/.android/debug.keystore") }
             )
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
             val chosenKeystore = candidates.firstOrNull { it.exists() && it.length() > 100L }
             if (chosenKeystore != null) {
                 storeFile = chosenKeystore

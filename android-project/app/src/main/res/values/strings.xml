@@ -437,4 +437,19 @@
     <string name="distance_from_car_m">~%1$d m from car</string>
     <string name="route_from_car_action">Route from car · Google Maps</string>
     <string name="search_chargers_here_action">Chargers</string>
+
+    <!-- Decoded VIN Vehicle Specifications & Auto Model Detection -->
+    <string name="vin_specs_title">Vehicle Details (VIN)</string>
+    <string name="vin_specs_auto_detected">Auto-detected from VIN</string>
+    <string name="vin_specs_manual_fallback">Could not detect model from VIN — select manually:</string>
+    <string name="vin_spec_model">Model</string>
+    <string name="vin_spec_year">Model Year</string>
+    <string name="vin_spec_drive">Drive / Motor</string>
+    <string name="vin_spec_battery">Battery</string>
+    <string name="vin_spec_body">Body Style</string>
+    <string name="vin_spec_plant">Assembly Plant</string>
+    <string name="vin_spec_manufacturer">Manufacturer</string>
+    <string name="vin_spec_serial">Serial #</string>
+    <string name="vin_spec_tap_details">Tap for full specs</string>
+    <string name="vin_spec_unknown">Unknown</string>
 </resources>
