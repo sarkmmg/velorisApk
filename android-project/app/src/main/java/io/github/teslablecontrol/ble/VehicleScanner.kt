@@ -248,23 +248,41 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
     }
 
     /**
-     * Looks for the car with [vin]. Checks already-connected/bonded GATT devices first,
-     * then runs combined hardware-filtered + wide BLE scanning.
+     * Looks for the car matching [vin] (which may be a 17-character VIN, a Tesla BLE local name
+     * like `S<16hex>C`, or a synthetic VIN-less BLE identifier). Checks already-connected/bonded
+     * GATT devices first, then runs combined hardware-filtered + wide BLE scanning.
      */
     suspend fun find(vin: String, timeout: Duration): Sighting? {
-        val name = TeslaBle.localName(vin)
-        log.info("Scanning for $name")
+        val trimmed = vin.trim()
+        val targetName: String? = when {
+            TeslaBle.isVehicleLocalName(trimmed) -> trimmed
+            trimmed.length == 17 && !trimmed.startsWith("BLE_", ignoreCase = true) && trimmed.all { it.isLetterOrDigit() } ->
+                TeslaBle.localName(trimmed)
+            else -> null
+        }
+        log.info(if (targetName != null) "Scanning for $targetName" else "Scanning for nearby Tesla BLE vehicle")
 
-        connectedOrBondedTeslas(name).firstOrNull { it.name.equals(name, ignoreCase = true) }?.let {
+        if (targetName != null) {
+            connectedOrBondedTeslas(targetName).firstOrNull { it.name.equals(targetName, ignoreCase = true) }?.let {
+                log.info("Using already-connected/bonded car ${it.name} (${it.device.address})")
+                return it
+            }
+            val exact = withTimeoutOrNull(timeout * 3 / 4) {
+                sightings(targetName).first { it.name.equals(targetName, ignoreCase = true) }
+            }
+            val found = exact ?: withTimeoutOrNull(timeout / 4) {
+                sightings(targetName).first { it.isTeslaMatch }
+            }
+            log.info(if (found != null) "Found car ${found.name} at ${found.rssi} dBm" else "Car not found in scan")
+            return found
+        }
+
+        connectedOrBondedTeslas(null).firstOrNull()?.let {
             log.info("Using already-connected/bonded car ${it.name} (${it.device.address})")
             return it
         }
-
-        val exact = withTimeoutOrNull(timeout * 3 / 4) {
-            sightings(name).first { it.name.equals(name, ignoreCase = true) }
-        }
-        val found = exact ?: withTimeoutOrNull(timeout / 4) {
-            sightings(name).first { it.isTeslaMatch }
+        val found = withTimeoutOrNull(timeout) {
+            sightings(null).first { it.isTeslaMatch }
         }
         log.info(if (found != null) "Found car ${found.name} at ${found.rssi} dBm" else "Car not found in scan")
         return found

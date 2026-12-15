@@ -90,6 +90,7 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit()
             .putString(KEY_VEHICLE_ID, config.vehicleId.trim())
             .putString(KEY_VIN, activeVin)
+            .putString(KEY_BLE_VEHICLE_KEY, config.bleVehicleKey.trim())
             .putBoolean(KEY_PASSIVE_PHONE_KEY, config.passivePhoneKeyEnabled)
             .putBoolean(KEY_BLE_ENABLED, config.bleEnabled)
             .putBoolean(KEY_ENROLLED, config.isKeyEnrolled)
@@ -143,6 +144,7 @@ class SecurePrefsRepository(context: Context) {
         return BridgeConfig(
             vehicleId = prefs.getString(KEY_VEHICLE_ID, "") ?: "",
             vin = activeVin,
+            bleVehicleKey = (prefs.getString(KEY_BLE_VEHICLE_KEY, "") ?: "").trim(),
             passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, false),
             bleEnabled = prefs.getBoolean(KEY_BLE_ENABLED, true),
             isKeyEnrolled = prefs.getBoolean(KEY_ENROLLED, false),
@@ -356,6 +358,10 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_BLE_ENABLED, enabled).apply()
     }
 
+    fun setBleVehicleKey(key: String) {
+        prefs.edit().putString(KEY_BLE_VEHICLE_KEY, key.trim()).apply()
+    }
+
     fun setOnboardingCompleted(done: Boolean) {
         prefs.edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
     }
@@ -526,6 +532,7 @@ class SecurePrefsRepository(context: Context) {
         private const val PREFS_NAME = "teslamedia_secure_prefs"
         private const val KEY_VEHICLE_ID = "vehicle_id"
         private const val KEY_VIN = "vehicle_vin"
+        private const val KEY_BLE_VEHICLE_KEY = "s3xy_ble_vehicle_key"
         private const val KEY_PASSIVE_PHONE_KEY = "passive_phone_key"
         private const val KEY_BLE_ENABLED = "s3xy_ble_enabled"
         private const val KEY_ENROLLED = "key_enrolled"
@@ -556,6 +563,7 @@ class SecurePrefsRepository(context: Context) {
 data class BridgeConfig(
     val vehicleId: String = "",
     val vin: String = "",
+    val bleVehicleKey: String = "",
     val passivePhoneKeyEnabled: Boolean = false,
     val bleEnabled: Boolean = true,
     val isKeyEnrolled: Boolean = false,
@@ -578,6 +586,9 @@ data class BridgeConfig(
     val personalTheme: String = "",
     val globalDefaultTheme: String = SecurePrefsRepository.THEME_S3XY
 ) {
+    val effectiveBleKey: String
+        get() = vin.trim().uppercase().takeIf { it.length == 17 } ?: bleVehicleKey.trim()
+
     val effectiveTheme: String
         get() = personalTheme.ifBlank { globalDefaultTheme }.ifBlank { SecurePrefsRepository.THEME_S3XY }
 

@@ -72,10 +72,12 @@
     <string name="scanning_tip_tesla_app">Tip: If the official Tesla app is running or the car is asleep, open a door/wake the car, or toggle "Show all BLE devices" below.</string>
     <string name="show_all_ble_devices">Show all nearby BLE devices</string>
     <string name="ble_already_connected_phone">Connected on phone</string>
-    <string name="mac_address_label">Or connect directly by BLE MAC</string>
-    <string name="mac_address_hint">e.g. 04:EE:03:EF:95:2C</string>
-    <string name="toggle_mac_connect">Connect by MAC</string>
-    <string name="connect_mac">Connect MAC</string>
+    <string name="ble_mode_scan">BLE Scan</string>
+    <string name="ble_mode_vin">By VIN</string>
+    <string name="ble_scan_mode_desc">No VIN required — lists nearby BLE vehicles so you can select and connect directly.</string>
+    <string name="ble_vin_mode_desc">Optional: enter your 17-character VIN to find your exact vehicle and enable encrypted controls.</string>
+    <string name="ble_selected_badge">Selected</string>
+    <string name="ble_tesla_badge">Tesla BLE</string>
     <string name="connect_device">Connect</string>
     <string name="ble_vin_matched">VIN Matched · Selected</string>
     <string name="confirm_and_request_key">Confirm &amp; Send Key Request</string>

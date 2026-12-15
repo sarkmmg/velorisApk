@@ -205,7 +205,12 @@ export const STRINGS = {
     addVehicleNamePlaceholder: 'მეტსახელი (მაგ. Model 3 Performance)',
 
     // BLE Key
-    vinLabel: 'ავტომობილის VIN (17 სიმბოლო)',
+    bleModeScan: 'BLE ძებნა',
+    bleModeVin: 'VIN კოდით',
+    bleScanModeDesc: 'VIN კოდი არ არის აუცილებელი — მოძებნეთ ახლომდებარე BLE მანქანები და აირჩიეთ სიიდან.',
+    bleVinModeDesc: 'შეიყვანეთ 17-სიმბოლოიანი VIN კონკრეტულად თქვენი მანქანის საპოვნელად.',
+    bleTeslaBadge: 'Tesla BLE',
+    vinLabel: 'ავტომობილის VIN (17 სიმბოლო · არასავალდებულო)',
     expectedBle: 'მოსალოდნელი BLE სახელი',
     scanBle: 'BLE სკანირება',
     disconnect: 'გათიშვა',
@@ -487,7 +492,12 @@ export const STRINGS = {
     addVehicleNamePlaceholder: 'Nickname (e.g. Model 3 Performance)',
 
     // BLE Key
-    vinLabel: 'Vehicle VIN (17 chars)',
+    bleModeScan: 'BLE Scan',
+    bleModeVin: 'By VIN',
+    bleScanModeDesc: 'No VIN required — scan nearby BLE vehicles and tap yours to connect.',
+    bleVinModeDesc: 'Enter your 17-character VIN to target your specific vehicle.',
+    bleTeslaBadge: 'Tesla BLE',
+    vinLabel: 'Vehicle VIN (17 chars · optional)',
     expectedBle: 'Expected BLE Name',
     scanBle: 'Scan BLE',
     disconnect: 'Disconnect',

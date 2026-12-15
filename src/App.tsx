@@ -329,7 +329,7 @@ export default function App() {
     }
   });
   const [discoveredDevices, setDiscoveredDevices] = useState<
-    { localName: string; address: string; rssi: number }[]
+    { localName: string; address: string; rssi: number; isVinMatch?: boolean }[]
   >([]);
   const [enrollmentStep, setEnrollmentStep] = useState<'idle' | 'tap_card' | 'enrolled'>(
     'enrolled'
@@ -1096,17 +1096,37 @@ export default function App() {
     }
   };
 
-  const handleStartScan = () => {
+  const handleStartScan = (useVinFilter = false) => {
     if (!bleAppEnabled) return;
     setBleScanning(true);
-    const targetName = isValidVin(simState.vin)
-      ? vinToBleLocalName(simState.vin)
-      : 'S8a4f2c19d0e17b3aC';
+    const hasValidVin = isValidVin(simState.vin);
+    const vinTargetName = hasValidVin ? vinToBleLocalName(simState.vin) : 'S8a4f2c19d0e17b3aC';
+
+    if (useVinFilter) {
+      setDiscoveredDevices([
+        {
+          localName: vinTargetName,
+          address: 'E4:C8:19:4A:2B:91',
+          rssi: -52,
+          isVinMatch: hasValidVin,
+        },
+      ]);
+      return;
+    }
+
+    // Standard BLE scan (no VIN required): list nearby Tesla BLE vehicles
     setDiscoveredDevices([
       {
-        localName: targetName,
+        localName: vinTargetName,
         address: 'E4:C8:19:4A:2B:91',
         rssi: -52,
+        isVinMatch: false,
+      },
+      {
+        localName: 'S4f19b82e71c03d9aC',
+        address: 'D2:91:7B:14:8C:03',
+        rssi: -68,
+        isVinMatch: false,
       },
     ]);
   };

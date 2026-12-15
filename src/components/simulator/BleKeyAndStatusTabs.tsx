@@ -38,11 +38,11 @@ interface BleKeyTabProps {
   vin: string;
   bleConnected: boolean;
   bleScanning: boolean;
-  discoveredDevices: { localName: string; address: string; rssi: number }[];
+  discoveredDevices: { localName: string; address: string; rssi: number; isVinMatch?: boolean }[];
   enrollmentStep: 'idle' | 'tap_card' | 'enrolled';
   locked: boolean;
   onChangeVin: (vin: string) => void;
-  onStartScan: () => void;
+  onStartScan: (useVinFilter: boolean) => void;
   onConnectDevice: (localName: string) => void;
   onDisconnectDevice: () => void;
   onStartEnroll: () => void;
@@ -69,31 +69,77 @@ export const BleKeyTab: React.FC<BleKeyTabProps> = ({
   onUnlock,
 }) => {
   const t = STRINGS[locale];
+  const [connectMode, setConnectMode] = useState<'scan' | 'vin'>('scan');
   const expectedBle = isValidVin(vin) ? vinToBleLocalName(vin) : '—';
 
   return (
     <div className="space-y-3.5">
-      <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-3.5 space-y-2.5">
-        <label htmlFor="sim-ble-vin" className="block text-[11px] text-zinc-400">
-          {t.vinLabel}
-        </label>
-        <input
-          id="sim-ble-vin"
-          type="text"
-          maxLength={17}
-          value={vin}
-          onChange={(e) => onChangeVin(e.target.value.toUpperCase())}
-          className="w-full rounded-lg border border-zinc-700 bg-[#09090b] px-2.5 py-2 text-xs font-mono text-zinc-100 focus:border-red-500 focus:outline-none"
-        />
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="text-zinc-500">{t.expectedBle}</span>
-          <span className="font-mono text-zinc-200">{expectedBle}</span>
+      <div className="rounded-2xl border border-zinc-800 bg-[#121216] p-3.5 space-y-3">
+        {/* 2-Mode Selector: BLE Scan (default, no VIN required) vs By VIN (optional) */}
+        <div
+          role="tablist"
+          aria-label="BLE connection mode"
+          className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#09090b] p-1 border border-zinc-800/90"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={connectMode === 'scan'}
+            data-testid="ble-mode-scan-btn"
+            onClick={() => setConnectMode('scan')}
+            className={`min-h-[36px] rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              connectMode === 'scan'
+                ? 'bg-red-600 text-white'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {t.bleModeScan}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={connectMode === 'vin'}
+            data-testid="ble-mode-vin-btn"
+            onClick={() => setConnectMode('vin')}
+            className={`min-h-[36px] rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              connectMode === 'vin'
+                ? 'bg-red-600 text-white'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {t.bleModeVin}
+          </button>
         </div>
+
+        <p className="text-[11px] leading-relaxed text-zinc-400">
+          {connectMode === 'scan' ? t.bleScanModeDesc : t.bleVinModeDesc}
+        </p>
+
+        {connectMode === 'vin' && (
+          <div className="space-y-2">
+            <label htmlFor="sim-ble-vin" className="block text-[11px] text-zinc-400">
+              {t.vinLabel}
+            </label>
+            <input
+              id="sim-ble-vin"
+              type="text"
+              maxLength={17}
+              value={vin}
+              onChange={(e) => onChangeVin(e.target.value.toUpperCase())}
+              className="w-full rounded-lg border border-zinc-700 bg-[#09090b] px-2.5 py-2 text-xs font-mono text-zinc-100 focus:border-red-500 focus:outline-none"
+            />
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-zinc-500">{t.expectedBle}</span>
+              <span className="font-mono text-zinc-200">{expectedBle}</span>
+            </div>
+          </div>
+        )}
 
         {!bleConnected ? (
           <button
             type="button"
-            onClick={onStartScan}
+            data-testid="ble-scan-btn"
+            onClick={() => onStartScan(connectMode === 'vin')}
             className="w-full min-h-[40px] rounded-xl bg-red-600 text-xs font-semibold text-white hover:bg-red-700 flex items-center justify-center gap-2 transition-colors"
           >
             <Radio className="w-3.5 h-3.5" />
@@ -102,6 +148,7 @@ export const BleKeyTab: React.FC<BleKeyTabProps> = ({
         ) : (
           <button
             type="button"
+            data-testid="ble-disconnect-btn"
             onClick={onDisconnectDevice}
             className="w-full min-h-[40px] rounded-xl border border-zinc-700 bg-[#18181b] text-xs font-semibold text-zinc-200 hover:border-red-500 transition-colors"
           >
@@ -111,14 +158,21 @@ export const BleKeyTab: React.FC<BleKeyTabProps> = ({
       </div>
 
       {!bleConnected && discoveredDevices.length > 0 && (
-        <div className="space-y-2">
+        <div className="space-y-2" data-testid="ble-discovered-list">
           {discoveredDevices.map((dev) => (
             <div
               key={dev.address}
               className="rounded-xl border border-zinc-800 bg-[#121216] p-3 flex items-center justify-between gap-2"
             >
-              <div>
-                <p className="text-xs font-mono font-semibold text-zinc-100">{dev.localName}</p>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <p className="text-xs font-mono font-semibold text-zinc-100 truncate">
+                    {dev.localName}
+                  </p>
+                  <span className="shrink-0 rounded bg-emerald-950/60 border border-emerald-500/30 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300">
+                    {dev.isVinMatch ? 'VIN' : t.bleTeslaBadge}
+                  </span>
+                </div>
                 <p className="text-[10px] font-mono text-zinc-500">
                   {dev.address} · {dev.rssi} dBm
                 </p>
@@ -126,7 +180,7 @@ export const BleKeyTab: React.FC<BleKeyTabProps> = ({
               <button
                 type="button"
                 onClick={() => onConnectDevice(dev.localName)}
-                className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                className="shrink-0 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
               >
                 {t.connect}
               </button>

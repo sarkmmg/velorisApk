@@ -96,6 +96,10 @@ class TeslaBleEngine(private val context: Context) {
     private var reconnectJob: Job? = null
     private var backgroundIdleDisconnectJob: Job? = null
     private var activeVin: String = ""
+    private var activeBleKey: String = ""
+    private var lastScanUsedVinFilter: Boolean = false
+    @Volatile
+    private var onBleKeyChangedListener: ((String) -> Unit)? = null
 
     @Volatile
     private var manualDisconnectRequested: Boolean = false
@@ -203,6 +207,10 @@ class TeslaBleEngine(private val context: Context) {
         onTelemetryUpdatedListener = listener
     }
 
+    fun setOnBleKeyChangedListener(listener: (String) -> Unit) {
+        onBleKeyChangedListener = listener
+    }
+
     fun isBluetoothEnabled(): Boolean {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         return adapter?.isEnabled == true
@@ -238,8 +246,9 @@ class TeslaBleEngine(private val context: Context) {
             manualDisconnectRequested = false
             autoConnectAttempted = false
             _lastError.value = null
-            if (VinUtils.isValidVin(activeVin)) {
-                autoConnectIfRemembered(activeVin)
+            val targetKey = effectiveBleKey()
+            if (targetKey.isNotBlank()) {
+                autoConnectIfRemembered(targetKey)
             }
         }
     }
@@ -249,9 +258,10 @@ class TeslaBleEngine(private val context: Context) {
         backgroundIdleDisconnectJob?.cancel()
         backgroundIdleDisconnectJob = null
         if (!_bleEnabled.value || manualDisconnectRequested) return
-        if (_connectionState.value == BleConnectionState.DISCONNECTED && VinUtils.isValidVin(activeVin)) {
+        val targetKey = effectiveBleKey()
+        if (_connectionState.value == BleConnectionState.DISCONNECTED && targetKey.isNotBlank()) {
             autoConnectAttempted = false
-            autoConnectIfRemembered(activeVin)
+            autoConnectIfRemembered(targetKey)
         }
     }
 
@@ -290,10 +300,19 @@ class TeslaBleEngine(private val context: Context) {
         _headlightsLit.value = lit
     }
 
+    fun setActiveTarget(vin: String, savedBleKey: String = "") {
+        val cleanSaved = savedBleKey.trim()
+        if (cleanSaved.isNotBlank() && activeBleKey.isBlank()) {
+            activeBleKey = cleanSaved
+        }
+        setActiveVin(vin)
+    }
+
     fun setActiveVin(vin: String) {
         val normalized = vin.trim().uppercase(Locale.US)
-        _rememberedBleAddress.value = if (normalized.isNotBlank()) profileStore.find(normalized)?.bleAddress else null
-        if (normalized == activeVin && controller != null) return
+        val previousKey = effectiveBleKey()
+        val previousAddress = previousKey.takeIf { it.isNotBlank() }?.let { profileStore.find(it)?.bleAddress }
+
         if (normalized != activeVin) {
             _hasLiveBleTelemetry.value = false
             _bleTelemetry.value = null
@@ -301,18 +320,37 @@ class TeslaBleEngine(private val context: Context) {
         }
         activeVin = normalized
 
+        if (VinUtils.isValidVin(normalized)) {
+            // If the user first connected via VIN-less BLE scan and now enters their real VIN,
+            // carry over the remembered BLE address seamlessly so no re-scan is needed.
+            if (previousAddress != null && profileStore.find(normalized)?.bleAddress.isNullOrBlank()) {
+                scope.launch {
+                    rememberVehicleAddress(normalized, previousAddress)
+                }
+            }
+            activeBleKey = normalized
+            onBleKeyChangedListener?.invoke(normalized)
+        }
+
+        val effectiveKey = effectiveBleKey()
+        _rememberedBleAddress.value = effectiveKey.takeIf { it.isNotBlank() }?.let { profileStore.find(it)?.bleAddress }
+
         val expected = expectedLocalName(normalized)
         _discoveredCars.update { current ->
             current.map { car ->
                 car.copy(isExpectedVinMatch = expected != null && car.localName.equals(expected, ignoreCase = true))
             }.sortedWith(
                 compareByDescending<DiscoveredTesla> { it.isExpectedVinMatch }
+                    .thenByDescending { it.isTeslaMatch }
                     .thenByDescending { it.rssi }
             )
         }
 
-        if (VinUtils.isValidVin(normalized)) {
-            swapController(normalized)
+        if (effectiveKey.isNotBlank()) {
+            val currentCtrl = synchronized(controllerLock) { controller }
+            if (currentCtrl == null || currentCtrl.vin != effectiveKey) {
+                swapController(effectiveKey)
+            }
         }
     }
 
@@ -320,16 +358,31 @@ class TeslaBleEngine(private val context: Context) {
         if (_showAllBleDevices.value == showAll) return
         _showAllBleDevices.value = showAll
         if (_connectionState.value == BleConnectionState.SCANNING) {
-            startScan(activeVin)
+            startScan(activeVin, useVinFilter = lastScanUsedVinFilter)
         }
     }
 
-    fun startScan(vin: String) {
+    fun startScan(vin: String = activeVin, useVinFilter: Boolean = false) {
         if (!_bleEnabled.value) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
         }
-        setActiveVin(vin)
+        lastScanUsedVinFilter = useVinFilter
+        val normalizedVin = vin.trim().uppercase(Locale.US)
+        if (useVinFilter) {
+            if (!VinUtils.isValidVin(normalizedVin)) {
+                _lastError.value = "შეიყვანეთ 17-სიმბოლოიანი VIN კოდი ან გამოიყენეთ „BLE ძებნა“."
+                return
+            }
+            val vinInfo = VinUtils.parseVinInfo(normalizedVin)
+            if (vinInfo != null && !vinInfo.isBlePhoneKeySupported) {
+                _lastError.value = "Pre-2021 Model S and Model X do not support Tesla BLE Phone Key."
+                return
+            }
+            setActiveVin(normalizedVin)
+        } else if (normalizedVin.isNotBlank()) {
+            setActiveVin(normalizedVin)
+        }
         if (!BlePermissions.canScan(context)) {
             _lastError.value = "Bluetooth permission is missing."
             return
@@ -350,16 +403,17 @@ class TeslaBleEngine(private val context: Context) {
         _isScanning.value = true
         _connectionState.value = BleConnectionState.SCANNING
 
-        val expected = expectedLocalName(activeVin)
-        val includeAll = _showAllBleDevices.value
+        val expected = if (useVinFilter) expectedLocalName(normalizedVin) else null
+        val includeAll = if (useVinFilter) false else _showAllBleDevices.value
         val seenRawAddresses = java.util.Collections.synchronizedSet(HashSet<String>())
-        diagnosticsLog.info("Scanning for Tesla BLE devices${expected?.let { " (target $it)" } ?: ""}${if (includeAll) " [ALL BLE]" else ""}")
+        diagnosticsLog.info("Scanning for BLE devices${expected?.let { " (VIN target $it)" } ?: " (BLE-only scan)"}${if (includeAll) " [ALL BLE]" else ""}")
 
         scanJob = scope.launch {
             try {
                 val rememberedAddresses = buildSet {
-                    if (activeVin.isNotBlank()) {
-                        profileStore.find(activeVin)?.bleAddress?.let { add(it) }
+                    val key = effectiveBleKey()
+                    if (key.isNotBlank()) {
+                        profileStore.find(key)?.bleAddress?.let { add(it) }
                     }
                     profileStore.profiles.value.orEmpty().mapNotNull { it.bleAddress }.forEach { add(it) }
                 }
@@ -437,12 +491,12 @@ class TeslaBleEngine(private val context: Context) {
         }
     }
 
-    fun connect(car: DiscoveredTesla, vin: String, autoEnroll: Boolean = false) {
+    fun connect(car: DiscoveredTesla, vin: String = activeVin, autoEnroll: Boolean = false) {
         if (!_bleEnabled.value) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
         }
-        val targetVin = resolveVinForAction(vin) ?: return
+        val targetKey = resolveBleKeyForCar(car, vin) ?: return
         stopScan()
         reconnectJob?.cancel()
         connectJob?.cancel()
@@ -455,11 +509,11 @@ class TeslaBleEngine(private val context: Context) {
 
         val job = scope.launch {
             try {
-                val ctrl = ensureController(targetVin)
+                val ctrl = ensureController(targetKey)
                 // Always close any prior GATT handle cleanly and settle 300ms before opening a new one
                 ctrl.disconnect()
                 delay(GATT_RESET_DELAY_MS)
-                rememberVehicleAddress(targetVin, car.address)
+                rememberVehicleAddress(targetKey, car.address, car.localName)
 
                 val completed = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                     if (autoEnroll) {
@@ -483,9 +537,11 @@ class TeslaBleEngine(private val context: Context) {
                                     _sessionReady.value = true
                                     autoTelemetrySyncedForLink = true
                                     ctrl.refreshBodyState(background = true)
-                                    val refreshRes = ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
-                                    if (refreshRes is CommandOutcome.Failure && refreshRes.kind != FailureKind.ASLEEP) {
-                                        _lastError.value = refreshRes.message
+                                    if (VinUtils.isValidVin(activeVin)) {
+                                        val refreshRes = ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                                        if (refreshRes is CommandOutcome.Failure && refreshRes.kind != FailureKind.ASLEEP) {
+                                            _lastError.value = refreshRes.message
+                                        }
                                     }
                                 }
                             }
@@ -515,23 +571,33 @@ class TeslaBleEngine(private val context: Context) {
         if (autoEnroll) pairJob = job else connectJob = job
     }
 
-    fun autoConnectIfRemembered(vin: String) {
+    fun autoConnectIfRemembered(vinOrBleKey: String) {
         if (!_bleEnabled.value || autoConnectAttempted) return
-        val normalized = vin.trim().uppercase(Locale.US)
-        if (!VinUtils.isValidVin(normalized)) return
+        val normalized = vinOrBleKey.trim()
+        val key = when {
+            VinUtils.isValidVin(normalized.uppercase(Locale.US)) -> normalized.uppercase(Locale.US)
+            normalized.isNotBlank() -> normalized
+            else -> effectiveBleKey()
+        }
+        if (key.isBlank()) return
         if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) return
-        val savedAddress = profileStore.find(normalized)?.bleAddress ?: return
+        val savedAddress = profileStore.find(key)?.bleAddress ?: return
         if (_connectionState.value == BleConnectionState.CONNECTED || _connectionState.value == BleConnectionState.CONNECTING) {
             return
         }
         autoConnectAttempted = true
         manualDisconnectRequested = false
-        setActiveVin(normalized)
+        if (VinUtils.isValidVin(key)) {
+            setActiveVin(key)
+        } else {
+            activeBleKey = key
+            _rememberedBleAddress.value = savedAddress
+        }
         connectJob?.cancel()
         connectJob = scope.launch {
             _isConnecting.value = true
             try {
-                val ctrl = ensureController(normalized)
+                val ctrl = ensureController(key)
                 diagnosticsLog.info("Auto-connecting to remembered vehicle $savedAddress")
                 val ok = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                     if (ctrl.connect() is CommandOutcome.Success) {
@@ -540,7 +606,9 @@ class TeslaBleEngine(private val context: Context) {
                             _sessionReady.value = true
                             autoTelemetrySyncedForLink = true
                             ctrl.refreshBodyState(background = true)
-                            ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                            if (VinUtils.isValidVin(activeVin)) {
+                                ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                            }
                         }
                         true
                     } else {
@@ -563,83 +631,6 @@ class TeslaBleEngine(private val context: Context) {
         }
     }
 
-    fun connectByMac(mac: String, vin: String, autoEnroll: Boolean = false) {
-        if (!_bleEnabled.value) {
-            _lastError.value = BLE_DISABLED_MESSAGE
-            return
-        }
-        val cleanMac = mac.trim().uppercase(Locale.US)
-        if (!MAC_REGEX.matches(cleanMac)) {
-            _lastError.value = "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)."
-            return
-        }
-        val targetVin = resolveVinForAction(vin) ?: return
-        stopScan()
-        reconnectJob?.cancel()
-        connectJob?.cancel()
-        pairJob?.cancel()
-        manualDisconnectRequested = false
-        _lastError.value = null
-        _isConnecting.value = !autoEnroll
-        _isPairing.value = autoEnroll
-        _connectionState.value = BleConnectionState.CONNECTING
-
-        val job = scope.launch {
-            try {
-                val ctrl = ensureController(targetVin)
-                ctrl.disconnect()
-                delay(GATT_RESET_DELAY_MS)
-                rememberVehicleAddress(targetVin, cleanMac)
-
-                val completed = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
-                    if (autoEnroll) {
-                        keyManager.getOrCreateKey()
-                        when (val outcome = ctrl.requestPairing("owner")) {
-                            is CommandOutcome.Success -> {
-                                _enrollmentState.value = EnrollmentState.REQUEST_SENT_TAP_KEYCARD
-                            }
-                            is CommandOutcome.Failure -> {
-                                _lastError.value = outcome.message
-                            }
-                        }
-                    } else {
-                        when (val outcome = ctrl.connect()) {
-                            is CommandOutcome.Success -> {
-                                val paired = ctrl.checkPaired()
-                                if (paired == true) {
-                                    _enrollmentState.value = EnrollmentState.ENROLLED
-                                    _sessionReady.value = true
-                                    autoTelemetrySyncedForLink = true
-                                    ctrl.refreshBodyState(background = true)
-                                    ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
-                                }
-                            }
-                            is CommandOutcome.Failure -> {
-                                _lastError.value = outcome.message
-                            }
-                        }
-                    }
-                    true
-                }
-
-                if (completed == null) {
-                    ctrl.disconnect()
-                    _lastError.value = "BLE connection timed out (15s). Tap Reconnect to try again."
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                _lastError.value = e.message ?: "Bluetooth connection failed"
-            } finally {
-                _isConnecting.value = false
-                _isPairing.value = false
-                if (_connectionState.value == BleConnectionState.CONNECTING) {
-                    _connectionState.value = BleConnectionState.DISCONNECTED
-                }
-            }
-        }
-        if (autoEnroll) pairJob = job else connectJob = job
-    }
-
     /**
      * Cancels any stuck connect/pair/scan jobs, tears down GATT cleanly, clears errors,
      * waits 300ms, and performs a fresh BLE connection attempt with a 15-second timeout.
@@ -649,7 +640,7 @@ class TeslaBleEngine(private val context: Context) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
         }
-        val targetVin = resolveVinForAction(vin) ?: return
+        val targetKey = resolveBleKeyForAction(vin) ?: return
         stopScan()
         reconnectJob?.cancel()
         connectJob?.cancel()
@@ -663,7 +654,7 @@ class TeslaBleEngine(private val context: Context) {
 
         connectJob = scope.launch {
             try {
-                val ctrl = ensureController(targetVin)
+                val ctrl = ensureController(targetKey)
                 ctrl.disconnect()
                 delay(GATT_RESET_DELAY_MS)
 
@@ -677,7 +668,9 @@ class TeslaBleEngine(private val context: Context) {
                                 _sessionReady.value = true
                                 autoTelemetrySyncedForLink = true
                                 ctrl.refreshBodyState(background = true)
-                                ctrl.refresh(LIVE_TELEMETRY_CATEGORIES, wake = false, background = true)
+                                if (VinUtils.isValidVin(activeVin)) {
+                                    ctrl.refresh(LIVE_TELEMETRY_CATEGORIES, wake = false, background = true)
+                                }
                             }
                         }
                         is CommandOutcome.Failure -> {
@@ -717,7 +710,12 @@ class TeslaBleEngine(private val context: Context) {
         confirmWatchdogJob?.cancel()
         optimisticExpiryJob?.cancel()
 
-        val targetVin = vin.trim().uppercase(Locale.US).ifEmpty { activeVin }
+        val keysToClear = buildSet {
+            val normalizedVin = vin.trim().uppercase(Locale.US)
+            if (normalizedVin.isNotBlank()) add(normalizedVin)
+            if (activeVin.isNotBlank()) add(activeVin)
+            if (activeBleKey.isNotBlank()) add(activeBleKey)
+        }
         synchronized(optimisticLock) {
             optimisticOverlay = OptimisticOverlay()
             optimisticAppliedAtMs = 0L
@@ -726,10 +724,12 @@ class TeslaBleEngine(private val context: Context) {
         synchronized(controllerLock) {
             controller?.disconnect()
         }
-        if (targetVin.isNotBlank()) {
-            sessionStore.clear(targetVin)
-            profileStore.removeNow(targetVin)
+        keysToClear.forEach { key ->
+            sessionStore.clear(key)
+            profileStore.removeNow(key)
         }
+        activeBleKey = ""
+        onBleKeyChangedListener?.invoke("")
         autoConnectAttempted = false
         autoTelemetrySyncedForLink = false
         _rememberedBleAddress.value = null
@@ -770,7 +770,7 @@ class TeslaBleEngine(private val context: Context) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
         }
-        val targetVin = resolveVinForAction(activeVin) ?: return
+        val targetKey = resolveBleKeyForAction(activeVin) ?: return
         stopScan()
         reconnectJob?.cancel()
         pairJob?.cancel()
@@ -781,7 +781,7 @@ class TeslaBleEngine(private val context: Context) {
         pairJob = scope.launch {
             try {
                 keyManager.getOrCreateKey()
-                val ctrl = ensureController(targetVin)
+                val ctrl = ensureController(targetKey)
                 val completed = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                     when (val outcome = ctrl.requestPairing("owner")) {
                         is CommandOutcome.Success -> {
@@ -815,14 +815,14 @@ class TeslaBleEngine(private val context: Context) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
         }
-        val targetVin = resolveVinForAction(activeVin) ?: return
+        val targetKey = resolveBleKeyForAction(activeVin) ?: return
         _lastError.value = null
         connectJob?.cancel()
         connectJob = scope.launch {
             _isConnecting.value = true
             try {
                 keyManager.getOrCreateKey()
-                val ctrl = ensureController(targetVin)
+                val ctrl = ensureController(targetKey)
                 val completed = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                     val paired = ctrl.checkPaired()
                     when (paired) {
@@ -831,7 +831,9 @@ class TeslaBleEngine(private val context: Context) {
                             _sessionReady.value = true
                             _lastError.value = null
                             ctrl.refreshBodyState(background = true)
-                            ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                            if (VinUtils.isValidVin(activeVin)) {
+                                ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                            }
                         }
                         false -> {
                             _sessionReady.value = false
@@ -863,10 +865,10 @@ class TeslaBleEngine(private val context: Context) {
     private fun scheduleAutoReconnect(reason: String) {
         if (!_bleEnabled.value || manualDisconnectRequested) return
         if (!isAppInForeground && !passiveProximityEnabled) return
-        val targetVin = activeVin
-        if (!VinUtils.isValidVin(targetVin)) return
+        val targetKey = effectiveBleKey()
+        if (targetKey.isBlank()) return
         if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) return
-        if (profileStore.find(targetVin)?.bleAddress.isNullOrBlank()) return
+        if (profileStore.find(targetKey)?.bleAddress.isNullOrBlank()) return
         if (reconnectJob?.isActive == true || _isPairing.value || _isScanning.value) return
 
         reconnectJob = scope.launch {
@@ -898,10 +900,10 @@ class TeslaBleEngine(private val context: Context) {
                 if (!BlePermissions.isBluetoothOn(context)) {
                     continue
                 }
-                val ctrl = ensureController(targetVin)
+                val ctrl = ensureController(targetKey)
                 if (ctrl.hasUrgentCommandPending()) continue
 
-                diagnosticsLog.info("Auto-reconnect attempt #$attempt for $targetVin")
+                diagnosticsLog.info("Auto-reconnect attempt #$attempt for $targetKey")
                 ctrl.disconnect()
                 delay(GATT_RESET_DELAY_MS)
                 val reconnected = try {
@@ -920,7 +922,9 @@ class TeslaBleEngine(private val context: Context) {
                                     _proximityStatus.value = "Phone Key ready — pull handle to unlock"
                                 }
                                 ctrl.refreshBodyState(background = true)
-                                ctrl.refresh(LIVE_TELEMETRY_CATEGORIES, wake = false, background = true)
+                                if (VinUtils.isValidVin(activeVin)) {
+                                    ctrl.refresh(LIVE_TELEMETRY_CATEGORIES, wake = false, background = true)
+                                }
                             }
                             true
                         } else {
@@ -951,7 +955,7 @@ class TeslaBleEngine(private val context: Context) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return false
         }
-        val targetVin = resolveVinForAction(activeVin) ?: return false
+        val targetKey = resolveBleKeyForAction(activeVin) ?: return false
         _lastError.value = null
         lastUserCommandEpochMs = System.currentTimeMillis()
         confirmWatchdogJob?.cancel()
@@ -976,7 +980,7 @@ class TeslaBleEngine(private val context: Context) {
             null
         }
 
-        val ctrl = ensureController(targetVin)
+        val ctrl = ensureController(targetKey)
         val outcome = ctrl.execute(commandId, args)
         return when (outcome) {
             is CommandOutcome.Success -> {
@@ -993,7 +997,7 @@ class TeslaBleEngine(private val context: Context) {
                     confirmWatchdogJob = scope.launch {
                         delay(FAST_CONFIRM_DELAY_MS)
                         if (ctrl.hasUrgentCommandPending()) return@launch
-                        if (targetedCats.isNotEmpty()) {
+                        if (targetedCats.isNotEmpty() && VinUtils.isValidVin(activeVin)) {
                             ctrl.refresh(targetedCats, wake = false, background = true)
                         } else {
                             ctrl.refreshBodyState(background = true)
@@ -1006,8 +1010,15 @@ class TeslaBleEngine(private val context: Context) {
                 if (appliedOptimistic) {
                     rollbackOptimisticForCommand(commandId, args)
                 }
-                _lastError.value = outcome.message
-                if (outcome.kind == FailureKind.NOT_PAIRED) {
+                val needsVinForCrypto = !VinUtils.isValidVin(activeVin) && commandId != "wake"
+                _lastError.value = if (needsVinForCrypto &&
+                    (outcome.kind == FailureKind.NOT_PAIRED || outcome.kind == FailureKind.PROTOCOL || outcome.kind == FailureKind.REFUSED)
+                ) {
+                    VIN_NEEDED_FOR_ENCRYPTED_COMMANDS
+                } else {
+                    outcome.message
+                }
+                if (!needsVinForCrypto && outcome.kind == FailureKind.NOT_PAIRED) {
                     _sessionReady.value = false
                     _enrollmentState.value = EnrollmentState.NOT_ENROLLED
                 } else if (outcome.kind == FailureKind.CONNECTION_LOST ||
@@ -1104,8 +1115,8 @@ class TeslaBleEngine(private val context: Context) {
     suspend fun pollSilentlyIfConnected() {
         if (!_bleEnabled.value || manualDisconnectRequested) return
         if (!isAppInForeground && !passiveProximityEnabled) return
-        val targetVin = activeVin
-        if (!VinUtils.isValidVin(targetVin)) return
+        val targetKey = effectiveBleKey()
+        if (targetKey.isBlank()) return
         if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) return
 
         val now = System.currentTimeMillis()
@@ -1119,11 +1130,11 @@ class TeslaBleEngine(private val context: Context) {
 
         silentPollDepth.incrementAndGet()
         try {
-            val ctrl = ensureController(targetVin)
+            val ctrl = ensureController(targetKey)
             if (ctrl.hasUrgentCommandPending()) return
 
             if (_connectionState.value != BleConnectionState.CONNECTED) {
-                val savedAddress = profileStore.find(targetVin)?.bleAddress ?: return
+                val savedAddress = profileStore.find(targetKey)?.bleAddress ?: return
                 diagnosticsLog.info("Periodic poll reconnecting to $savedAddress")
                 ctrl.disconnect()
                 delay(GATT_RESET_DELAY_MS)
@@ -1142,8 +1153,8 @@ class TeslaBleEngine(private val context: Context) {
 
             if (bodyRes is CommandOutcome.Success && !ctrl.hasUrgentCommandPending()) {
                 val isAwake = rawControllerState.snapshot.isAsleep != true
-                // Always keep polling active while awake OR charging (battery, kW, ETA, temp)
-                if (isAwake || isChargingNow) {
+                // Always keep polling active while awake OR charging (battery, kW, ETA, temp) when VIN is known
+                if ((isAwake || isChargingNow) && VinUtils.isValidVin(activeVin)) {
                     val cycle = pollCycleCounter.getAndIncrement()
                     val categories = if (cycle % FULL_TELEMETRY_EVERY_N_POLLS == 0) {
                         TELEMETRY_CATEGORIES
@@ -1180,13 +1191,17 @@ class TeslaBleEngine(private val context: Context) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return null
         }
-        val targetVin = activeVin
-        if (!VinUtils.isValidVin(targetVin)) {
-            _lastError.value = "Enter a valid 17-character VIN first."
-            return null
+        val targetKey = resolveBleKeyForAction(activeVin) ?: return null
+        val ctrl = ensureController(targetKey)
+        val bodyOutcome = ctrl.refreshBodyState()
+        if (!VinUtils.isValidVin(activeVin)) {
+            if (bodyOutcome is CommandOutcome.Failure && bodyOutcome.kind != FailureKind.ASLEEP) {
+                _lastError.value = bodyOutcome.message
+            } else {
+                _lastError.value = null
+            }
+            return bodyOutcome
         }
-        val ctrl = ensureController(targetVin)
-        ctrl.refreshBodyState()
         val outcome = ctrl.refresh(TELEMETRY_CATEGORIES, wake = wake)
         if (outcome is CommandOutcome.Failure && outcome.kind != FailureKind.ASLEEP) {
             _lastError.value = outcome.message
@@ -1236,19 +1251,48 @@ class TeslaBleEngine(private val context: Context) {
 
     fun exportPublicKeyPem(): String? = keyManager.publicKeyPem()
 
-    private fun resolveVinForAction(vin: String): String? {
-        val normalized = vin.trim().uppercase(Locale.US).ifEmpty { activeVin }
-        if (!VinUtils.isValidVin(normalized)) {
-            _lastError.value = "Enter a valid 17-character VIN first."
-            return null
+    private fun effectiveBleKey(): String {
+        if (VinUtils.isValidVin(activeVin)) return activeVin
+        return activeBleKey.trim()
+    }
+
+    private fun resolveBleKeyForCar(car: DiscoveredTesla, vin: String): String? {
+        val normalizedVin = vin.trim().uppercase(Locale.US).ifEmpty { activeVin }
+        if (VinUtils.isValidVin(normalizedVin)) {
+            val info = VinUtils.parseVinInfo(normalizedVin)
+            if (info != null && !info.isBlePhoneKeySupported) {
+                _lastError.value = "Pre-2021 Model S and Model X do not support Tesla BLE Phone Key."
+                return null
+            }
+            setActiveVin(normalizedVin)
+            return normalizedVin
         }
-        val info = VinUtils.parseVinInfo(normalized)
-        if (info != null && !info.isBlePhoneKeySupported) {
-            _lastError.value = "Pre-2021 Model S and Model X do not support Tesla BLE Phone Key."
-            return null
+        val bleKey = if (TeslaBle.isVehicleLocalName(car.localName)) {
+            car.localName.trim()
+        } else {
+            "BLE_${car.address.uppercase(Locale.US).replace(":", "")}"
         }
-        setActiveVin(normalized)
-        return normalized
+        activeBleKey = bleKey
+        onBleKeyChangedListener?.invoke(bleKey)
+        _rememberedBleAddress.value = car.address
+        return bleKey
+    }
+
+    private fun resolveBleKeyForAction(vin: String): String? {
+        val normalizedVin = vin.trim().uppercase(Locale.US).ifEmpty { activeVin }
+        if (VinUtils.isValidVin(normalizedVin)) {
+            val info = VinUtils.parseVinInfo(normalizedVin)
+            if (info != null && !info.isBlePhoneKeySupported) {
+                _lastError.value = "Pre-2021 Model S and Model X do not support Tesla BLE Phone Key."
+                return null
+            }
+            setActiveVin(normalizedVin)
+            return normalizedVin
+        }
+        val existingKey = activeBleKey.trim()
+        if (existingKey.isNotBlank()) return existingKey
+        _lastError.value = "აირჩიეთ მანქანა BLE ძებნიდან ან შეიყვანეთ VIN კოდი."
+        return null
     }
 
     private fun ensureController(vin: String): RealVehicleController {
@@ -1358,14 +1402,16 @@ class TeslaBleEngine(private val context: Context) {
             _enrollmentState.value = EnrollmentState.ENROLLED
             if (reconnected || (!autoTelemetrySyncedForLink && state.link == LinkStatus.CONNECTED)) {
                 autoTelemetrySyncedForLink = true
-                val targetVin = activeVin
-                if (VinUtils.isValidVin(targetVin)) {
+                val targetKey = effectiveBleKey()
+                if (targetKey.isNotBlank()) {
                     scope.launch {
                         silentPollDepth.incrementAndGet()
                         try {
-                            val ctrl = ensureController(targetVin)
+                            val ctrl = ensureController(targetKey)
                             ctrl.refreshBodyState(background = true)
-                            ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                            if (VinUtils.isValidVin(activeVin)) {
+                                ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                            }
                             lastSilentPollCompletedMs = System.currentTimeMillis()
                         } finally {
                             silentPollDepth.decrementAndGet()
@@ -1643,16 +1689,20 @@ class TeslaBleEngine(private val context: Context) {
         val isSatisfied: (VehicleSnapshot) -> Boolean
     )
 
-    private suspend fun rememberVehicleAddress(vin: String, address: String) {
-        val normalizedVin = vin.trim().uppercase(Locale.US)
-        if (normalizedVin == activeVin) {
+    private suspend fun rememberVehicleAddress(key: String, address: String, displayName: String? = null) {
+        val normalizedKey = if (VinUtils.isValidVin(key.trim().uppercase(Locale.US))) {
+            key.trim().uppercase(Locale.US)
+        } else {
+            key.trim()
+        }
+        if (normalizedKey == effectiveBleKey()) {
             _rememberedBleAddress.value = address
         }
-        val existing = profileStore.find(normalizedVin)
+        val existing = profileStore.find(normalizedKey)
         if (existing != null) {
-            profileStore.update(normalizedVin) { it.copy(bleAddress = address) }
+            profileStore.update(normalizedKey) { it.copy(bleAddress = address) }
         } else {
-            val info = VinUtils.parseVinInfo(normalizedVin)
+            val info = VinUtils.parseVinInfo(normalizedKey)
             val model = when (info?.modelCode) {
                 'Y' -> CarModel.MODEL_Y
                 '3' -> CarModel.MODEL_3
@@ -1663,8 +1713,8 @@ class TeslaBleEngine(private val context: Context) {
             }
             profileStore.upsert(
                 VehicleProfile(
-                    vin = normalizedVin,
-                    name = info?.modelName ?: normalizedVin.takeLast(6),
+                    vin = normalizedKey,
+                    name = info?.modelName ?: displayName?.takeIf { it.isNotBlank() } ?: normalizedKey.takeLast(6),
                     model = model,
                     role = "owner",
                     bleAddress = address
@@ -1681,7 +1731,6 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     companion object {
-        private val MAC_REGEX = Regex("^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
         private const val FAST_CONFIRM_DELAY_MS = 350L
         private const val GATT_RESET_DELAY_MS = 300L
         private const val BLE_CONNECT_PAIR_TIMEOUT_MS = 15_000L
@@ -1693,6 +1742,8 @@ class TeslaBleEngine(private val context: Context) {
         private const val BACKGROUND_IDLE_RELEASE_MS = 15_000L
         private const val APPROACH_WATCH_INTERVAL_MS = 20_000L
         private const val BLE_DISABLED_MESSAGE = "BLE გამორთულია აპლიკაციაში — ჩართეთ ზედა ღილაკით."
+        private const val VIN_NEEDED_FOR_ENCRYPTED_COMMANDS =
+            "Tesla-ს დაშიფრული ბრძანებებისთვის საჭიროა 17-ნიშნა VIN — შეიყვანეთ „BLE და გასაღები → VIN კოდით“ განყოფილებაში."
         private val RECONNECT_BACKOFF_MS = listOf(2_000L, 5_000L, 10_000L)
 
         /** Fast 4-category live refresh used during periodic foreground polling. */

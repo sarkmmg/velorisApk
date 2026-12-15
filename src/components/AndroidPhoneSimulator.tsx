@@ -80,13 +80,13 @@ export interface AndroidPhoneSimulatorProps {
   onGrantPermissions: () => void;
   bleConnected: boolean;
   bleScanning: boolean;
-  discoveredDevices: { localName: string; address: string; rssi: number }[];
+  discoveredDevices: { localName: string; address: string; rssi: number; isVinMatch?: boolean }[];
   enrollmentStep: 'idle' | 'tap_card' | 'enrolled';
   telemetry: VehicleTelemetryPayload;
   nowMs: number;
   confirmation: CommandConfirmationState | null;
   onRefreshTelemetry: () => void;
-  onStartScan: () => void;
+  onStartScan: (useVinFilter: boolean) => void;
   onConnectDevice: (localName: string) => void;
   onDisconnectDevice: () => void;
   onStartEnroll: () => void;

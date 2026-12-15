@@ -141,7 +141,15 @@ class MainActivity : FragmentActivity() {
 
         bridgeConfig = prefsRepository.loadBridgeConfig()
         webShellUrl = bridgeConfig.serverBaseUrl
-        bleEngine.setActiveVin(bridgeConfig.vin)
+        bleEngine.setOnBleKeyChangedListener { key ->
+            prefsRepository.setBleVehicleKey(key)
+            runOnUiThread {
+                if (bridgeConfig.bleVehicleKey != key) {
+                    bridgeConfig = bridgeConfig.copy(bleVehicleKey = key)
+                }
+            }
+        }
+        bleEngine.setActiveTarget(bridgeConfig.vin, bridgeConfig.bleVehicleKey)
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
         bleEngine.setBleEnabled(bridgeConfig.bleEnabled)
         refreshSystemFlags()
@@ -266,9 +274,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            LaunchedEffect(hasPermissions, isBluetoothEnabled, bleEnabled, bridgeConfig.isKeyEnrolled, bridgeConfig.vin) {
-                if (bleEnabled && hasPermissions && isBluetoothEnabled && bridgeConfig.isKeyEnrolled && VinUtils.isValidVin(bridgeConfig.vin)) {
-                    bleEngine.autoConnectIfRemembered(bridgeConfig.vin)
+            LaunchedEffect(hasPermissions, isBluetoothEnabled, bleEnabled, bridgeConfig.isKeyEnrolled, bridgeConfig.vin, bridgeConfig.bleVehicleKey) {
+                val targetKey = bridgeConfig.effectiveBleKey
+                if (bleEnabled && hasPermissions && isBluetoothEnabled && bridgeConfig.isKeyEnrolled && targetKey.isNotBlank()) {
+                    bleEngine.autoConnectIfRemembered(targetKey)
                 }
             }
 
@@ -435,11 +444,10 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     },
-                    onStartScan = { bleEngine.startScan(bridgeConfig.vin) },
+                    onStartScan = { useVinFilter -> bleEngine.startScan(bridgeConfig.vin, useVinFilter = useVinFilter) },
                     onStopScan = { bleEngine.stopScan() },
                     onConnectCar = { car -> bleEngine.connect(car, bridgeConfig.vin, autoEnroll = false) },
                     onConfirmAndPairCar = { car -> bleEngine.connect(car, bridgeConfig.vin, autoEnroll = true) },
-                    onConnectByMac = { mac -> bleEngine.connectByMac(mac, bridgeConfig.vin, autoEnroll = false) },
                     onDisconnect = { bleEngine.disconnect() },
                     onRefreshSession = { bleEngine.refreshSession() },
                     onEnrollKey = { bleEngine.sendAddKeyToWhitelist() },
@@ -451,8 +459,9 @@ class MainActivity : FragmentActivity() {
                     onForgetBle = {
                         bleEngine.forgetBleVehicle(bridgeConfig.vin)
                         uploader.setLiveBleTelemetryReady(false)
-                        bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false)
+                        bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false, bleVehicleKey = "")
                         prefsRepository.setKeyEnrolled(false)
+                        prefsRepository.setBleVehicleKey("")
                     },
                     onLock = {
                         bleEngine.executeCommand("lock")
@@ -557,7 +566,7 @@ class MainActivity : FragmentActivity() {
             onboardingStepDenied = false
             advanceOnboardingStep()
         }
-        if (bridgeConfig.bleEnabled && hasPermissions && isBluetoothEnabled && VinUtils.isValidVin(bridgeConfig.vin)) {
+        if (bridgeConfig.bleEnabled && hasPermissions && isBluetoothEnabled && bridgeConfig.effectiveBleKey.isNotBlank()) {
             lifecycleScope.launch {
                 bleEngine.pollSilentlyIfConnected()
                 uploader.flushIfPending()
@@ -774,7 +783,7 @@ class MainActivity : FragmentActivity() {
                 telemetryError = null
             }
             try {
-                if (VinUtils.isValidVin(bridgeConfig.vin)) {
+                if (bridgeConfig.effectiveBleKey.isNotBlank()) {
                     when (val outcome = bleEngine.refreshTelemetryNow(wake)) {
                         is CommandOutcome.Success -> {
                             runOnUiThread { isAsleep = false }
