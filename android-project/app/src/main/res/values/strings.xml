@@ -397,4 +397,23 @@
     <string name="widget_remote_start_ready">Ready to drive (2 min)</string>
     <string name="widget_cmd_failed">BLE command failed</string>
     <string name="widget_no_vehicle_toast">Open S3XY Drive to pair your Tesla first.</string>
+
+    <!-- Connection Screen: Site QR Link & Auto-VIN Discovery -->
+    <string name="ble_qr_connect_button">Connect via Site QR</string>
+    <string name="ble_qr_connect_desc">Scan your S3XY Drive website QR code to automatically load any VIN saved in your account, or enter/scan the VIN manually below.</string>
+    <string name="ble_qr_load_account_button">Load VIN from /teslamedia/%1$s</string>
+    <string name="ble_qr_dialog_title">Connect via Site QR</string>
+    <string name="ble_qr_dialog_hint">Point the camera at the S3XY Drive website QR code (?pairKey=…) or enter your 6-digit code below.</string>
+    <string name="ble_qr_confirm_title">Account Detected</string>
+    <string name="ble_qr_confirm_account">Confirm linking to /teslamedia/%1$s and checking saved VIN codes?</string>
+    <string name="ble_qr_confirm_code">Confirm linking with 6-digit code %1$s and checking saved VIN codes?</string>
+    <string name="ble_qr_confirm_button">Confirm &amp; Check VIN</string>
+    <string name="ble_qr_rescan_button">Scan Again</string>
+    <string name="ble_qr_checking_vehicles">Checking saved vehicles in account…</string>
+    <string name="ble_qr_no_vin_notice">Account (/teslamedia/%1$s) is connected, but no VIN is saved in it yet. Please enter or scan your 17-character VIN below.</string>
+    <string name="ble_qr_single_vin_loaded">Loaded %1$s from /teslamedia/%2$s — VIN filled &amp; connecting…</string>
+    <string name="ble_qr_choose_vehicle_title">Select Vehicle (%1$d)</string>
+    <string name="ble_qr_choose_vehicle_desc">Multiple VIN codes are saved in /teslamedia/%1$s. Choose the vehicle to connect:</string>
+    <string name="ble_qr_invalid_code">Invalid QR code. Scan the S3XY Drive website QR (?pairKey=…) or enter a 6-digit code.</string>
+    <string name="ble_qr_close_button">Close</string>
 </resources>

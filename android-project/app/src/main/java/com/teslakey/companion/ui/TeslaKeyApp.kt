@@ -91,7 +91,9 @@ import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
+import com.teslakey.companion.server.AccountVehicleRecord
 import com.teslakey.companion.server.PairLinkResult
+import com.teslakey.companion.server.QrAccountVehiclesResult
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
@@ -227,6 +229,13 @@ fun TeslaKeyApp(
     onTogglePassivePhoneKey: (Boolean) -> Unit,
     onSyncTelemetryNow: (Boolean) -> Unit,
     onLinkByQrOrCode: suspend (String) -> PairLinkResult,
+    onLinkQrAndFetchVehicles: suspend (String) -> QrAccountVehiclesResult = {
+        QrAccountVehiclesResult.Error("Unavailable")
+    },
+    onFetchCurrentAccountVehicles: suspend () -> QrAccountVehiclesResult = {
+        QrAccountVehiclesResult.Error("Unavailable")
+    },
+    onSelectAccountVehicleAndConnect: (List<AccountVehicleRecord>, AccountVehicleRecord) -> Unit = { _, _ -> },
     onToggleUploadTelemetry: (Boolean) -> Unit,
     onSendNow: () -> Unit,
     onSaveConfig: (BridgeConfig) -> Unit,
@@ -1075,7 +1084,12 @@ fun TeslaKeyApp(
                                 rememberedBleAddress = rememberedBleAddress,
                                 onReconnectBle = onReconnectBle,
                                 onForgetBle = onForgetBle,
-                                nearbyBleCount = nearbyBleCount
+                                nearbyBleCount = nearbyBleCount,
+                                isAccountLinked = config.isLinked,
+                                accountUserKey = config.userKey,
+                                onLinkQrAndFetchVehicles = onLinkQrAndFetchVehicles,
+                                onFetchCurrentAccountVehicles = onFetchCurrentAccountVehicles,
+                                onSelectAccountVehicleAndConnect = onSelectAccountVehicleAndConnect
                             )
                             TeslaKeyDestination.SETTINGS -> SettingsScreen(
                                 config = config,

@@ -397,4 +397,23 @@
     <string name="widget_remote_start_ready">მზადაა სამოძრაოდ (2 წთ)</string>
     <string name="widget_cmd_failed">BLE ბრძანება ვერ შესრულდა</string>
     <string name="widget_no_vehicle_toast">ჯერ გახსენით S3XY Drive და დააკავშირეთ მანქანა.</string>
+
+    <!-- დაკავშირების ეკრანი: საიტის QR და შენახული VIN-ის ავტომატური ჩატვირთვა -->
+    <string name="ble_qr_connect_button">QR კოდით დაკავშირება</string>
+    <string name="ble_qr_connect_desc">დაასკანერეთ საიტის QR კოდი თქვენს ანგარიშში შენახული VIN კოდის ავტომატურად ჩასატვირთად, ან შეიყვანეთ/დაასკანერეთ VIN ქვემოთ.</string>
+    <string name="ble_qr_load_account_button">VIN-ის ჩატვირთვა (/teslamedia/%1$s)</string>
+    <string name="ble_qr_dialog_title">QR კოდით დაკავშირება</string>
+    <string name="ble_qr_dialog_hint">მიმართეთ კამერა საიტის QR კოდს (?pairKey=…) ან შეიყვანეთ 6-ნიშნა კოდი ქვემოთ.</string>
+    <string name="ble_qr_confirm_title">ნაპოვნია ანგარიში</string>
+    <string name="ble_qr_confirm_account">დაადასტურეთ /teslamedia/%1$s ანგარიშთან დაკავშირება და შენახული VIN კოდის შემოწმება?</string>
+    <string name="ble_qr_confirm_code">დაადასტურეთ 6-ნიშნა კოდით (%1$s) დაკავშირება და შენახული VIN კოდის შემოწმება?</string>
+    <string name="ble_qr_confirm_button">დადასტურება და შემოწმება</string>
+    <string name="ble_qr_rescan_button">თავიდან სკანირება</string>
+    <string name="ble_qr_checking_vehicles">მოწმდება ანგარიშში შენახული მანქანები…</string>
+    <string name="ble_qr_no_vin_notice">ანგარიში (/teslamedia/%1$s) დაკავშირდა, თუმცა მასში VIN კოდი ჯერ არ არის დამატებული. გთხოვთ შეიყვანოთ ან დაასკანეროთ 17-ნიშნა VIN კოდი ქვემოთ.</string>
+    <string name="ble_qr_single_vin_loaded">ანგარიშიდან (/teslamedia/%2$s) ჩაიტვირთა %1$s — VIN შეყვანილია და იწყება დაკავშირება…</string>
+    <string name="ble_qr_choose_vehicle_title">აირჩიეთ ავტომობილი (%1$d)</string>
+    <string name="ble_qr_choose_vehicle_desc">ანგარიშში (/teslamedia/%1$s) ნაპოვნია რამდენიმე VIN კოდი. აირჩიეთ რომელ მანქანას დაუკავშირდეთ:</string>
+    <string name="ble_qr_invalid_code">არასწორი QR კოდია. დაასკანერეთ საიტის QR კოდი (?pairKey=…) ან შეიყვანეთ 6-ნიშნა კოდი.</string>
+    <string name="ble_qr_close_button">დახურვა</string>
 </resources>

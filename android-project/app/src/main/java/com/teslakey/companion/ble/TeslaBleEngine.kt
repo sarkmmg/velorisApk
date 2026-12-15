@@ -460,7 +460,7 @@ class TeslaBleEngine(private val context: Context) {
         }
     }
 
-    fun startScan(vin: String = activeVin) {
+    fun startScan(vin: String = activeVin, autoConnectMatched: Boolean = false) {
         if (!_bleEnabled.value) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
@@ -500,7 +500,8 @@ class TeslaBleEngine(private val context: Context) {
         val expected = expectedLocalName(normalizedVin)
         val includeAll = false
         val seenRawAddresses = java.util.Collections.synchronizedSet(HashSet<String>())
-        diagnosticsLog.info("Scanning for Tesla BLE vehicle (VIN target $expected)")
+        val autoConnectTriggered = AtomicBoolean(false)
+        diagnosticsLog.info("Scanning for Tesla BLE vehicle (VIN target $expected, autoConnect=$autoConnectMatched)")
 
         scanJob = scope.launch {
             try {
@@ -536,6 +537,7 @@ class TeslaBleEngine(private val context: Context) {
                     if (isMatch) {
                         _currentRssi.value = sighting.rssi
                     }
+                    var latestMerged = entry
                     _discoveredCars.update { list ->
                         val existing = list.firstOrNull { it.address.equals(entry.address, ignoreCase = true) }
                         val merged = if (existing != null) {
@@ -555,6 +557,7 @@ class TeslaBleEngine(private val context: Context) {
                         } else {
                             entry
                         }
+                        latestMerged = merged
                         val updated = list.filterNot { it.address.equals(entry.address, ignoreCase = true) } + merged
                         updated.sortedWith(
                             compareByDescending<DiscoveredTesla> { it.isExpectedVinMatch }
@@ -562,6 +565,10 @@ class TeslaBleEngine(private val context: Context) {
                                 .thenByDescending { it.alreadyConnected }
                                 .thenByDescending { it.rssi }
                         )
+                    }
+                    if (autoConnectMatched && latestMerged.isExpectedVinMatch && autoConnectTriggered.compareAndSet(false, true)) {
+                        diagnosticsLog.info("Auto-connecting to matched Tesla BLE vehicle ${latestMerged.localName} (${latestMerged.address})")
+                        connect(latestMerged, normalizedVin, autoEnroll = false)
                     }
                 }
             } catch (e: Exception) {

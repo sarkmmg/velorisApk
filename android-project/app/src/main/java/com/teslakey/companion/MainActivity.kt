@@ -34,11 +34,13 @@ import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
+import com.teslakey.companion.server.AccountVehicleRecord
 import com.teslakey.companion.server.PairInputResult
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
 import com.teslakey.companion.ui.TeslaKeyApp
 import com.teslakey.companion.ui.TeslaKeyDestination
+import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.screens.OnboardingPermissionStep
 import com.teslakey.companion.ui.theme.TeslaMediaTheme
 import com.teslakey.companion.update.AppUpdateUiState
@@ -585,6 +587,52 @@ class MainActivity : FragmentActivity() {
                             startConnectedDeviceServiceSafely()
                         }
                         res
+                    },
+                    onLinkQrAndFetchVehicles = { rawInput ->
+                        val res = uploader.linkAccountAndFetchVehicles(rawInput)
+                        bridgeConfig = prefsRepository.loadBridgeConfig()
+                        if (hasPermissions) {
+                            startConnectedDeviceServiceSafely()
+                        }
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
+                        res
+                    },
+                    onFetchCurrentAccountVehicles = {
+                        uploader.fetchSavedVehiclesForCurrentAccount()
+                    },
+                    onSelectAccountVehicleAndConnect = { allVehicles, selected ->
+                        val toGarageEntry: (AccountVehicleRecord) -> VehicleGarageEntry = { rec ->
+                            val preset = VehicleModelPreset.resolve(rec.modelId, rec.vin)
+                            val info = VinUtils.parseVinInfo(rec.vin)
+                            VehicleGarageEntry(
+                                vin = rec.vin,
+                                nickname = rec.nickname.ifBlank { info?.modelName ?: preset.displayName },
+                                modelId = preset.id,
+                                paintHex = rec.paintHex.ifBlank { bridgeConfig.vehiclePaintHex },
+                                tpmsMinBar = rec.tpmsMinBar
+                            )
+                        }
+                        allVehicles
+                            .filterNot { it.vin.equals(selected.vin, ignoreCase = true) }
+                            .forEach { rec ->
+                                prefsRepository.upsertVehicle(toGarageEntry(rec), makeActive = false)
+                            }
+                        bridgeConfig = prefsRepository.upsertVehicle(toGarageEntry(selected), makeActive = true)
+                        bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
+                        uploader.refreshFromPrefs()
+                        uploader.syncActiveVehicleSettings()
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
+
+                        val vinInfo = VinUtils.parseVinInfo(bridgeConfig.vin)
+                        if (
+                            bridgeConfig.bleEnabled &&
+                            hasPermissions &&
+                            isBluetoothEnabled &&
+                            vinInfo?.isBlePhoneKeySupported != false
+                        ) {
+                            bleEngine.startScan(bridgeConfig.vin, autoConnectMatched = true)
+                        }
                     },
                     onToggleUploadTelemetry = { enabled ->
                         uploader.setUploadEnabled(enabled)

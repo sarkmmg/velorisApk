@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -41,6 +42,15 @@ sealed class RtdbWriteResult {
     data object Success : RtdbWriteResult()
     data class Error(val message: String) : RtdbWriteResult()
 }
+
+data class AccountVehicleRecord(
+    val vin: String,
+    val modelId: String = "modely",
+    val paintHex: String = "#E4E4E7",
+    val tpmsMinBar: Double = SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR,
+    val nickname: String = "",
+    val updatedAt: Long = 0L
+)
 
 @Serializable
 private data class RtdbProfileBody(
@@ -352,6 +362,15 @@ class TeslaMediaServerClient(
         putJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/settings", body)
     }
 
+    suspend fun fetchAccountVehicles(userKey: String): List<AccountVehicleRecord> = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty() || cleanKey.startsWith("guest_")) {
+            return@withContext emptyList()
+        }
+        val raw = getRaw("${encodeSegment(cleanKey)}/vehicles")
+        parseAccountVehiclesJson(raw)
+    }
+
     suspend fun fetchVehicleCommands(
         userKey: String,
         vin: String,
@@ -554,6 +573,71 @@ class TeslaMediaServerClient(
             nowEpochMs: Long = System.currentTimeMillis(),
             maxAgeMs: Long = PENDING_COMMAND_MAX_AGE_MS
         ): List<PendingVehicleCommand> = parseVehicleCommandsJson(rawJson, nowEpochMs, maxAgeMs).pendingFresh
+
+        fun parseAccountVehiclesJson(rawJson: String?): List<AccountVehicleRecord> {
+            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") {
+                return emptyList()
+            }
+            val rootObj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return emptyList()
+
+            val vehicles = mutableListOf<AccountVehicleRecord>()
+            for ((rawVinKey, element) in rootObj.entries) {
+                val cleanVin = SecurePrefsRepository.sanitizeVinKey(rawVinKey)
+                if (!SecurePrefsRepository.isAllowedLiveVin(cleanVin)) continue
+
+                val vehicleObj = runCatching { element.jsonObject }.getOrNull()
+                val settingsObj = vehicleObj?.get("settings")?.let {
+                    runCatching { it.jsonObject }.getOrNull()
+                }
+                val telemetryObj = vehicleObj?.get("telemetry")?.let {
+                    runCatching { it.jsonObject }.getOrNull()
+                }
+
+                val rawModel = settingsObj?.get("model")?.jsonPrimitive?.content?.trim().orEmpty()
+                val normalizedModel = normalizeModelId(rawModel)
+                val paintHex = settingsObj?.get("paintColor")?.jsonPrimitive?.content?.trim()
+                    ?.takeIf { it.startsWith("#") && it.length in 4..9 }
+                    ?: "#E4E4E7"
+                val tpmsMinBar = settingsObj?.get("tpmsMinBar")?.jsonPrimitive?.doubleOrNull
+                    ?.let { SecurePrefsRepository.clampTpmsMinBar(it) }
+                    ?: SecurePrefsRepository.DEFAULT_TPMS_MIN_BAR
+                val nickname = settingsObj?.get("nickname")?.jsonPrimitive?.content?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: settingsObj?.get("name")?.jsonPrimitive?.content?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    ?: vehicleObj?.get("nickname")?.jsonPrimitive?.content?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    ?: ""
+                val updatedAt = maxOf(
+                    settingsObj?.get("updatedAt")?.jsonPrimitive?.longOrNull ?: 0L,
+                    telemetryObj?.get("timestamp")?.jsonPrimitive?.longOrNull ?: 0L
+                )
+
+                vehicles += AccountVehicleRecord(
+                    vin = cleanVin,
+                    modelId = normalizedModel,
+                    paintHex = paintHex,
+                    tpmsMinBar = tpmsMinBar,
+                    nickname = nickname,
+                    updatedAt = updatedAt
+                )
+            }
+            return vehicles
+                .distinctBy { it.vin }
+                .sortedByDescending { it.updatedAt }
+        }
+
+        private fun normalizeModelId(raw: String): String = when (raw.lowercase(java.util.Locale.US).replace("-", "_")) {
+            "model_y", "modely" -> "modely"
+            "model_y_juniper", "modely_juniper", "juniper" -> "modely_juniper"
+            "model_3", "model3" -> "model3"
+            "model_s", "models" -> "models"
+            "model_x", "modelx" -> "modelx"
+            "cybertruck" -> "cybertruck"
+            "roadster" -> "roadster"
+            else -> ""
+        }
 
         fun resolveRemoteBleCommand(
             remoteCommand: String,

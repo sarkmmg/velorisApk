@@ -27,6 +27,16 @@ data class TeslaMediaUploadState(
     val lastError: String? = null
 )
 
+sealed class QrAccountVehiclesResult {
+    data class Success(
+        val userKey: String,
+        val email: String = "",
+        val vehicles: List<AccountVehicleRecord> = emptyList()
+    ) : QrAccountVehiclesResult()
+
+    data class Error(val message: String) : QrAccountVehiclesResult()
+}
+
 /**
  * Conflated latest-snapshot Firebase RTDB uploader & permanent account sync manager.
  * - Writes telemetry to /teslamedia/{userKey}/vehicles/{VIN}/telemetry.json
@@ -158,6 +168,73 @@ class TeslaMediaUploader(
             }
         }
         return resolved
+    }
+
+    /**
+     * Links the app to a site QR (`?pairKey={userKey}`) or 6-digit pair code during Connection setup,
+     * then immediately checks `/teslamedia/{userKey}/vehicles` for any previously saved VIN codes.
+     */
+    suspend fun linkAccountAndFetchVehicles(rawInput: String): QrAccountVehiclesResult {
+        val currentCfg = prefs.loadBridgeConfig()
+        val previousGuestKeys = linkedSetOf(
+            currentCfg.userKey,
+            SecurePrefsRepository.guestUserKey(currentCfg.deviceId)
+        )
+
+        val resolved: PairLinkResult = when (val parsed = TeslaMediaServerClient.parsePairingInput(rawInput)) {
+            is PairInputResult.PairKey -> PairLinkResult.Success(userKey = parsed.userKey, email = "")
+            is PairInputResult.SixDigitCode -> client.lookupPairCode(parsed.code)
+            is PairInputResult.Invalid -> PairLinkResult.Error("Scan a ?pairKey QR code or enter a 6-digit code")
+        }
+
+        return when (resolved) {
+            is PairLinkResult.Error -> QrAccountVehiclesResult.Error(resolved.message)
+            is PairLinkResult.Success -> {
+                val updatedCfg = prefs.saveLinkedUserKey(resolved.userKey, resolved.email)
+                val deviceRecord = TrustedDeviceRecord(
+                    deviceId = updatedCfg.deviceId,
+                    label = prefs.defaultDeviceLabel(),
+                    trusted = true,
+                    lastSeen = System.currentTimeMillis()
+                )
+                client.syncPairIndexAndAccountCode(updatedCfg.userKey, updatedCfg.googleAccountEmail)
+                client.syncProfile(updatedCfg.userKey, updatedCfg.googleAccountEmail)
+                client.registerTrustedDevice(updatedCfg.userKey, deviceRecord)
+                cleanupGuestNamespaceNow(*previousGuestKeys.toTypedArray())
+
+                val devices = client.fetchTrustedDevices(updatedCfg.userKey)
+                val vehicles = client.fetchAccountVehicles(updatedCfg.userKey)
+                _state.update {
+                    it.copy(
+                        userKey = updatedCfg.userKey,
+                        isTrusted = true,
+                        trustedDevices = if (devices.isNotEmpty()) devices else listOf(deviceRecord),
+                        lastError = null
+                    )
+                }
+                if (hasLiveBleTelemetry && latestPending != null) {
+                    triggerUploadLoop(immediate = true)
+                }
+                QrAccountVehiclesResult.Success(
+                    userKey = updatedCfg.userKey,
+                    email = updatedCfg.googleAccountEmail,
+                    vehicles = vehicles
+                )
+            }
+        }
+    }
+
+    suspend fun fetchSavedVehiclesForCurrentAccount(): QrAccountVehiclesResult {
+        val cfg = prefs.loadBridgeConfig()
+        if (!cfg.isLinked || cfg.userKey.isBlank() || cfg.userKey.startsWith("guest_")) {
+            return QrAccountVehiclesResult.Error("Account is not linked yet")
+        }
+        val vehicles = client.fetchAccountVehicles(cfg.userKey)
+        return QrAccountVehiclesResult.Success(
+            userKey = cfg.userKey,
+            email = cfg.googleAccountEmail,
+            vehicles = vehicles
+        )
     }
 
     suspend fun cleanupGuestNamespaceNow(vararg candidateGuestKeys: String) {

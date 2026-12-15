@@ -19,9 +19,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,7 +54,12 @@ import com.teslakey.companion.ble.BleConnectionState
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
 import com.teslakey.companion.ble.VinUtils
+import com.teslakey.companion.server.AccountVehicleRecord
+import com.teslakey.companion.server.QrAccountVehiclesResult
+import com.teslakey.companion.ui.components.AccountQrLinkDialog
+import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.VinScannerDialog
+import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
 import com.teslakey.companion.ui.theme.ObsidianBackground
@@ -92,9 +101,23 @@ fun ConnectionScreen(
     rememberedBleAddress: String? = null,
     onReconnectBle: () -> Unit = {},
     onForgetBle: () -> Unit = {},
-    nearbyBleCount: Int = 0
+    nearbyBleCount: Int = 0,
+    isAccountLinked: Boolean = false,
+    accountUserKey: String = "",
+    onLinkQrAndFetchVehicles: suspend (String) -> QrAccountVehiclesResult = {
+        QrAccountVehiclesResult.Error("Unavailable")
+    },
+    onFetchCurrentAccountVehicles: suspend () -> QrAccountVehiclesResult = {
+        QrAccountVehiclesResult.Error("Unavailable")
+    },
+    onSelectAccountVehicleAndConnect: (allVehicles: List<AccountVehicleRecord>, selected: AccountVehicleRecord) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     var showVinScanner by rememberSaveable { mutableStateOf(false) }
+    var showAccountQrDialog by rememberSaveable { mutableStateOf(false) }
+    var checkExistingAccountInDialog by rememberSaveable { mutableStateOf(false) }
+    var qrNoticeMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var qrNoticeIsWarning by rememberSaveable { mutableStateOf(false) }
     val vinInfo = VinUtils.parseVinInfo(vin)
     val isBleSupported = vinInfo?.isBlePhoneKeySupported != false
     val usesWirelessChargerNfc = vinInfo?.usesWirelessChargerNfc == true
@@ -113,10 +136,50 @@ fun ConnectionScreen(
             onRequestCameraPermission = onRequestCameraPermission,
             onOpenAppSettings = onOpenAppSettings,
             onVinScanned = { scannedVin ->
+                qrNoticeMessage = null
                 onVinChange(scannedVin)
                 showVinScanner = false
             },
             onDismiss = { showVinScanner = false }
+        )
+    }
+
+    if (showAccountQrDialog) {
+        AccountQrLinkDialog(
+            hasCameraPermission = hasCameraPermission,
+            checkExistingAccountImmediately = checkExistingAccountInDialog,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onOpenAppSettings = onOpenAppSettings,
+            onLinkQrAndFetchVehicles = onLinkQrAndFetchVehicles,
+            onFetchCurrentAccountVehicles = onFetchCurrentAccountVehicles,
+            onVehicleSelected = { userKey, allVehicles, selected ->
+                val selectedInfo = VinUtils.parseVinInfo(selected.vin)
+                val vehicleTitle = selected.nickname.ifBlank {
+                    listOfNotNull(selectedInfo?.modelYear?.toString(), selectedInfo?.modelName)
+                        .joinToString(" ")
+                        .ifBlank { selected.vin }
+                }
+                val summary = if (vehicleTitle.equals(selected.vin, ignoreCase = true)) {
+                    selected.vin
+                } else {
+                    "$vehicleTitle (${selected.vin})"
+                }
+                qrNoticeMessage = context.getString(R.string.ble_qr_single_vin_loaded, summary, userKey)
+                qrNoticeIsWarning = false
+                showAccountQrDialog = false
+                checkExistingAccountInDialog = false
+                onSelectAccountVehicleAndConnect(allVehicles, selected)
+            },
+            onNoVinFound = { userKey ->
+                qrNoticeMessage = context.getString(R.string.ble_qr_no_vin_notice, userKey)
+                qrNoticeIsWarning = true
+                showAccountQrDialog = false
+                checkExistingAccountInDialog = false
+            },
+            onDismiss = {
+                showAccountQrDialog = false
+                checkExistingAccountInDialog = false
+            }
         )
     }
 
@@ -295,6 +358,102 @@ fun ConnectionScreen(
             )
         }
 
+        // Site QR Connection Card (Auto-load saved VIN from /teslamedia/{userKey}/vehicles)
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.42f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = S3xyCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.ble_qr_dialog_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.ble_qr_connect_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 17.sp
+                )
+
+                Button(
+                    onClick = {
+                        if (!hasCameraPermission) {
+                            onRequestCameraPermission()
+                        }
+                        checkExistingAccountInDialog = false
+                        showAccountQrDialog = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = S3xyCyan),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = ObsidianBackground,
+                        modifier = Modifier.size(18.dp).padding(end = 6.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.ble_qr_connect_button),
+                        color = ObsidianBackground,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isAccountLinked && accountUserKey.isNotBlank() && !accountUserKey.startsWith("guest_")) {
+                    OutlinedButton(
+                        onClick = {
+                            checkExistingAccountInDialog = true
+                            showAccountQrDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DirectionsCar,
+                            contentDescription = null,
+                            tint = S3xyCyan,
+                            modifier = Modifier.size(18.dp).padding(end = 6.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.ble_qr_load_account_button, accountUserKey),
+                            color = S3xyCyan,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         // Mandatory VIN Entry (Manual or Camera Scanner) & BLE Scan Card
         Surface(
             color = SurfaceCard,
@@ -305,6 +464,36 @@ fun ConnectionScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (!qrNoticeMessage.isNullOrBlank()) {
+                    val noticeAccent = if (qrNoticeIsWarning) AmberWarning else EmeraldNominal
+                    Surface(
+                        color = noticeAccent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, noticeAccent.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = if (qrNoticeIsWarning) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = noticeAccent,
+                                modifier = Modifier.size(18.dp).padding(top = 1.dp)
+                            )
+                            Text(
+                                text = qrNoticeMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                lineHeight = 17.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
                 Text(
                     text = stringResource(R.string.ble_vin_mode_desc),
                     style = MaterialTheme.typography.bodySmall,
@@ -319,7 +508,12 @@ fun ConnectionScreen(
                 ) {
                     OutlinedTextField(
                         value = vin,
-                        onValueChange = { onVinChange(it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17)) },
+                        onValueChange = {
+                            if (qrNoticeIsWarning && it.isNotBlank()) {
+                                qrNoticeMessage = null
+                            }
+                            onVinChange(it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17))
+                        },
                         label = { Text(stringResource(R.string.vin_label)) },
                         placeholder = { Text(stringResource(R.string.vin_hint)) },
                         singleLine = true,
