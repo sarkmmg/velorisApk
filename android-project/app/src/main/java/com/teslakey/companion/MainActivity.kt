@@ -36,6 +36,7 @@ import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
 import com.teslakey.companion.mirror.MirrorStateHolder
+import com.teslakey.companion.nfc.NfcKeyCardStore
 import com.teslakey.companion.server.AccountVehicleRecord
 import com.teslakey.companion.server.CarGatewayManager
 import com.teslakey.companion.server.PairInputResult
@@ -72,6 +73,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var uploader: TeslaMediaUploader
     private lateinit var carGatewayManager: CarGatewayManager
     private lateinit var appUpdater: AppUpdater
+    private lateinit var nfcKeyCardStore: NfcKeyCardStore
     private var updateDownloadJob: Job? = null
 
     private var activeDestination by mutableStateOf(TeslaKeyDestination.OVERVIEW)
@@ -166,6 +168,7 @@ class MainActivity : FragmentActivity() {
         uploader = container.uploader
         carGatewayManager = container.carGatewayManager
         appUpdater = container.appUpdater
+        nfcKeyCardStore = NfcKeyCardStore.getInstance(applicationContext)
 
         bridgeConfig = prefsRepository.loadBridgeConfig()
         webShellUrl = bridgeConfig.serverBaseUrl
@@ -300,11 +303,16 @@ class MainActivity : FragmentActivity() {
             val mirrorHeight by MirrorStateHolder.mirrorHeight.collectAsState()
             val mirrorFramesSent by MirrorStateHolder.framesSent.collectAsState()
             val isAccessibilityRunning by MirrorStateHolder.isAccessibilityRunning.collectAsState()
+            val nfcKeyCardState by nfcKeyCardStore.state.collectAsState()
+            val keyManagerStatus by bleEngine.keyManager.status.collectAsState()
+            val hasLocalBleKey = keyManagerStatus == io.github.teslablecontrol.keys.KeyManager.Status.READY
 
-            LaunchedEffect(sessionReady) {
-                if (sessionReady && !bridgeConfig.isKeyEnrolled) {
-                    bridgeConfig = bridgeConfig.copy(isKeyEnrolled = true)
-                    prefsRepository.setKeyEnrolled(true)
+            LaunchedEffect(sessionReady, bridgeConfig.vin) {
+                if (sessionReady) {
+                    val activeVin = bridgeConfig.vin
+                    if (!bridgeConfig.isKeyEnrolledForVin(activeVin, hasLocalKeyPair = true)) {
+                        bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(activeVin, true)
+                    }
                 }
             }
 
@@ -314,9 +322,19 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            LaunchedEffect(hasPermissions, isBluetoothEnabled, bleEnabled, bridgeConfig.isKeyEnrolled, bridgeConfig.vin, bridgeConfig.bleVehicleKey) {
+            LaunchedEffect(
+                hasPermissions,
+                isBluetoothEnabled,
+                bleEnabled,
+                hasLocalBleKey,
+                bridgeConfig.isKeyEnrolled,
+                bridgeConfig.enrolledLocalVins,
+                bridgeConfig.vin,
+                bridgeConfig.bleVehicleKey
+            ) {
                 val targetKey = bridgeConfig.effectiveBleKey
-                if (bleEnabled && hasPermissions && isBluetoothEnabled && bridgeConfig.isKeyEnrolled && targetKey.isNotBlank()) {
+                val locallyEnrolled = bridgeConfig.isKeyEnrolledForVin(bridgeConfig.vin, hasLocalKeyPair = hasLocalBleKey)
+                if (bleEnabled && hasPermissions && isBluetoothEnabled && locallyEnrolled && targetKey.isNotBlank()) {
                     bleEngine.autoConnectIfRemembered(targetKey)
                 }
             }
@@ -398,6 +416,7 @@ class MainActivity : FragmentActivity() {
                         }
                     },
                     sessionReady = sessionReady,
+                    hasLocalBleKey = hasLocalBleKey,
                     publicKeyPem = bleEngine.exportPublicKeyPem(),
                     currentLanguage = currentLanguage,
                     onChangeLanguage = { lang ->
@@ -601,9 +620,8 @@ class MainActivity : FragmentActivity() {
                     onForgetBle = {
                         bleEngine.forgetBleVehicle(bridgeConfig.vin)
                         uploader.setLiveBleTelemetryReady(false)
-                        bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false, bleVehicleKey = "")
-                        prefsRepository.setKeyEnrolled(false)
                         prefsRepository.setBleVehicleKey("")
+                        bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(bridgeConfig.vin, false)
                     },
                     onLock = {
                         bleEngine.executeCommand("lock")
@@ -721,6 +739,10 @@ class MainActivity : FragmentActivity() {
                         S3xyDriveWidgetProvider.requestUpdateAll(this)
 
                         val vinInfo = VinUtils.parseVinInfo(bridgeConfig.vin)
+                        val isAlreadyLocallyEnrolled = bridgeConfig.isKeyEnrolledForVin(
+                            bridgeConfig.vin,
+                            hasLocalKeyPair = bleEngine.hasLocalKeyPair()
+                        )
                         if (
                             !bridgeConfig.isCarGatewayMode &&
                             bridgeConfig.bleEnabled &&
@@ -728,7 +750,9 @@ class MainActivity : FragmentActivity() {
                             isBluetoothEnabled &&
                             vinInfo?.isBlePhoneKeySupported != false
                         ) {
-                            bleEngine.startScan(bridgeConfig.vin, autoConnectMatched = true)
+                            // On a newly QR-synced 2nd phone (not locally enrolled yet), keep autoConnectMatched=false
+                            // so the discovered S...C vehicle stays visible with its 1-tap "Confirm & Add Key" button.
+                            bleEngine.startScan(bridgeConfig.vin, autoConnectMatched = isAlreadyLocallyEnrolled)
                         }
                     },
                     onToggleUploadTelemetry = { enabled ->
@@ -785,8 +809,7 @@ class MainActivity : FragmentActivity() {
                     onResetBleKey = {
                         bleEngine.resetKeyAndClearSessions()
                         uploader.setLiveBleTelemetryReady(false)
-                        bridgeConfig = bridgeConfig.copy(isKeyEnrolled = false)
-                        prefsRepository.setKeyEnrolled(false)
+                        bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(bridgeConfig.vin, false)
                         activeDestination = TeslaKeyDestination.CONNECTION
                     },
                     onResetAll = {
@@ -803,6 +826,16 @@ class MainActivity : FragmentActivity() {
                         telemetryError = null
                         isAsleep = false
                         activeDestination = TeslaKeyDestination.CONNECTION
+                    },
+                    nfcKeyCardState = nfcKeyCardState,
+                    onToggleNfcKeyCard = { enabled ->
+                        nfcKeyCardStore.setCardEnabled(enabled)
+                    },
+                    onRegenerateNfcKey = {
+                        nfcKeyCardStore.regenerateKey()
+                    },
+                    onOpenNfcSettings = {
+                        openNfcSettings()
                     }
                 )
             }
@@ -812,6 +845,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         refreshSystemFlags()
+        nfcKeyCardStore.refreshSystemState()
         uploader.refreshFromPrefs()
         bleEngine.setCarGatewayMode(bridgeConfig.isCarGatewayMode)
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
@@ -861,6 +895,18 @@ class MainActivity : FragmentActivity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }.onFailure {
             openAppSettings()
+        }
+    }
+
+    private fun openNfcSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+            }.onFailure {
+                openAppSettings()
+            }
         }
     }
 
@@ -1099,6 +1145,8 @@ class MainActivity : FragmentActivity() {
                             runOnUiThread {
                                 if (outcome.kind == FailureKind.ASLEEP) {
                                     isAsleep = true
+                                } else if (TeslaBleEngine.isTransientConnectionLoss(outcome.kind, outcome.message)) {
+                                    telemetryError = null
                                 } else {
                                     telemetryError = outcome.message
                                 }
@@ -1117,14 +1165,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun syncBackgroundServiceState() {
-        val hasUserKey = bridgeConfig.userKey.isNotBlank()
-        val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode || hasUserKey) &&
+        val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode) &&
             TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = bridgeConfig.bleEnabled,
                 passivePhoneKeyEnabled = bridgeConfig.passivePhoneKeyEnabled,
                 uploadTelemetryEnabled = bridgeConfig.uploadTelemetryEnabled,
-                isCarGatewayMode = bridgeConfig.isCarGatewayMode,
-                hasUserKey = hasUserKey
+                isCarGatewayMode = bridgeConfig.isCarGatewayMode
             )
         if (shouldRun) {
             startConnectedDeviceServiceSafely()
@@ -1136,6 +1182,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun startConnectedDeviceServiceSafely() {
+        // Never poke or restart an already-running BLE foreground service (e.g. when returning from MirrorPermissionActivity)
+        if (TeslaBleForegroundService.isServiceRunning) return
         runCatching {
             val serviceIntent = Intent(this, TeslaBleForegroundService::class.java)
             ContextCompat.startForegroundService(this, serviceIntent)

@@ -57,9 +57,11 @@ import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.nfc.NfcKeyCardUiState
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.ui.components.CarGatewayModeCard
+import com.teslakey.companion.ui.components.NfcKeyCardCard
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.S3xyMirrorCard
@@ -118,7 +120,11 @@ fun SettingsScreen(
     onCheckForUpdates: () -> Unit = {},
     onResetBleKey: () -> Unit,
     onSaveConfig: (BridgeConfig) -> Unit,
-    onResetAll: () -> Unit
+    onResetAll: () -> Unit,
+    nfcKeyCardState: NfcKeyCardUiState = NfcKeyCardUiState(),
+    onToggleNfcKeyCard: (Boolean) -> Unit = {},
+    onRegenerateNfcKey: () -> Unit = {},
+    onOpenNfcSettings: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
@@ -390,6 +396,14 @@ fun SettingsScreen(
             onToggleMirroring = onToggleMirroring,
             onOpenAccessibilitySettings = onOpenMirrorAccessibilitySettings,
             onOpenAppInfo = onOpenAppInfo
+        )
+
+        // Tesla NFC Key Card (HCE — Host Card Emulation)
+        NfcKeyCardCard(
+            state = nfcKeyCardState,
+            onToggleEnabled = onToggleNfcKeyCard,
+            onRegenerateKey = onRegenerateNfcKey,
+            onOpenNfcSettings = onOpenNfcSettings
         )
 
         // Trusted Devices Card (/teslamedia/{userKey}/devices/{deviceId})

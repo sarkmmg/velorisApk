@@ -72,6 +72,7 @@
     <string name="scanning_tip_tesla_app">Tip: If the official Tesla app is running or the car is asleep, open a door or wake the car so it broadcasts BLE.</string>
     <string name="show_all_ble_devices">Show all nearby BLE devices</string>
     <string name="ble_already_connected_phone">Connected on phone</string>
+    <string name="ble_system_bt_needs_key">System BT · Key not enrolled yet</string>
     <string name="ble_mode_scan">BLE Scan</string>
     <string name="ble_mode_vin">By VIN</string>
     <string name="ble_scan_mode_desc">Enter your 17-character VIN or scan it with the camera to connect and unlock full vehicle data.</string>
@@ -412,7 +413,8 @@
     <string name="ble_qr_rescan_button">Scan Again</string>
     <string name="ble_qr_checking_vehicles">Checking saved vehicles in account…</string>
     <string name="ble_qr_no_vin_notice">Account (/teslamedia/%1$s) is connected, but no VIN is saved in it yet. Please enter or scan your 17-character VIN below.</string>
-    <string name="ble_qr_single_vin_loaded">Loaded %1$s from /teslamedia/%2$s — VIN filled &amp; connecting…</string>
+    <string name="ble_qr_single_vin_loaded">Loaded %1$s from /teslamedia/%2$s — VIN filled &amp; scanning BLE…</string>
+    <string name="ble_account_synced_need_local_key">Account (/teslamedia/%1$s) is synced — this phone still needs its own independent BLE key added with your Tesla NFC card.</string>
     <string name="ble_qr_choose_vehicle_title">Select Vehicle (%1$d)</string>
     <string name="ble_qr_choose_vehicle_desc">Multiple VIN codes are saved in /teslamedia/%1$s. Choose the vehicle to connect:</string>
     <string name="ble_qr_invalid_code">Invalid QR code. Scan the S3XY Drive website QR (?pairKey=…) or enter a 6-digit code.</string>
@@ -482,4 +484,22 @@
     <string name="mirror_accessibility_enabled_status">Remote Touch Control is active</string>
     <string name="mirror_restricted_settings_hint">On Android 13/14+, if the service is restricted, first open App Info → ⋮ → Allow restricted settings.</string>
     <string name="mirror_open_app_info_btn">Open App Info</string>
+
+    <!-- Tesla NFC Key Card (HCE) -->
+    <string name="nfc_hce_service_label">S3XY Drive Tesla NFC Key</string>
+    <string name="nfc_hce_service_desc">S3XY Drive Tesla NFC Key Card</string>
+    <string name="nfc_hce_aid_group_desc">Tesla NFC Vehicle Key</string>
+    <string name="nfc_keycard_title">Tesla NFC Key Card (HCE)</string>
+    <string name="nfc_keycard_desc">Use this phone as a Tesla NFC Key Card (NIST P-256 / teslaLogic) — unlock at the B-pillar and drive without Bluetooth or Internet.</string>
+    <string name="nfc_keycard_unsupported">This device does not support Android NFC Host Card Emulation (HCE).</string>
+    <string name="nfc_keycard_nfc_off_warning">NFC is turned off on this phone. Turn on NFC to tap your car.</string>
+    <string name="nfc_keycard_open_nfc_settings">Enable NFC (Settings)</string>
+    <string name="nfc_keycard_active_status">NFC Key Card active · Just wake screen &amp; tap (no unlock needed)</string>
+    <string name="nfc_keycard_key_id">P-256 Key ID: %1$s · AID: teslaLogic</string>
+    <string name="nfc_keycard_tap_stats">Car NFC reads/taps: %1$d</string>
+    <string name="nfc_keycard_setup_steps">In Tesla: Controls → Locks → Keys → Add Key → hold the back of this phone on the center console NFC reader → confirm with an existing physical key card.</string>
+    <string name="nfc_keycard_tesla_app_conflict_tip">Note: The official Tesla app is also installed on this phone and shares the teslaLogic NFC AID. If Android asks or prefers the Tesla app, turn off this toggle here and use it conflict-free on your second phone (e.g. Galaxy S9).</string>
+    <string name="nfc_keycard_regenerate_btn">Generate New NFC Key</string>
+    <string name="nfc_keycard_regenerate_confirm">Replace Key</string>
+    <string name="nfc_keycard_regenerate_cancel">Cancel</string>
 </resources>

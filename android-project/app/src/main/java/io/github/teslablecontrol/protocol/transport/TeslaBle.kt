@@ -27,6 +27,9 @@ object TeslaBle {
     private val ADVERTISED_UUID_OBJ: UUID = UUID.fromString(ADVERTISED_SERVICE_UUID)
     private val GATT_SERVICE_UUID_OBJ: UUID = UUID.fromString(SERVICE_UUID)
 
+    /** Matches S<16 hex chars>C (Tesla VCSEC center beacon, 18 chars). */
+    val CENTER_BEACON_REGEX = Regex("^S[0-9a-fA-F]{16}C$")
+
     /** Matches S<16 hex chars><beacon role letter> (C=Center, R/L/F/P=pillars/front/rear) case-insensitively. */
     private val LOCAL_NAME = Regex("^S[0-9a-fA-F]{16}[A-Za-z]$")
 
@@ -40,9 +43,42 @@ object TeslaBle {
         return "S" + digest.copyOf(8).toHex() + "C"
     }
 
+    fun isCenterBeaconName(name: String?): Boolean {
+        val trimmed = name?.trim() ?: return false
+        return CENTER_BEACON_REGEX.matches(trimmed)
+    }
+
     fun isVehicleLocalName(name: String?): Boolean {
         val trimmed = name?.trim() ?: return false
         return LOCAL_NAME.matches(trimmed) || MODERN_LOCAL_NAME.matches(trimmed)
+    }
+
+    /**
+     * Returns true if [advName] matches [expectedBleName] (case-insensitively),
+     * the canonical 18-char Tesla VCSEC pattern (`^S[0-9a-fA-F]{16}C$`), or any Tesla vehicle local name.
+     */
+    fun matchesVehicleAdvName(advName: String?, expectedBleName: String? = null): Boolean {
+        val trimmed = advName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (!expectedBleName.isNullOrBlank() && trimmed.equals(expectedBleName.trim(), ignoreCase = true)) {
+            return true
+        }
+        return isCenterBeaconName(trimmed) || isVehicleLocalName(trimmed)
+    }
+
+    /**
+     * Selects the highest-priority device name across multiple BLE sources (e.g. scanRecord.deviceName,
+     * raw AD local name bytes, and BluetoothDevice.name), preferring an exact [expectedBleName] match,
+     * then `S<16hex>C`, then any Tesla vehicle name, then the first non-blank candidate.
+     */
+    fun pickBestVehicleAdvName(expectedBleName: String?, vararg candidates: String?): String? {
+        val clean = candidates.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        if (clean.isEmpty()) return null
+        if (!expectedBleName.isNullOrBlank()) {
+            clean.firstOrNull { it.equals(expectedBleName.trim(), ignoreCase = true) }?.let { return it }
+        }
+        clean.firstOrNull { isCenterBeaconName(it) }?.let { return it }
+        clean.firstOrNull { isVehicleLocalName(it) }?.let { return it }
+        return clean.first()
     }
 
     fun isTeslaServiceUuid(uuid: UUID?): Boolean {

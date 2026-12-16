@@ -549,6 +549,8 @@ class TeslaBleEngine(private val context: Context) {
         }
     }
 
+    fun hasLocalKeyPair(): Boolean = keyManager.currentKey() != null
+
     fun setHeadlightsLit(lit: Boolean) {
         headlightsTimerJob?.cancel()
         _headlightsLit.value = lit
@@ -794,12 +796,13 @@ class TeslaBleEngine(private val context: Context) {
                     _discoveredCars.update { list ->
                         val existing = list.firstOrNull { it.address.equals(entry.address, ignoreCase = true) }
                         val merged = if (existing != null) {
-                            val bestName = when {
-                                TeslaBle.isVehicleLocalName(entry.localName) -> entry.localName
-                                TeslaBle.isVehicleLocalName(existing.localName) -> existing.localName
-                                !entry.localName.startsWith("Tesla BLE (") && !entry.localName.startsWith("BLE ") -> entry.localName
-                                else -> existing.localName
-                            }
+                            val bestName = TeslaBle.pickBestVehicleAdvName(
+                                expected,
+                                entry.localName.takeIf { !it.startsWith("Tesla BLE (") && !it.startsWith("BLE ") },
+                                existing.localName.takeIf { !it.startsWith("Tesla BLE (") && !it.startsWith("BLE ") },
+                                entry.localName,
+                                existing.localName
+                            ) ?: entry.localName
                             val bestVinMatch = expected != null && bestName.equals(expected, ignoreCase = true)
                             entry.copy(
                                 localName = bestName,
@@ -1413,22 +1416,27 @@ class TeslaBleEngine(private val context: Context) {
                     rollbackOptimisticForCommand(commandId, args)
                 }
                 val needsVinForCrypto = !VinUtils.isValidVin(activeVin) && commandId != "wake"
-                _lastError.value = if (needsVinForCrypto &&
-                    (outcome.kind == FailureKind.NOT_PAIRED || outcome.kind == FailureKind.PROTOCOL || outcome.kind == FailureKind.REFUSED)
-                ) {
-                    VIN_NEEDED_FOR_ENCRYPTED_COMMANDS
-                } else {
-                    outcome.message
-                }
-                if (!needsVinForCrypto && outcome.kind == FailureKind.NOT_PAIRED) {
-                    _sessionReady.value = false
-                    _enrollmentState.value = EnrollmentState.NOT_ENROLLED
-                } else if (outcome.kind == FailureKind.CONNECTION_LOST ||
-                    outcome.kind == FailureKind.CONNECTION_FAILED ||
+                val isTransientDrop = isTransientConnectionLoss(outcome.kind, outcome.message) ||
                     outcome.message.contains("busy", ignoreCase = true)
-                ) {
+                if (isTransientDrop) {
+                    // Never flash "connection to the vehicle was lost before it answered" as a red banner;
+                    // cleanly reset GATT (disconnect -> close -> 400ms -> reconnect) silently in the background.
+                    _lastError.value = null
                     ctrl.disconnect()
-                    scheduleAutoReconnect("Command $commandId failed (${outcome.kind})")
+                    delay(GATT_RESET_DELAY_MS)
+                    scheduleAutoReconnect("Silent GATT recovery after $commandId (${outcome.kind})")
+                } else {
+                    _lastError.value = if (needsVinForCrypto &&
+                        (outcome.kind == FailureKind.NOT_PAIRED || outcome.kind == FailureKind.PROTOCOL || outcome.kind == FailureKind.REFUSED)
+                    ) {
+                        VIN_NEEDED_FOR_ENCRYPTED_COMMANDS
+                    } else {
+                        outcome.message
+                    }
+                    if (!needsVinForCrypto && outcome.kind == FailureKind.NOT_PAIRED) {
+                        _sessionReady.value = false
+                        _enrollmentState.value = EnrollmentState.NOT_ENROLLED
+                    }
                 }
                 _commandConfirmation.value = CommandConfirmationState(
                     domain = domain,
@@ -1549,7 +1557,16 @@ class TeslaBleEngine(private val context: Context) {
             }
             if (ctrl.hasUrgentCommandPending()) return
 
-            val bodyRes = ctrl.refreshBodyState(background = true)
+            var bodyRes = ctrl.refreshBodyState(background = true)
+            if (bodyRes is CommandOutcome.Failure && isTransientConnectionLoss(bodyRes.kind, bodyRes.message)) {
+                diagnosticsLog.info("Silent poll body read hit ${bodyRes.kind}; performing clean 400ms GATT reconnect")
+                ctrl.disconnect()
+                delay(GATT_RESET_DELAY_MS)
+                val recovered = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) { ctrl.connect() }
+                if (recovered is CommandOutcome.Success && !ctrl.hasUrgentCommandPending()) {
+                    bodyRes = ctrl.refreshBodyState(background = true)
+                }
+            }
             val isChargingNow = rawControllerState.snapshot.isCharging == true ||
                 _bleTelemetry.value?.charging?.state.equals("Charging", ignoreCase = true)
 
@@ -1563,10 +1580,17 @@ class TeslaBleEngine(private val context: Context) {
                     } else {
                         LIVE_TELEMETRY_CATEGORIES
                     }
-                    val refreshRes = ctrl.refresh(categories, wake = false, background = true)
-                    if (refreshRes is CommandOutcome.Failure &&
-                        (refreshRes.kind == FailureKind.CONNECTION_LOST || refreshRes.kind == FailureKind.CONNECTION_FAILED)
-                    ) {
+                    var refreshRes = ctrl.refresh(categories, wake = false, background = true)
+                    if (refreshRes is CommandOutcome.Failure && isTransientConnectionLoss(refreshRes.kind, refreshRes.message)) {
+                        diagnosticsLog.info("Silent poll telemetry hit ${refreshRes.kind}; performing clean 400ms GATT reconnect")
+                        ctrl.disconnect()
+                        delay(GATT_RESET_DELAY_MS)
+                        val recovered = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) { ctrl.connect() }
+                        if (recovered is CommandOutcome.Success && !ctrl.hasUrgentCommandPending()) {
+                            refreshRes = ctrl.refresh(categories, wake = false, background = true)
+                        }
+                    }
+                    if (refreshRes is CommandOutcome.Failure && isTransientConnectionLoss(refreshRes.kind, refreshRes.message)) {
                         ctrl.disconnect()
                         scheduleAutoReconnect("Telemetry refresh ${refreshRes.kind}")
                         return
@@ -1574,7 +1598,7 @@ class TeslaBleEngine(private val context: Context) {
                 }
                 lastSilentPollCompletedMs = System.currentTimeMillis()
             } else if (bodyRes is CommandOutcome.Failure) {
-                if (bodyRes.kind == FailureKind.CONNECTION_LOST || bodyRes.kind == FailureKind.CONNECTION_FAILED || telemetryIsStale) {
+                if (isTransientConnectionLoss(bodyRes.kind, bodyRes.message) || telemetryIsStale) {
                     ctrl.disconnect()
                     scheduleAutoReconnect("Body state ${bodyRes.kind}")
                 }
@@ -1595,17 +1619,45 @@ class TeslaBleEngine(private val context: Context) {
         }
         val targetKey = resolveBleKeyForAction(activeVin) ?: return null
         val ctrl = ensureController(targetKey)
-        val bodyOutcome = ctrl.refreshBodyState()
+        var bodyOutcome = ctrl.refreshBodyState()
+        if (bodyOutcome is CommandOutcome.Failure && isTransientConnectionLoss(bodyOutcome.kind, bodyOutcome.message)) {
+            ctrl.disconnect()
+            delay(GATT_RESET_DELAY_MS)
+            val reconnected = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) { ctrl.connect() }
+            if (reconnected is CommandOutcome.Success) {
+                bodyOutcome = ctrl.refreshBodyState()
+            }
+        }
         if (!VinUtils.isValidVin(activeVin)) {
-            _lastError.value = if (bodyOutcome is CommandOutcome.Failure && bodyOutcome.kind != FailureKind.ASLEEP) {
+            _lastError.value = if (bodyOutcome is CommandOutcome.Failure &&
+                bodyOutcome.kind != FailureKind.ASLEEP &&
+                !isTransientConnectionLoss(bodyOutcome.kind, bodyOutcome.message)
+            ) {
                 bodyOutcome.message
+            } else if (bodyOutcome is CommandOutcome.Failure &&
+                isTransientConnectionLoss(bodyOutcome.kind, bodyOutcome.message)
+            ) {
+                scheduleAutoReconnect("Silent GATT recovery during body refresh")
+                null
             } else {
                 VIN_NEEDED_FOR_ENCRYPTED_COMMANDS
             }
             return bodyOutcome
         }
-        val outcome = ctrl.refresh(TELEMETRY_CATEGORIES, wake = wake)
-        if (outcome is CommandOutcome.Failure && outcome.kind != FailureKind.ASLEEP) {
+        var outcome = ctrl.refresh(TELEMETRY_CATEGORIES, wake = wake)
+        if (outcome is CommandOutcome.Failure && isTransientConnectionLoss(outcome.kind, outcome.message)) {
+            ctrl.disconnect()
+            delay(GATT_RESET_DELAY_MS)
+            val reconnected = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) { ctrl.connect() }
+            if (reconnected is CommandOutcome.Success) {
+                outcome = ctrl.refresh(TELEMETRY_CATEGORIES, wake = wake)
+            }
+        }
+        if (outcome is CommandOutcome.Failure && isTransientConnectionLoss(outcome.kind, outcome.message)) {
+            _lastError.value = null
+            ctrl.disconnect()
+            scheduleAutoReconnect("Silent GATT recovery during telemetry refresh")
+        } else if (outcome is CommandOutcome.Failure && outcome.kind != FailureKind.ASLEEP) {
             _lastError.value = outcome.message
         } else if (outcome is CommandOutcome.Success) {
             _lastError.value = null
@@ -2369,7 +2421,7 @@ class TeslaBleEngine(private val context: Context) {
 
     companion object {
         private const val FAST_CONFIRM_DELAY_MS = 350L
-        private const val GATT_RESET_DELAY_MS = 300L
+        internal const val GATT_RESET_DELAY_MS = 400L
         private const val BLE_CONNECT_PAIR_TIMEOUT_MS = 15_000L
         private const val STALE_TELEMETRY_RECONNECT_MS = 20_000L
         private const val USER_COMMAND_QUIET_WINDOW_MS = 5_000L
@@ -2408,6 +2460,14 @@ class TeslaBleEngine(private val context: Context) {
         )
 
         const val GATEWAY_DISCONNECT_DELAY_MS = 5_000L
+
+        internal fun isTransientConnectionLoss(kind: FailureKind?, message: String?): Boolean {
+            if (kind == FailureKind.CONNECTION_LOST || kind == FailureKind.CONNECTION_FAILED) return true
+            val msg = message?.lowercase().orEmpty()
+            return msg.contains("lost before it answered") ||
+                msg.contains("link closed") ||
+                msg.contains("not connected")
+        }
 
         internal fun shouldKeepBleAliveInBackground(
             passiveProximityEnabled: Boolean,

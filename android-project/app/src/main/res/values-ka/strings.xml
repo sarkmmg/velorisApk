@@ -72,6 +72,7 @@
     <string name="scanning_tip_tesla_app">რჩევა: თუ მანქანას სძინავს ან Tesla-ს აპი გახსნილია, გააღეთ კარი ან გააღვიძეთ მანქანა BLE სიგნალის გასააქტიურებლად.</string>
     <string name="show_all_ble_devices">ყველა BLE მოწყობილობის ჩვენება</string>
     <string name="ble_already_connected_phone">დაკავშირებულია ტელეფონთან</string>
+    <string name="ble_system_bt_needs_key">სისტემის BT · გასაღები დასამატებელია</string>
     <string name="ble_mode_scan">BLE ძებნა</string>
     <string name="ble_mode_vin">VIN კოდით</string>
     <string name="ble_scan_mode_desc">შეიყვანეთ 17-სიმბოლოიანი VIN კოდი ან დაასკანერეთ კამერით მანქანასთან დასაკავშირებლად.</string>
@@ -412,7 +413,8 @@
     <string name="ble_qr_rescan_button">თავიდან სკანირება</string>
     <string name="ble_qr_checking_vehicles">მოწმდება ანგარიშში შენახული მანქანები…</string>
     <string name="ble_qr_no_vin_notice">ანგარიში (/teslamedia/%1$s) დაკავშირდა, თუმცა მასში VIN კოდი ჯერ არ არის დამატებული. გთხოვთ შეიყვანოთ ან დაასკანეროთ 17-ნიშნა VIN კოდი ქვემოთ.</string>
-    <string name="ble_qr_single_vin_loaded">ანგარიშიდან (/teslamedia/%2$s) ჩაიტვირთა %1$s — VIN შეყვანილია და იწყება დაკავშირება…</string>
+    <string name="ble_qr_single_vin_loaded">ანგარიშიდან (/teslamedia/%2$s) ჩაიტვირთა %1$s — VIN შეყვანილია და იწყება BLE ძებნა…</string>
+    <string name="ble_account_synced_need_local_key">ანგარიში (/teslamedia/%1$s) სინქრონიზებულია — ამ ტელეფონს სჭირდება საკუთარი დამოუკიდებელი BLE გასაღების დამატება NFC ბარათით.</string>
     <string name="ble_qr_choose_vehicle_title">აირჩიეთ ავტომობილი (%1$d)</string>
     <string name="ble_qr_choose_vehicle_desc">ანგარიშში (/teslamedia/%1$s) ნაპოვნია რამდენიმე VIN კოდი. აირჩიეთ რომელ მანქანას დაუკავშირდეთ:</string>
     <string name="ble_qr_invalid_code">არასწორი QR კოდია. დაასკანერეთ საიტის QR კოდი (?pairKey=…) ან შეიყვანეთ 6-ნიშნა კოდი.</string>
@@ -482,4 +484,22 @@
     <string name="mirror_accessibility_enabled_status">შეხებით მართვა (Accessibility) ჩართულია</string>
     <string name="mirror_restricted_settings_hint">Android 13/14+-ზე თუ სერვისი დაბლოკილია, ჯერ გახსენი აპის ინფო (App Info) → ⋮ → შეზღუდული პარამეტრების დაშვება (Allow restricted settings)</string>
     <string name="mirror_open_app_info_btn">აპის ინფოს გახსნა (App Info)</string>
+
+    <!-- Tesla NFC გასაღები ბარათი (HCE) -->
+    <string name="nfc_hce_service_label">S3XY Drive Tesla NFC გასაღები</string>
+    <string name="nfc_hce_service_desc">S3XY Drive Tesla NFC გასაღები ბარათი</string>
+    <string name="nfc_hce_aid_group_desc">Tesla NFC ავტომობილის გასაღები</string>
+    <string name="nfc_keycard_title">Tesla NFC გასაღები ბარათი (HCE)</string>
+    <string name="nfc_keycard_desc">გამოიყენე ტელეფონი როგორც Tesla-ს NFC ბარათი (NIST P-256 / teslaLogic) — გააღე/ჩაკეტე სტოიკაზე მიდებით და დაქოქე Bluetooth-ისა და ინტერნეტის გარეშე.</string>
+    <string name="nfc_keycard_unsupported">ამ მოწყობილობას არ აქვს Android NFC HCE ბარათის ემულაციის მხარდაჭერა.</string>
+    <string name="nfc_keycard_nfc_off_warning">ტელეფონზე NFC გამორთულია. მანქანაზე მისადებად ჩართეთ NFC.</string>
+    <string name="nfc_keycard_open_nfc_settings">NFC-ის ჩართვა (პარამეტრები)</string>
+    <string name="nfc_keycard_active_status">NFC ბარათი აქტიურია · საკმარისია ეკრანის ანთება (პაროლის გარეშე)</string>
+    <string name="nfc_keycard_key_id">P-256 გასაღები: %1$s · AID: teslaLogic</string>
+    <string name="nfc_keycard_tap_stats">მანქანის წაკითხვა/მიდება: %1$d</string>
+    <string name="nfc_keycard_setup_steps">მანქანაში: Controls → Locks → Keys → Add Key → მიადეთ ტელეფონის ზურგი ცენტრალურ კონსოლზე → დაადასტურეთ უკვე მიბმული ფიზიკური NFC ბარათით.</string>
+    <string name="nfc_keycard_tesla_app_conflict_tip">შენიშვნა: ამ ტელეფონზე ოფიციალური Tesla აპიც აყენია და ორივე იყენებს teslaLogic AID-ს. კონფლიქტის ასაცილებლად შეგიძლიათ ეს გადამრთველი გათიშოთ აქ და უპრობლემოდ გამოიყენოთ მეორე ტელეფონზე (მაგ. Galaxy S9).</string>
+    <string name="nfc_keycard_regenerate_btn">ახალი NFC გასაღების გენერაცია</string>
+    <string name="nfc_keycard_regenerate_confirm">შეცვლა</string>
+    <string name="nfc_keycard_regenerate_cancel">გაუქმება</string>
 </resources>

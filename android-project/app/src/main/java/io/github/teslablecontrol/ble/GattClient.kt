@@ -349,7 +349,7 @@ internal class GattClient(
     }
 
     companion object {
-        private const val GATT_CLOSE_SETTLE_MS = 300L
+        private const val GATT_CLOSE_SETTLE_MS = 400L
         private val BUSY_RETRY_DELAYS_MS = longArrayOf(60L, 120L, 220L, 350L)
         private val activeGattLock = Any()
         @Volatile

@@ -490,7 +490,7 @@ class ScreenMirrorForegroundService : Service() {
         val userKey = activeUserKey
         val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
         if (userKey.isEmpty()) return
-        container.appScope.launch(Dispatchers.IO) {
+        MirrorStateHolder.mirrorScope.launch {
             runCatching {
                 container.serverClient.updateMirrorState(
                     userKey = userKey,
@@ -520,7 +520,7 @@ class ScreenMirrorForegroundService : Service() {
         val serverBase = activeServerBase
         if (userKey.isEmpty()) return
 
-        container.appScope.launch(Dispatchers.IO) {
+        MirrorStateHolder.mirrorScope.launch {
             runCatching { container.serverClient.postMirrorStop(userKey = userKey, serverBase = serverBase) }
             runCatching { container.serverClient.updateMirrorState(userKey = userKey, active = false) }
         }
@@ -636,7 +636,7 @@ class ScreenMirrorForegroundService : Service() {
     companion object {
         private const val TAG = "S3xyMirror"
         private const val CHANNEL_ID = "s3xy_mirror_silent_v1"
-        private const val NOTIFICATION_ID = 2120
+        internal const val NOTIFICATION_ID = 2002
         private const val VIRTUAL_DISPLAY_NAME = "S3XYMirrorDisplay"
         private const val IMAGE_READER_MAX_IMAGES = 3
         private const val STATIC_KEEPALIVE_INTERVAL_MS = 1_000L

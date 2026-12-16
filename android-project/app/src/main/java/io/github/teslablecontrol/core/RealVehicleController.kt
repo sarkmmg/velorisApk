@@ -105,14 +105,10 @@ class RealVehicleController(
                 setActivity(commandId, Stage.SENDING)
                 c.execute(request, config.commandTimeout).also { record(request, it) }
             }
-            if (attemptOutcome is CommandOutcome.Failure &&
-                (attemptOutcome.kind == FailureKind.CONNECTION_LOST ||
-                    attemptOutcome.kind == FailureKind.CONNECTION_FAILED ||
-                    attemptOutcome.message.contains("busy", ignoreCase = true))
-            ) {
+            if (attemptOutcome is CommandOutcome.Failure && isTransientLinkDrop(attemptOutcome)) {
                 log.log(ProtocolLog.Level.WARN, "Command $commandId hit ${attemptOutcome.kind} (${attemptOutcome.message}); resetting BLE link and retrying once")
                 disconnect()
-                delay(300.milliseconds)
+                delay(400.milliseconds)
                 attemptOutcome = withVehicle(commandId) { c ->
                     prepare(c, spec.requirement, commandId)
                     setActivity(commandId, Stage.SENDING)
@@ -142,47 +138,34 @@ class RealVehicleController(
         background: Boolean
     ): CommandOutcome {
         if (!background) {
-            return withVehicle("refresh") { c ->
-                ensureSession(c, Domain.VCSEC, "refresh")
-                ensureAwake(c, "refresh", wake)
-                ensureSession(c, Domain.INFOTAINMENT, "refresh")
-                setActivity("refresh", Stage.REFRESHING)
-                var firstSuccess = false
-                var lastNonFatal: Throwable? = null
-                for (category in categories) {
-                    if (urgentCommandCount.get() > 0) break
-                    val request = VehicleRequests.getState(category)
-                    try {
-                        record(request, c.execute(request, config.commandTimeout))
-                        firstSuccess = true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        val failure = e.toFailure()
-                        if (failure.kind == FailureKind.NOT_PAIRED ||
-                            failure.kind == FailureKind.CONNECTION_LOST ||
-                            failure.kind == FailureKind.ASLEEP
-                        ) {
-                            throw e
-                        }
-                        log.log(ProtocolLog.Level.WARN, "Skipping ${category.name} refresh (${failure.kind}): ${failure.message}")
-                        lastNonFatal = e
-                    }
-                }
-                if (!firstSuccess && lastNonFatal != null) {
-                    throw lastNonFatal
-                }
-                CommandResult.Done
+            var attempt = runForegroundRefresh(categories, wake)
+            if (attempt is CommandOutcome.Failure && isTransientLinkDrop(attempt)) {
+                log.log(ProtocolLog.Level.WARN, "Refresh hit ${attempt.kind} (${attempt.message}); resetting GATT (400ms) and retrying once")
+                disconnect()
+                delay(400.milliseconds)
+                attempt = runForegroundRefresh(categories, wake)
             }
+            return attempt
         }
 
         // Background mode: release mutex between every single category so user commands cut straight to front
         if (urgentCommandCount.get() > 0) return CommandOutcome.Success(CommandResult.Done)
-        val prepOutcome = withVehicle("refresh") { c ->
+        var prepOutcome = withVehicle("refresh") { c ->
             ensureSession(c, Domain.VCSEC, "refresh")
             ensureAwake(c, "refresh", wake)
             ensureSession(c, Domain.INFOTAINMENT, "refresh")
             CommandResult.Done
+        }
+        if (prepOutcome is CommandOutcome.Failure && isTransientLinkDrop(prepOutcome) && urgentCommandCount.get() == 0) {
+            log.log(ProtocolLog.Level.WARN, "Background refresh prep hit ${prepOutcome.kind}; resetting GATT (400ms) and retrying once")
+            disconnect()
+            delay(400.milliseconds)
+            prepOutcome = withVehicle("refresh") { c ->
+                ensureSession(c, Domain.VCSEC, "refresh")
+                ensureAwake(c, "refresh", wake)
+                ensureSession(c, Domain.INFOTAINMENT, "refresh")
+                CommandResult.Done
+            }
         }
         if (prepOutcome is CommandOutcome.Failure) return prepOutcome
 
@@ -190,12 +173,27 @@ class RealVehicleController(
         var lastFailure: CommandOutcome.Failure? = null
         for (category in categories) {
             if (urgentCommandCount.get() > 0) break
-            val catOutcome = withVehicle("refresh") { c ->
+            var catOutcome = withVehicle("refresh") { c ->
                 if (urgentCommandCount.get() > 0) return@withVehicle CommandResult.Done
                 setActivity("refresh", Stage.REFRESHING)
                 val request = VehicleRequests.getState(category)
                 record(request, c.execute(request, config.backgroundCategoryTimeout))
                 CommandResult.Done
+            }
+            if (catOutcome is CommandOutcome.Failure && isTransientLinkDrop(catOutcome) && urgentCommandCount.get() == 0) {
+                log.log(ProtocolLog.Level.WARN, "Background ${category.name} hit ${catOutcome.kind}; resetting GATT (400ms) and retrying once")
+                disconnect()
+                delay(400.milliseconds)
+                catOutcome = withVehicle("refresh") { c ->
+                    if (urgentCommandCount.get() > 0) return@withVehicle CommandResult.Done
+                    ensureSession(c, Domain.VCSEC, "refresh")
+                    ensureAwake(c, "refresh", wake)
+                    ensureSession(c, Domain.INFOTAINMENT, "refresh")
+                    setActivity("refresh", Stage.REFRESHING)
+                    val request = VehicleRequests.getState(category)
+                    record(request, c.execute(request, config.backgroundCategoryTimeout))
+                    CommandResult.Done
+                }
             }
             when (catOutcome) {
                 is CommandOutcome.Success -> firstSuccess = true
@@ -214,14 +212,66 @@ class RealVehicleController(
         return if (!firstSuccess && lastFailure != null) lastFailure else CommandOutcome.Success(CommandResult.Done)
     }
 
+    private suspend fun runForegroundRefresh(
+        categories: Collection<StateCategory>,
+        wake: Boolean
+    ): CommandOutcome = withVehicle("refresh") { c ->
+        ensureSession(c, Domain.VCSEC, "refresh")
+        ensureAwake(c, "refresh", wake)
+        ensureSession(c, Domain.INFOTAINMENT, "refresh")
+        setActivity("refresh", Stage.REFRESHING)
+        var firstSuccess = false
+        var lastNonFatal: Throwable? = null
+        for (category in categories) {
+            if (urgentCommandCount.get() > 0) break
+            val request = VehicleRequests.getState(category)
+            try {
+                record(request, c.execute(request, config.commandTimeout))
+                firstSuccess = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val failure = e.toFailure()
+                if (failure.kind == FailureKind.NOT_PAIRED ||
+                    failure.kind == FailureKind.CONNECTION_LOST ||
+                    failure.kind == FailureKind.ASLEEP
+                ) {
+                    throw e
+                }
+                log.log(ProtocolLog.Level.WARN, "Skipping ${category.name} refresh (${failure.kind}): ${failure.message}")
+                lastNonFatal = e
+            }
+        }
+        if (!firstSuccess && lastNonFatal != null) {
+            throw lastNonFatal
+        }
+        CommandResult.Done
+    }
+
     override suspend fun refreshBodyState(): CommandOutcome = refreshBodyState(background = false)
 
     suspend fun refreshBodyState(background: Boolean): CommandOutcome {
         if (background && urgentCommandCount.get() > 0) return CommandOutcome.Success(CommandResult.Done)
-        return withVehicle("body-controller-state") { c ->
+        var outcome = withVehicle("body-controller-state") { c ->
             CommandResult.BodyStatus(readBody(c))
         }
+        if (outcome is CommandOutcome.Failure && isTransientLinkDrop(outcome) && (!background || urgentCommandCount.get() == 0)) {
+            log.log(ProtocolLog.Level.WARN, "Body state read hit ${outcome.kind} (${outcome.message}); resetting GATT (400ms) and retrying once")
+            disconnect()
+            delay(400.milliseconds)
+            outcome = withVehicle("body-controller-state") { c ->
+                CommandResult.BodyStatus(readBody(c))
+            }
+        }
+        return outcome
     }
+
+    private fun isTransientLinkDrop(failure: CommandOutcome.Failure): Boolean =
+        failure.kind == FailureKind.CONNECTION_LOST ||
+            failure.kind == FailureKind.CONNECTION_FAILED ||
+            failure.message.contains("busy", ignoreCase = true) ||
+            failure.message.contains("lost before it answered", ignoreCase = true) ||
+            failure.message.contains("link closed", ignoreCase = true)
 
     override suspend fun requestPairing(role: String): CommandOutcome {
         val key = keyProvider() ?: return CommandOutcome.Failure(FailureKind.NOT_PAIRED, "no key on this phone")

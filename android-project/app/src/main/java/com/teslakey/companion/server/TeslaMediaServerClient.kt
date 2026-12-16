@@ -137,23 +137,6 @@ private data class RtdbPairIndexBody(
     val updatedAt: Long
 )
 
-data class YtResolveRequest(
-    val videoId: String,
-    val requestedAt: Long,
-    val sessionId: String = "",
-    val pushUrl: String = ""
-)
-
-@Serializable
-data class YtResolveResult(
-    val videoId: String,
-    val status: String? = "streaming",
-    val resolvedAt: Long,
-    val streamUrl: String? = null,
-    val sessionId: String? = null,
-    val error: String? = null
-)
-
 /**
  * Direct Firebase Realtime Database REST client for S3XY Drive.
  *
@@ -743,33 +726,6 @@ class TeslaMediaServerClient(
             putJson("_globalConfig/defaultTheme", "\"$normalized\"")
         }
 
-    suspend fun fetchYtResolveRequest(userKey: String): YtResolveRequest? = withContext(Dispatchers.IO) {
-        val cleanKey = userKey.trim()
-        if (cleanKey.isEmpty()) return@withContext null
-        val raw = getRaw("${encodeSegment(cleanKey)}/ytResolveRequest")
-        parseYtResolveRequestJson(raw)
-    }
-
-    suspend fun writeYtResolveResult(
-        userKey: String,
-        result: YtResolveResult
-    ): RtdbWriteResult = withContext(Dispatchers.IO) {
-        val cleanKey = userKey.trim()
-        if (cleanKey.isEmpty()) {
-            return@withContext RtdbWriteResult.Error("Missing userKey for ytResolveResult")
-        }
-        val body = encodeYtResolveResultJson(result)
-        putJson("${encodeSegment(cleanKey)}/ytResolveResult", body)
-    }
-
-    suspend fun deleteYtResolveRequest(userKey: String): RtdbWriteResult = withContext(Dispatchers.IO) {
-        val cleanKey = userKey.trim()
-        if (cleanKey.isEmpty()) {
-            return@withContext RtdbWriteResult.Error("Missing userKey for ytResolveRequest delete")
-        }
-        deletePath("${encodeSegment(cleanKey)}/ytResolveRequest")
-    }
-
     private fun extractErrorMessage(rawBody: String): String? {
         if (rawBody.isBlank()) return null
         val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
@@ -977,34 +933,6 @@ class TeslaMediaServerClient(
                 vin = vin,
                 reason = reason
             )
-        }
-
-        fun parseYtResolveRequestJson(rawJson: String?): YtResolveRequest? {
-            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return null
-            val obj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
-                ?: return null
-            val videoId = obj["videoId"]?.jsonPrimitive?.content?.trim().orEmpty()
-            val requestedAt = obj["requestedAt"]?.jsonPrimitive?.longOrNull ?: 0L
-            val sessionId = obj["sessionId"]?.jsonPrimitive?.content?.trim().orEmpty()
-            val pushUrl = obj["pushUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
-            if (videoId.isEmpty() && requestedAt <= 0L) return null
-            return YtResolveRequest(
-                videoId = videoId,
-                requestedAt = requestedAt,
-                sessionId = sessionId,
-                pushUrl = pushUrl
-            )
-        }
-
-        fun encodeYtResolveResultJson(result: YtResolveResult): String {
-            return buildJsonObject {
-                put("videoId", result.videoId)
-                result.status?.takeIf { it.isNotBlank() }?.let { put("status", it) }
-                result.error?.takeIf { it.isNotBlank() }?.let { put("error", it) }
-                put("resolvedAt", result.resolvedAt)
-                result.streamUrl?.takeIf { it.isNotBlank() }?.let { put("streamUrl", it) }
-                result.sessionId?.takeIf { it.isNotBlank() }?.let { put("sessionId", it) }
-            }.toString()
         }
 
         private fun normalizeModelId(raw: String): String = when (raw.lowercase(java.util.Locale.US).replace("-", "_")) {

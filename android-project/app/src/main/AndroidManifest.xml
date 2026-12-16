@@ -42,6 +42,10 @@
     <!-- Biometric confirmation before unlock and trunk commands -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
+    <!-- Tesla NFC Key Card (HCE) emulation & tap haptic feedback -->
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- In-App Auto-Update from GitHub Releases -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -51,8 +55,15 @@
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.nfc.hce"
+        android:required="false" />
 
     <queries>
+        <package android:name="com.teslamotors.tesla" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="application/vnd.android.package-archive" />
@@ -161,6 +172,22 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Tesla NFC Key Card (HCE) — enabled dynamically when user turns on NFC Key Card -->
+        <service
+            android:name=".nfc.TeslaNfcKeyCardService"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/nfc_hce_service_label"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/tesla_nfc_aid_list" />
         </service>
 
         <provider

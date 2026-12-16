@@ -101,6 +101,14 @@ class SecurePrefsRepository(context: Context) {
             .putBoolean(KEY_CAR_GATEWAY_MODE, config.isCarGatewayMode)
             .putBoolean(KEY_BLE_ENABLED, config.bleEnabled)
             .putBoolean(KEY_ENROLLED, config.isKeyEnrolled)
+            .putString(
+                KEY_LOCAL_ENROLLED_VINS,
+                config.enrolledLocalVins
+                    .map { sanitizeVinKey(it) }
+                    .filter { it.length == 17 }
+                    .distinct()
+                    .joinToString(",")
+            )
             .putBoolean(KEY_REQUIRE_BIOMETRIC, config.requireBiometricConfirmation)
             .putBoolean(KEY_UPLOAD_TELEMETRY, config.uploadTelemetryEnabled)
             .putLong(KEY_LAST_UPLOAD_MS, config.lastUploadEpochMs)
@@ -148,6 +156,20 @@ class SecurePrefsRepository(context: Context) {
         val linkedKey = (prefs.getString(KEY_LINKED_USER_KEY, "") ?: "").trim()
         val resolvedUserKey = resolveUserKey(email = email, linkedUserKey = linkedKey, deviceId = deviceId)
 
+        val legacyGlobalEnrolled = prefs.getBoolean(KEY_ENROLLED, false)
+        val hasLocalEnrolledVinsKey = prefs.contains(KEY_LOCAL_ENROLLED_VINS)
+        val parsedLocalEnrolledVins = (prefs.getString(KEY_LOCAL_ENROLLED_VINS, null) ?: "")
+            .split(",")
+            .map { sanitizeVinKey(it) }
+            .filter { it.length == 17 }
+            .toSet()
+        val localEnrolledVins = if (!hasLocalEnrolledVinsKey && legacyGlobalEnrolled && activeVin.length == 17) {
+            prefs.edit().putString(KEY_LOCAL_ENROLLED_VINS, activeVin).apply()
+            setOf(activeVin)
+        } else {
+            parsedLocalEnrolledVins
+        }
+
         return BridgeConfig(
             vehicleId = prefs.getString(KEY_VEHICLE_ID, "") ?: "",
             vin = activeVin,
@@ -155,7 +177,8 @@ class SecurePrefsRepository(context: Context) {
             passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, true),
             isCarGatewayMode = prefs.getBoolean(KEY_CAR_GATEWAY_MODE, false),
             bleEnabled = prefs.getBoolean(KEY_BLE_ENABLED, true),
-            isKeyEnrolled = prefs.getBoolean(KEY_ENROLLED, false),
+            isKeyEnrolled = legacyGlobalEnrolled,
+            enrolledLocalVins = localEnrolledVins,
             requireBiometricConfirmation = prefs.getBoolean(KEY_REQUIRE_BIOMETRIC, false),
             deviceId = deviceId,
             uploadTelemetryEnabled = prefs.getBoolean(KEY_UPLOAD_TELEMETRY, true),
@@ -355,7 +378,30 @@ class SecurePrefsRepository(context: Context) {
     }
 
     fun setKeyEnrolled(enrolled: Boolean) {
-        prefs.edit().putBoolean(KEY_ENROLLED, enrolled).apply()
+        val current = loadBridgeConfig()
+        markVinKeyEnrolledLocally(current.vin, enrolled)
+    }
+
+    /**
+     * Marks BLE key enrollment strictly locally on THIS phone for [vin].
+     * Never synced to or from Firebase RTDB so each phone maintains its own independent ECDSA key.
+     */
+    fun markVinKeyEnrolledLocally(vin: String, enrolled: Boolean): BridgeConfig {
+        val current = loadBridgeConfig()
+        val cleanVin = sanitizeVinKey(vin)
+        val updatedSet = current.enrolledLocalVins.toMutableSet()
+        if (cleanVin.length == 17) {
+            if (enrolled) updatedSet.add(cleanVin) else updatedSet.remove(cleanVin)
+        } else if (!enrolled) {
+            updatedSet.clear()
+        }
+        val activeVin = sanitizeVinKey(current.vin)
+        val activeEnrolled = if (activeVin.length == 17) activeVin in updatedSet else enrolled
+        prefs.edit()
+            .putString(KEY_LOCAL_ENROLLED_VINS, updatedSet.joinToString(","))
+            .putBoolean(KEY_ENROLLED, activeEnrolled)
+            .apply()
+        return loadBridgeConfig()
     }
 
     fun setPassivePhoneKey(enabled: Boolean) {
@@ -551,7 +597,28 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_PROXIMITY_V2_MIGRATED = "passive_phone_key_v2_migrated"
         private const val KEY_BLE_ENABLED = "s3xy_ble_enabled"
         private const val KEY_ENROLLED = "key_enrolled"
+        private const val KEY_LOCAL_ENROLLED_VINS = "s3xy_local_enrolled_vins"
         private const val KEY_REQUIRE_BIOMETRIC = "require_biometric"
+
+        /**
+         * Determines whether THIS specific phone has locally enrolled a BLE key for [vin].
+         * Account/QR sync only loads the vehicle VIN; it never populates [enrolledLocalVins] or
+         * creates a local ECDSA keypair.
+         */
+        fun isLocallyEnrolledForVin(
+            vin: String,
+            enrolledLocalVins: Set<String>,
+            legacyGlobalEnrolled: Boolean,
+            hasLocalKeyPair: Boolean = true,
+            bleVehicleKey: String = ""
+        ): Boolean {
+            if (!hasLocalKeyPair) return false
+            val cleanVin = sanitizeVinKey(vin)
+            if (cleanVin.length == 17) {
+                return enrolledLocalVins.any { sanitizeVinKey(it) == cleanVin }
+            }
+            return legacyGlobalEnrolled && bleVehicleKey.isNotBlank()
+        }
         private const val KEY_DEVICE_ID = "teslamedia_device_id"
         private const val KEY_UPLOAD_TELEMETRY = "teslamedia_upload_telemetry"
         private const val KEY_LAST_UPLOAD_MS = "teslamedia_last_upload_ms"
@@ -583,6 +650,7 @@ data class BridgeConfig(
     val isCarGatewayMode: Boolean = false,
     val bleEnabled: Boolean = true,
     val isKeyEnrolled: Boolean = false,
+    val enrolledLocalVins: Set<String> = emptySet(),
     val requireBiometricConfirmation: Boolean = false,
     val deviceId: String = "",
     val uploadTelemetryEnabled: Boolean = true,
@@ -604,6 +672,15 @@ data class BridgeConfig(
 ) {
     val effectiveBleKey: String
         get() = vin.trim().uppercase().takeIf { it.length == 17 } ?: bleVehicleKey.trim()
+
+    fun isKeyEnrolledForVin(targetVin: String = vin, hasLocalKeyPair: Boolean = true): Boolean =
+        SecurePrefsRepository.isLocallyEnrolledForVin(
+            vin = targetVin,
+            enrolledLocalVins = enrolledLocalVins,
+            legacyGlobalEnrolled = isKeyEnrolled,
+            hasLocalKeyPair = hasLocalKeyPair,
+            bleVehicleKey = bleVehicleKey
+        )
 
     val effectiveTheme: String
         get() = personalTheme.ifBlank { globalDefaultTheme }.ifBlank { SecurePrefsRepository.THEME_S3XY }

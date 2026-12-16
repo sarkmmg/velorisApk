@@ -90,6 +90,7 @@ import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
+import com.teslakey.companion.nfc.NfcKeyCardUiState
 import com.teslakey.companion.server.AccountVehicleRecord
 import com.teslakey.companion.server.PairLinkResult
 import com.teslakey.companion.server.QrAccountVehiclesResult
@@ -263,9 +264,14 @@ fun TeslaKeyApp(
     onStartAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
     onResetBleKey: () -> Unit,
-    onResetAll: () -> Unit
+    onResetAll: () -> Unit,
+    hasLocalBleKey: Boolean = true,
+    nfcKeyCardState: NfcKeyCardUiState = NfcKeyCardUiState(),
+    onToggleNfcKeyCard: (Boolean) -> Unit = {},
+    onRegenerateNfcKey: () -> Unit = {},
+    onOpenNfcSettings: () -> Unit = {}
 ) {
-    val isVehicleConfirmed = sessionReady || config.isKeyEnrolled
+    val isVehicleConfirmed = sessionReady || config.isKeyEnrolledForVin(config.vin, hasLocalKeyPair = hasLocalBleKey)
     val effectiveAsleep = vehicleSnapshot.isAsleep ?: isVehicleAsleep
     val modelPreset = VehicleModelPreset.resolve(config.vehicleModelId, config.vin)
 
@@ -1110,7 +1116,11 @@ fun TeslaKeyApp(
                                 isCarGatewayMode = config.isCarGatewayMode,
                                 isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                                 onToggleCarGatewayMode = onToggleCarGatewayMode,
-                                onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
+                                onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
+                                nfcKeyCardState = nfcKeyCardState,
+                                onToggleNfcKeyCard = onToggleNfcKeyCard,
+                                onRegenerateNfcKey = onRegenerateNfcKey,
+                                onOpenNfcSettings = onOpenNfcSettings
                             )
                             TeslaKeyDestination.SETTINGS -> SettingsScreen(
                                 config = config,
@@ -1147,7 +1157,11 @@ fun TeslaKeyApp(
                                 onCheckForUpdates = onCheckForUpdates,
                                 onResetBleKey = onResetBleKey,
                                 onSaveConfig = onSaveConfig,
-                                onResetAll = onResetAll
+                                onResetAll = onResetAll,
+                                nfcKeyCardState = nfcKeyCardState,
+                                onToggleNfcKeyCard = onToggleNfcKeyCard,
+                                onRegenerateNfcKey = onRegenerateNfcKey,
+                                onOpenNfcSettings = onOpenNfcSettings
                             )
                         }
                     }

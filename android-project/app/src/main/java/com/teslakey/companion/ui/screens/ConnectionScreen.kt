@@ -54,10 +54,12 @@ import com.teslakey.companion.ble.BleConnectionState
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
 import com.teslakey.companion.ble.VinUtils
+import com.teslakey.companion.nfc.NfcKeyCardUiState
 import com.teslakey.companion.server.AccountVehicleRecord
 import com.teslakey.companion.server.QrAccountVehiclesResult
 import com.teslakey.companion.ui.components.AccountQrLinkDialog
 import com.teslakey.companion.ui.components.CarGatewayModeCard
+import com.teslakey.companion.ui.components.NfcKeyCardCard
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.VinScannerDialog
 import com.teslakey.companion.ui.theme.AmberWarning
@@ -115,7 +117,11 @@ fun ConnectionScreen(
     isCarGatewayMode: Boolean = false,
     isIgnoringBatteryOptimizations: Boolean = false,
     onToggleCarGatewayMode: (Boolean) -> Unit = {},
-    onRequestIgnoreBatteryOptimizations: () -> Unit = {}
+    onRequestIgnoreBatteryOptimizations: () -> Unit = {},
+    nfcKeyCardState: NfcKeyCardUiState = NfcKeyCardUiState(),
+    onToggleNfcKeyCard: (Boolean) -> Unit = {},
+    onRegenerateNfcKey: () -> Unit = {},
+    onOpenNfcSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showVinScanner by rememberSaveable { mutableStateOf(false) }
@@ -207,11 +213,11 @@ fun ConnectionScreen(
         }
 
         if (connectionState == BleConnectionState.CONNECTED) {
-            val badgeAccent = if (sessionReady) EmeraldNominal else TextSecondary
+            val badgeAccent = if (sessionReady) EmeraldNominal else AmberWarning
             Surface(
-                color = if (sessionReady) EmeraldNominal.copy(alpha = 0.14f) else SurfaceCard,
+                color = if (sessionReady) EmeraldNominal.copy(alpha = 0.14f) else AmberWarning.copy(alpha = 0.12f),
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, badgeAccent.copy(alpha = if (sessionReady) 0.6f else 0.35f)),
+                border = BorderStroke(1.dp, badgeAccent.copy(alpha = if (sessionReady) 0.6f else 0.5f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -227,13 +233,13 @@ fun ConnectionScreen(
                         Icon(
                             imageVector = Icons.Rounded.BluetoothConnected,
                             contentDescription = null,
-                            tint = if (sessionReady) EmeraldNominal else TextSecondary
+                            tint = if (sessionReady) EmeraldNominal else AmberWarning
                         )
                         Text(
                             text = stringResource(
                                 if (sessionReady) R.string.session_status_ready else R.string.session_status_waiting
                             ),
-                            color = if (sessionReady) TextPrimary else TextSecondary,
+                            color = TextPrimary,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -261,6 +267,13 @@ fun ConnectionScreen(
             isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
             onToggleCarGatewayMode = onToggleCarGatewayMode,
             onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
+        )
+
+        NfcKeyCardCard(
+            state = nfcKeyCardState,
+            onToggleEnabled = onToggleNfcKeyCard,
+            onRegenerateKey = onRegenerateNfcKey,
+            onOpenNfcSettings = onOpenNfcSettings
         )
 
         // Remembered / Active Vehicle Recovery Card — ALWAYS enabled even if a BLE job is busy
@@ -436,6 +449,22 @@ fun ConnectionScreen(
                 }
 
                 if (isAccountLinked && accountUserKey.isNotBlank() && !accountUserKey.startsWith("guest_")) {
+                    if (!isVehicleConfirmed) {
+                        Surface(
+                            color = S3xyCyan.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.38f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ble_account_synced_need_local_key, accountUserKey),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                lineHeight = 17.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
                             checkExistingAccountInDialog = true
@@ -778,7 +807,9 @@ fun ConnectionScreen(
                                     )
                                 }
                             }
-                            val connectedOnPhoneLabel = stringResource(R.string.ble_already_connected_phone)
+                            val connectedOnPhoneLabel = stringResource(
+                                if (isVehicleConfirmed) R.string.ble_already_connected_phone else R.string.ble_system_bt_needs_key
+                            )
                             Text(
                                 text = if (car.alreadyConnected) {
                                     "${car.address} · ${car.rssi} dBm · $connectedOnPhoneLabel"
@@ -973,13 +1004,14 @@ private fun KeyEnrollmentCard(
             Button(
                 onClick = onEnrollKey,
                 enabled = connectionState != BleConnectionState.SCANNING,
-                colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
                 Text(
                     text = stringResource(R.string.enroll_key),
                     color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

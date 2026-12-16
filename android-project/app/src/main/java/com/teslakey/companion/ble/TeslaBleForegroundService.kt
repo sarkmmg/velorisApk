@@ -53,8 +53,6 @@ class TeslaBleForegroundService : Service() {
         val cfg = container?.prefsRepository?.loadBridgeConfig()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Always include dataSync so YouTube & Firebase listeners run reliably even when
-                // BLE permissions are not granted yet or Car Gateway mode keeps BLE disconnected.
                 var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 if (BlePermissions.canConnect(this)) {
                     serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
@@ -66,14 +64,15 @@ class TeslaBleForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            isServiceRunning = true
         } catch (_: Exception) {
+            isServiceRunning = false
             stopSelf()
             return
         }
 
         registerScreenOnReceiver()
         container?.remoteCommandPoller?.start()
-        container?.youtubeStreamResolver?.start()
         container?.carGatewayManager?.syncWithConfig()
         if (cfg?.isCarGatewayMode != true) {
             container?.bleEngine?.ensureProximityMonitorRunning()
@@ -89,7 +88,6 @@ class TeslaBleForegroundService : Service() {
         val container = (applicationContext as? TeslaMediaApplication)?.container
         val cfg = container?.prefsRepository?.loadBridgeConfig()
         container?.remoteCommandPoller?.start()
-        container?.youtubeStreamResolver?.start()
         container?.carGatewayManager?.syncWithConfig()
         if (cfg?.isCarGatewayMode != true) {
             container?.bleEngine?.ensureProximityMonitorRunning()
@@ -103,6 +101,7 @@ class TeslaBleForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isServiceRunning = false
         screenOnReceiver?.let { runCatching { unregisterReceiver(it) } }
         screenOnReceiver = null
         backgroundPollJob?.cancel()
@@ -146,9 +145,7 @@ class TeslaBleForegroundService : Service() {
     private suspend fun runSingleBackgroundSyncCycle() {
         val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
         val cfg = container.prefsRepository.loadBridgeConfig()
-        // Always keep YouTube stream resolver & remote command poller active regardless of BLE / Car Gateway state
         container.remoteCommandPoller.start()
-        container.youtubeStreamResolver.start()
         container.bleEngine.setCarGatewayMode(cfg.isCarGatewayMode)
         container.bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
         container.bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
@@ -235,19 +232,21 @@ class TeslaBleForegroundService : Service() {
     companion object {
         private const val LEGACY_CHANNEL_ID = "teslamedia_connected_device"
         private const val CHANNEL_ID = "teslamedia_connected_device_silent_v2"
-        private const val NOTIFICATION_ID = 2110
+        internal const val NOTIFICATION_ID = 1001
         private const val INITIAL_POLL_DELAY_MS = 3_000L
         private const val BACKGROUND_POLL_INTERVAL_MS = 20_000L
         private const val POLL_WAKE_LOCK_TIMEOUT_MS = 15_000L
         private const val WAKE_LOCK_TAG = "s3xydrive:ble_background_poll"
         const val ACTION_STOP = "com.teslakey.companion.action.STOP_SERVICE"
 
+        @Volatile
+        internal var isServiceRunning: Boolean = false
+
         internal fun shouldRunBackgroundSync(
             bleEnabled: Boolean,
             passivePhoneKeyEnabled: Boolean,
             uploadTelemetryEnabled: Boolean,
-            isCarGatewayMode: Boolean = false,
-            hasUserKey: Boolean = false
-        ): Boolean = hasUserKey || isCarGatewayMode || (bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled))
+            isCarGatewayMode: Boolean = false
+        ): Boolean = isCarGatewayMode || (bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled))
     }
 }

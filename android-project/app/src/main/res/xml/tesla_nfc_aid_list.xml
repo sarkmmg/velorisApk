@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/nfc_hce_service_desc"
+    android:requireDeviceUnlock="false">
+    <aid-group
+        android:category="other"
+        android:description="@string/nfc_hce_aid_group_desc">
+        <!-- Tesla Phone Key HCE primary AID (probed first by Tesla NFC readers) -->
+        <aid-filter android:name="F465736C614C6F676963" />
+        <!-- Tesla Key Card AID (ASCII "teslaLogic") -->
+        <aid-filter android:name="7465736C614C6F676963" />
+        <!-- Extended Tesla Key Card AID (ASCII "teslaLogic002") -->
+        <aid-filter android:name="7465736C614C6F676963303032" />
+    </aid-group>
+</host-apdu-service>

@@ -7,7 +7,9 @@ import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.text.TextUtils
 import com.teslakey.companion.TeslaMediaApplication
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,9 +18,12 @@ import kotlinx.coroutines.launch
 /**
  * Process-wide state & control hub for S3XY Mirror so Quick Settings Tile,
  * MirrorPermissionActivity, ScreenMirrorForegroundService, RemoteControlAccessibilityService,
- * and Compose UI stay in sync.
+ * and Compose UI stay in sync with full isolation from BLE services and scopes.
  */
 object MirrorStateHolder {
+
+    /** Dedicated SupervisorJob scope exclusively for S3XY Mirror control/stop signals (never shared with BLE). */
+    internal val mirrorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _isMirroring = MutableStateFlow(false)
     val isMirroring: StateFlow<Boolean> = _isMirroring.asStateFlow()
@@ -108,7 +113,7 @@ object MirrorStateHolder {
     fun notifyMirrorStoppedAsync(context: Context) {
         val app = context.applicationContext as? TeslaMediaApplication ?: return
         val container = app.container
-        container.appScope.launch(Dispatchers.IO) {
+        mirrorScope.launch {
             val userKey = container.prefsRepository.loadBridgeConfig().userKey.trim()
             if (userKey.isNotEmpty()) {
                 runCatching { container.serverClient.postMirrorStop(userKey) }

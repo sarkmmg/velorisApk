@@ -486,172 +486,38 @@ class QrPairingParserTest {
     }
 
     @Test
-    fun parsesAndValidatesYtResolveRequestAndFreshnessWindow() {
-        val now = 1_734_280_010_000L
-        val parsed = TeslaMediaServerClient.parseYtResolveRequestJson(
-            """{"videoId":"aqz-KE-bpKQ","sessionId":"sess-42","pushUrl":"https://teslamedia.onrender.com/api/drive-stream/push?id=sess-42","requestedAt":1734280000000}"""
+    fun isolatesBleAndMirrorServicesAndSuppressesTransientConnectionLoss() {
+        // 1. BLE and Screen Mirror services MUST use distinct Notification IDs (1001 vs 2002)
+        assertEquals(1001, com.teslakey.companion.ble.TeslaBleForegroundService.NOTIFICATION_ID)
+        assertEquals(2002, com.teslakey.companion.mirror.ScreenMirrorForegroundService.NOTIFICATION_ID)
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleForegroundService.NOTIFICATION_ID !=
+                com.teslakey.companion.mirror.ScreenMirrorForegroundService.NOTIFICATION_ID
         )
-        assertNotNull(parsed)
-        assertEquals("aqz-KE-bpKQ", parsed!!.videoId)
-        assertEquals("sess-42", parsed.sessionId)
-        assertEquals("https://teslamedia.onrender.com/api/drive-stream/push?id=sess-42", parsed.pushUrl)
-        assertEquals(1_734_280_000_000L, parsed.requestedAt)
-        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isValidVideoId(parsed.videoId))
-        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(parsed.requestedAt, now))
-        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl(parsed.pushUrl))
 
-        // Reject insecure or local push URLs
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl("http://teslamedia.onrender.com/api/drive-stream/push?id=1"))
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl("https://localhost/push"))
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl("https://127.0.0.1/push"))
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl(""))
-
-        // Encodes resolving, streaming, and error ytResolveResult payloads cleanly
-        val resolvingEncoded = TeslaMediaServerClient.encodeYtResolveResultJson(
-            com.teslakey.companion.server.YtResolveResult(
-                videoId = "aqz-KE-bpKQ",
-                status = "resolving",
-                resolvedAt = 1_734_280_010_000L
+        // 2. Clean GATT reset pause must be 400ms and transient connection-loss errors must recover silently
+        assertEquals(400L, com.teslakey.companion.ble.TeslaBleEngine.GATT_RESET_DELAY_MS)
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleEngine.isTransientConnectionLoss(
+                io.github.teslablecontrol.core.FailureKind.CONNECTION_LOST,
+                "connection to the vehicle was lost before it answered"
             )
         )
-        assertTrue(resolvingEncoded.contains("\"videoId\":\"aqz-KE-bpKQ\""))
-        assertTrue(resolvingEncoded.contains("\"status\":\"resolving\""))
-        assertFalse(resolvingEncoded.contains("\"error\""))
-
-        val encoded = TeslaMediaServerClient.encodeYtResolveResultJson(
-            com.teslakey.companion.server.YtResolveResult(
-                videoId = "aqz-KE-bpKQ",
-                status = "streaming",
-                resolvedAt = 1_734_280_011_000L
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleEngine.isTransientConnectionLoss(
+                io.github.teslablecontrol.core.FailureKind.PROTOCOL,
+                "connection to the vehicle was lost before it answered"
             )
         )
-        assertTrue(encoded.contains("\"videoId\":\"aqz-KE-bpKQ\""))
-        assertTrue(encoded.contains("\"status\":\"streaming\""))
-        assertTrue(encoded.contains("\"resolvedAt\":1734280011000"))
-        assertFalse(encoded.contains("streamUrl"))
-
-        val errorEncoded = TeslaMediaServerClient.encodeYtResolveResultJson(
-            com.teslakey.companion.server.YtResolveResult(
-                videoId = "aqz-KE-bpKQ",
-                status = null,
-                error = com.teslakey.companion.server.YouTubeStreamResolver.STREAM_NOT_FOUND_ERROR,
-                resolvedAt = 1_734_280_012_000L
+        assertFalse(
+            com.teslakey.companion.ble.TeslaBleEngine.isTransientConnectionLoss(
+                io.github.teslablecontrol.core.FailureKind.NOT_PAIRED,
+                "vehicle rejected request: your public key has not been paired with the vehicle"
             )
         )
-        assertTrue(errorEncoded.contains("\"videoId\":\"aqz-KE-bpKQ\""))
-        assertTrue(errorEncoded.contains("\"error\":\"YouTube stream not found\""))
-        assertTrue(errorEncoded.contains("\"resolvedAt\":1734280012000"))
-        assertFalse(errorEncoded.contains("\"status\""))
 
-        // Exact 30s boundary is fresh; 30s + 1ms is stale
-        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(now - 30_000L, now))
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(now - 30_001L, now))
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(0L, now))
-
-        // Reject invalid video IDs and null payloads
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidVideoId("bad"))
-        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidVideoId("aqz-KE-bpK!"))
-        assertNull(TeslaMediaServerClient.parseYtResolveRequestJson("null"))
-    }
-
-    @Test
-    fun buildsInnertubePayloadsAndExtractsItag18Mp4OrHlsStreams() {
-        // Priority order must be ANDROID_VR -> IOS -> ANDROID
-        assertEquals(
-            listOf(
-                com.teslakey.companion.server.InnertubeClient.ANDROID_VR,
-                com.teslakey.companion.server.InnertubeClient.IOS,
-                com.teslakey.companion.server.InnertubeClient.ANDROID
-            ),
-            com.teslakey.companion.server.YouTubeStreamResolver.INNERTUBE_CLIENT_ORDER
-        )
-
-        val vrPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
-            "aqz-KE-bpKQ",
-            com.teslakey.companion.server.InnertubeClient.ANDROID_VR
-        )
-        assertTrue(vrPayload.contains("\"clientName\":\"ANDROID_VR\""))
-        assertTrue(vrPayload.contains("\"clientVersion\":\"1.56.21\""))
-        assertTrue(vrPayload.contains("\"deviceMake\":\"Oculus\""))
-        assertTrue(vrPayload.contains("\"deviceModel\":\"Quest 3\""))
-        assertTrue(vrPayload.contains("\"videoId\":\"aqz-KE-bpKQ\""))
-
-        val iosPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
-            "aqz-KE-bpKQ",
-            com.teslakey.companion.server.InnertubeClient.IOS
-        )
-        assertTrue(iosPayload.contains("\"clientName\":\"IOS\""))
-        assertTrue(iosPayload.contains("\"clientVersion\":\"19.29.1\""))
-        assertTrue(iosPayload.contains("\"videoId\":\"aqz-KE-bpKQ\""))
-
-        val androidPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
-            "aqz-KE-bpKQ",
-            com.teslakey.companion.server.InnertubeClient.ANDROID
-        )
-        assertTrue(androidPayload.contains("\"clientName\":\"ANDROID\""))
-        assertTrue(androidPayload.contains("\"videoId\":\"aqz-KE-bpKQ\""))
-
-        // extractMp4StreamUrl must pick itag=18 MP4 even when hlsManifestUrl is present
-        val mixedResponse = """
-            {
-              "playabilityStatus": {"status": "OK"},
-              "streamingData": {
-                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/example.m3u8",
-                "formats": [
-                  {"itag": 18, "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "url": "https://rr1.googlevideo.com/videoplayback?itag=18"}
-                ]
-              }
-            }
-        """.trimIndent()
-        assertEquals(
-            "https://rr1.googlevideo.com/videoplayback?itag=18",
-            com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(mixedResponse)
-        )
-        assertEquals(
-            "https://manifest.googlevideo.com/api/manifest/hls_variant/example.m3u8",
-            com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(mixedResponse)
-        )
-
-        // extractMp4StreamUrl returns null for HLS-only response so relay falls back to ANDROID client
-        val hlsOnlyResponse = """
-            {
-              "playabilityStatus": {"status": "OK"},
-              "streamingData": {
-                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/only.m3u8"
-              }
-            }
-        """.trimIndent()
-        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(hlsOnlyResponse))
-
-        // Picks itag = 18 (video/mp4 + audio) over other formats
-        val mp4Response = """
-            {
-              "playabilityStatus": {"status": "OK"},
-              "streamingData": {
-                "formats": [
-                  {"itag": 22, "mimeType": "video/mp4", "url": "https://rr1.googlevideo.com/videoplayback?itag=22"},
-                  {"itag": 18, "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "url": "https://rr1.googlevideo.com/videoplayback?itag=18"}
-                ]
-              }
-            }
-        """.trimIndent()
-        assertEquals(
-            "https://rr1.googlevideo.com/videoplayback?itag=18",
-            com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(mp4Response)
-        )
-
-        // Reject insecure http:// URLs or missing streamingData
-        val insecureResponse = """
-            {
-              "streamingData": {
-                "formats": [
-                  {"itag": 18, "mimeType": "video/mp4", "url": "http://insecure.example.com/video.mp4"}
-                ]
-              }
-            }
-        """.trimIndent()
-        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(insecureResponse))
-        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl("""{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""))
+        // 3. Car Gateway Mode MUST default to false on the primary phone so BLE stays continuously active
+        assertFalse(com.teslakey.companion.data.BridgeConfig().isCarGatewayMode)
     }
 
     @Test
@@ -676,23 +542,13 @@ class QrPairingParserTest {
                 isCarGatewayMode = true
             )
         )
-        // Yet the foreground service MUST stay running to listen to Firebase commands, YouTube requests & GPS
+        // Yet the foreground service MUST stay running to listen to Firebase commands & GPS
         assertTrue(
             com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = true,
                 passivePhoneKeyEnabled = false,
                 uploadTelemetryEnabled = false,
                 isCarGatewayMode = true
-            )
-        )
-        // And even when BLE is disabled & Car Gateway is off, having a userKey keeps the service running for ytResolveRequest
-        assertTrue(
-            com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
-                bleEnabled = false,
-                passivePhoneKeyEnabled = false,
-                uploadTelemetryEnabled = false,
-                isCarGatewayMode = false,
-                hasUserKey = true
             )
         )
 
@@ -850,4 +706,178 @@ class QrPairingParserTest {
             com.teslakey.companion.mirror.MirrorProtocol.buildMirrorStopUrl("sarkmmg", TeslaMediaServerClient.SERVER_BASE)
         )
     }
+
+    @Test
+    fun galaxyS9BleDiscoveryAndLocalPerVinKeyEnrollment() {
+        val vin = "5YJYGDEF1LF009721"
+        val expectedBleName = io.github.teslablecontrol.protocol.transport.TeslaBle.localName(vin)
+        assertEquals("S27bcab6997c6dcb7C", expectedBleName)
+
+        // 1. Center beacon regex & multi-source name picker (scanRecord.deviceName vs raw AD vs device.name)
+        assertTrue(io.github.teslablecontrol.protocol.transport.TeslaBle.isCenterBeaconName("S27bcab6997c6dcb7C"))
+        assertFalse(io.github.teslablecontrol.protocol.transport.TeslaBle.isCenterBeaconName("Galaxy Watch"))
+        assertTrue(io.github.teslablecontrol.protocol.transport.TeslaBle.matchesVehicleAdvName("S27bcab6997c6dcb7C", expectedBleName))
+        assertTrue(io.github.teslablecontrol.protocol.transport.TeslaBle.matchesVehicleAdvName("S27bcab6997c6dcb7C", null))
+        assertEquals(
+            "S27bcab6997c6dcb7C",
+            io.github.teslablecontrol.protocol.transport.TeslaBle.pickBestVehicleAdvName(
+                expectedBleName,
+                null,
+                "Generic BLE",
+                "S27bcab6997c6dcb7C"
+            )
+        )
+
+        // 2. Raw BLE AD Complete Local Name (0x09) and Shortened Local Name (0x08) parsing
+        val nameBytes = "S27bcab6997c6dcb7C".toByteArray(Charsets.UTF_8)
+        val rawAdComplete = byteArrayOf(
+            0x02, 0x01, 0x06, // Flags
+            (nameBytes.size + 1).toByte(), 0x09 // Complete Local Name
+        ) + nameBytes
+        assertEquals(
+            "S27bcab6997c6dcb7C",
+            io.github.teslablecontrol.ble.VehicleScanner.extractLocalNameFromRawBytes(rawAdComplete)
+        )
+
+        val rawAdShortened = byteArrayOf(
+            (nameBytes.size + 1).toByte(), 0x08 // Shortened Local Name
+        ) + nameBytes
+        assertEquals(
+            "S27bcab6997c6dcb7C",
+            io.github.teslablecontrol.ble.VehicleScanner.extractLocalNameFromRawBytes(rawAdShortened)
+        )
+        assertNull(io.github.teslablecontrol.ble.VehicleScanner.extractLocalNameFromRawBytes(byteArrayOf(0x02, 0x01, 0x06)))
+
+        // 3. Strictly local per-VIN BLE key enrollment: QR-synced 2nd phone is NEVER treated as enrolled
+        val qrSyncedSecondPhone = com.teslakey.companion.data.BridgeConfig(
+            vin = vin,
+            linkedUserKey = "sarkmmg",
+            userKey = "sarkmmg",
+            isKeyEnrolled = false,
+            enrolledLocalVins = emptySet()
+        )
+        assertTrue(qrSyncedSecondPhone.isLinked)
+        assertFalse(qrSyncedSecondPhone.isKeyEnrolledForVin(vin, hasLocalKeyPair = false))
+        assertFalse(qrSyncedSecondPhone.isKeyEnrolledForVin(vin, hasLocalKeyPair = true))
+
+        // Even if a legacy global flag was set, missing local ECDSA keypair or un-enrolled VIN stays false
+        assertFalse(
+            SecurePrefsRepository.isLocallyEnrolledForVin(
+                vin = vin,
+                enrolledLocalVins = setOf(vin),
+                legacyGlobalEnrolled = true,
+                hasLocalKeyPair = false
+            )
+        )
+        assertFalse(
+            SecurePrefsRepository.isLocallyEnrolledForVin(
+                vin = "7SAYGDEE5PF123456",
+                enrolledLocalVins = setOf(vin),
+                legacyGlobalEnrolled = true,
+                hasLocalKeyPair = true
+            )
+        )
+
+        // Once THIS phone enrolls its own local ECDSA key for this VIN, enrollment is true for that VIN only
+        val locallyEnrolledSecondPhone = qrSyncedSecondPhone.copy(
+            isKeyEnrolled = true,
+            enrolledLocalVins = setOf(vin)
+        )
+        assertTrue(locallyEnrolledSecondPhone.isKeyEnrolledForVin(vin, hasLocalKeyPair = true))
+        assertFalse(locallyEnrolledSecondPhone.isKeyEnrolledForVin("7SAYGDEE5PF123456", hasLocalKeyPair = true))
+    }
+
+    @Test
+    fun `Tesla NFC HCE APDU handshake supports teslaLogic AIDs and mutual P-256 ECDH challenge`() {
+        val cardKey = io.github.teslablecontrol.protocol.crypto.SoftwareEcdhKey.generate()
+        val vehicleKey = io.github.teslablecontrol.protocol.crypto.SoftwareEcdhKey.generate()
+        var enabled = true
+
+        val processor = com.teslakey.companion.nfc.TeslaNfcApduProcessor(
+            isEnabledProvider = { enabled },
+            keyProvider = { cardKey }
+        )
+
+        fun buildSelectApdu(aidHex: String): ByteArray {
+            val aid = com.teslakey.companion.nfc.TeslaNfcApduProcessor.hexToBytes(aidHex)
+            return byteArrayOf(0x00, 0xA4.toByte(), 0x04, 0x00, aid.size.toByte()) + aid
+        }
+
+        // 1. SELECT supported Tesla AIDs (Phone Key HCE, teslaLogic, teslaLogic002)
+        listOf(
+            com.teslakey.companion.nfc.TeslaNfcApduProcessor.AID_TESLA_PHONE_KEY_HEX,
+            com.teslakey.companion.nfc.TeslaNfcApduProcessor.AID_TESLA_LOGIC_HEX,
+            com.teslakey.companion.nfc.TeslaNfcApduProcessor.AID_TESLA_LOGIC_002_HEX
+        ).forEach { aidHex ->
+            val selectResult = processor.processCommand(buildSelectApdu(aidHex))
+            assertEquals(com.teslakey.companion.nfc.NfcTapEvent.AID_SELECTED, selectResult.event)
+            assertTrue(selectResult.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_OK))
+        }
+
+        // Unknown AID -> 6A 82
+        val unknownAid = processor.processCommand(buildSelectApdu("A0000000031010"))
+        assertEquals(com.teslakey.companion.nfc.NfcTapEvent.ERROR, unknownAid.event)
+        assertTrue(unknownAid.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_FILE_NOT_FOUND))
+
+        // 2. GET_PUBLIC_KEY (80 04 00 00) -> 65-byte uncompressed P-256 public key + 90 00
+        val getPubKeyRes = processor.processCommand(byteArrayOf(0x80.toByte(), 0x04, 0x00, 0x00))
+        assertEquals(com.teslakey.companion.nfc.NfcTapEvent.PUBLIC_KEY_READ, getPubKeyRes.event)
+        assertEquals(67, getPubKeyRes.response.size)
+        assertEquals(0x04.toByte(), getPubKeyRes.response[0])
+        assertTrue(getPubKeyRes.response.copyOfRange(0, 65).contentEquals(cardKey.publicKey))
+        assertTrue(getPubKeyRes.response.copyOfRange(65, 67).contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_OK))
+
+        // Slot 1 unpopulated -> 6A 88; Slot 4 invalid -> 6A 86
+        val slot1Res = processor.processCommand(byteArrayOf(0x80.toByte(), 0x04, 0x01, 0x00))
+        assertTrue(slot1Res.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_REFERENCED_DATA_NOT_FOUND))
+        val slot4Res = processor.processCommand(byteArrayOf(0x80.toByte(), 0x04, 0x04, 0x00))
+        assertTrue(slot4Res.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_INCORRECT_P1P2))
+
+        // 3. AUTHENTICATE (80 11 00 00 51 [65B VehiclePubKey] [16B Challenge])
+        val challenge = ByteArray(16) { idx -> (0xA0 + idx).toByte() }
+        val authApdu = byteArrayOf(0x80.toByte(), 0x11, 0x00, 0x00, 0x51) + vehicleKey.publicKey + challenge
+        val authRes = processor.processCommand(authApdu)
+        assertEquals(com.teslakey.companion.nfc.NfcTapEvent.AUTHENTICATED, authRes.event)
+        assertEquals(18, authRes.response.size)
+        assertTrue(authRes.response.copyOfRange(16, 18).contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_OK))
+
+        // Vehicle independently computes AES-128-ECB(SHA-1(ECDH(vehicleKey, cardPubKey))[0..15], challenge)
+        val expectedByVehicle = com.teslakey.companion.nfc.TeslaNfcApduProcessor.computeChallengeResponse(
+            cardKey = vehicleKey,
+            vehiclePublicKey = cardKey.publicKey,
+            challenge = challenge
+        )
+        assertTrue(authRes.response.copyOfRange(0, 16).contentEquals(expectedByVehicle))
+
+        // 4. Form factor (00 01 90 00), versions (00 01 00 01 90 00), self-test (90 00)
+        val formFactorRes = processor.processCommand(byteArrayOf(0x80.toByte(), 0x14, 0x00, 0x00))
+        assertTrue(
+            formFactorRes.response.contentEquals(
+                com.teslakey.companion.nfc.TeslaNfcApduProcessor.FORM_FACTOR_KEY_CARD +
+                    com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_OK
+            )
+        )
+        val versionsRes = processor.processCommand(byteArrayOf(0x80.toByte(), 0x07, 0x00, 0x00))
+        assertTrue(
+            versionsRes.response.contentEquals(
+                com.teslakey.companion.nfc.TeslaNfcApduProcessor.VERSION_BYTES +
+                    com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_OK
+            )
+        )
+        val selfTestRes = processor.processCommand(byteArrayOf(0x80.toByte(), 0x01, 0x00, 0x00))
+        assertTrue(selfTestRes.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_OK))
+
+        // 5. Disabled card rejects commands cleanly with 69 85
+        enabled = false
+        val disabledRes = processor.processCommand(
+            buildSelectApdu(com.teslakey.companion.nfc.TeslaNfcApduProcessor.AID_TESLA_LOGIC_HEX)
+        )
+        assertEquals(com.teslakey.companion.nfc.NfcTapEvent.REJECTED_DISABLED, disabledRes.event)
+        assertTrue(disabledRes.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_CONDITIONS_NOT_SATISFIED))
+
+        // 6. Fingerprint formatting (XXXX-XXXX)
+        val fingerprint = com.teslakey.companion.nfc.TeslaNfcApduProcessor.formatKeyFingerprint(cardKey.publicKey)
+        assertTrue(fingerprint.matches(Regex("[0-9A-F]{4}-[0-9A-F]{4}")))
+    }
 }
+
