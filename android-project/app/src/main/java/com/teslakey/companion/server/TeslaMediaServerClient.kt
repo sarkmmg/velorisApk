@@ -147,10 +147,11 @@ data class YtResolveRequest(
 @Serializable
 data class YtResolveResult(
     val videoId: String,
-    val status: String = "streaming",
+    val status: String? = "streaming",
     val resolvedAt: Long,
     val streamUrl: String? = null,
-    val sessionId: String? = null
+    val sessionId: String? = null,
+    val error: String? = null
 )
 
 /**
@@ -998,7 +999,8 @@ class TeslaMediaServerClient(
         fun encodeYtResolveResultJson(result: YtResolveResult): String {
             return buildJsonObject {
                 put("videoId", result.videoId)
-                put("status", result.status)
+                result.status?.takeIf { it.isNotBlank() }?.let { put("status", it) }
+                result.error?.takeIf { it.isNotBlank() }?.let { put("error", it) }
                 put("resolvedAt", result.resolvedAt)
                 result.streamUrl?.takeIf { it.isNotBlank() }?.let { put("streamUrl", it) }
                 result.sessionId?.takeIf { it.isNotBlank() }?.let { put("sessionId", it) }

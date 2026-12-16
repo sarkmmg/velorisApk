@@ -35,6 +35,9 @@ object MirrorStateHolder {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _framesSent = MutableStateFlow(0L)
+    val framesSent: StateFlow<Long> = _framesSent.asStateFlow()
+
     /** Increments whenever ScreenMirrorForegroundService completes startForeground/getMediaProjection (or fails). */
     private val _serviceStartSeq = MutableStateFlow(0L)
     val serviceStartSeq: StateFlow<Long> = _serviceStartSeq.asStateFlow()
@@ -48,7 +51,16 @@ object MirrorStateHolder {
         } else if (!active) {
             _mirrorWidth.value = 0
             _mirrorHeight.value = 0
+            _framesSent.value = 0L
         }
+    }
+
+    fun resetFramesSent() {
+        _framesSent.value = 0L
+    }
+
+    fun incrementFramesSent() {
+        _framesSent.value = _framesSent.value + 1L
     }
 
     fun markServiceStartAttemptFinished(errorMessage: String? = null) {

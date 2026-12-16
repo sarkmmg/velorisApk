@@ -298,6 +298,7 @@ class MainActivity : FragmentActivity() {
             val isMirroring by MirrorStateHolder.isMirroring.collectAsState()
             val mirrorWidth by MirrorStateHolder.mirrorWidth.collectAsState()
             val mirrorHeight by MirrorStateHolder.mirrorHeight.collectAsState()
+            val mirrorFramesSent by MirrorStateHolder.framesSent.collectAsState()
             val isAccessibilityRunning by MirrorStateHolder.isAccessibilityRunning.collectAsState()
 
             LaunchedEffect(sessionReady) {
@@ -663,6 +664,7 @@ class MainActivity : FragmentActivity() {
                     isMirroring = isMirroring,
                     mirrorWidth = mirrorWidth,
                     mirrorHeight = mirrorHeight,
+                    mirrorFramesSent = mirrorFramesSent,
                     isMirrorAccessibilityEnabled = isMirrorAccessibilityEnabled || isAccessibilityRunning,
                     onToggleMirroring = { enabled ->
                         if (enabled) {
@@ -681,17 +683,13 @@ class MainActivity : FragmentActivity() {
                     onLinkByQrOrCode = { rawInput ->
                         val res = uploader.linkByQrOrSixDigitCode(rawInput)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
-                        if (hasPermissions) {
-                            startConnectedDeviceServiceSafely()
-                        }
+                        syncBackgroundServiceState()
                         res
                     },
                     onLinkQrAndFetchVehicles = { rawInput ->
                         val res = uploader.linkAccountAndFetchVehicles(rawInput)
                         bridgeConfig = prefsRepository.loadBridgeConfig()
-                        if (hasPermissions) {
-                            startConnectedDeviceServiceSafely()
-                        }
+                        syncBackgroundServiceState()
                         S3xyDriveWidgetProvider.requestUpdateAll(this)
                         res
                     },
@@ -1119,12 +1117,14 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun syncBackgroundServiceState() {
-        val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode) &&
+        val hasUserKey = bridgeConfig.userKey.isNotBlank()
+        val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode || hasUserKey) &&
             TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = bridgeConfig.bleEnabled,
                 passivePhoneKeyEnabled = bridgeConfig.passivePhoneKeyEnabled,
                 uploadTelemetryEnabled = bridgeConfig.uploadTelemetryEnabled,
-                isCarGatewayMode = bridgeConfig.isCarGatewayMode
+                isCarGatewayMode = bridgeConfig.isCarGatewayMode,
+                hasUserKey = hasUserKey
             )
         if (shouldRun) {
             startConnectedDeviceServiceSafely()
@@ -1161,6 +1161,7 @@ class MainActivity : FragmentActivity() {
         }
         bridgeConfig = prefsRepository.saveGoogleAccount(user.email, user.displayName)
         uploader.onAccountSignedIn(previousUserKey, currentLanguage)
+        syncBackgroundServiceState()
     }
 
     private fun openLocationSettings() {

@@ -20,6 +20,7 @@ import com.teslakey.companion.TeslaMediaApplication
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.server.CarGatewayManager
 import com.teslakey.companion.widget.S3xyDriveWidgetProvider
+import io.github.teslablecontrol.ble.BlePermissions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,11 +53,14 @@ class TeslaBleForegroundService : Service() {
         val cfg = container?.prefsRepository?.loadBridgeConfig()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                val serviceType = if (cfg?.isCarGatewayMode == true && CarGatewayManager.hasLocationPermission(this)) {
-                    baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                } else {
-                    baseType
+                // Always include dataSync so YouTube & Firebase listeners run reliably even when
+                // BLE permissions are not granted yet or Car Gateway mode keeps BLE disconnected.
+                var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                if (BlePermissions.canConnect(this)) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                }
+                if (cfg?.isCarGatewayMode == true && CarGatewayManager.hasLocationPermission(this)) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
                 }
                 startForeground(NOTIFICATION_ID, notification, serviceType)
             } else {
@@ -142,6 +146,9 @@ class TeslaBleForegroundService : Service() {
     private suspend fun runSingleBackgroundSyncCycle() {
         val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
         val cfg = container.prefsRepository.loadBridgeConfig()
+        // Always keep YouTube stream resolver & remote command poller active regardless of BLE / Car Gateway state
+        container.remoteCommandPoller.start()
+        container.youtubeStreamResolver.start()
         container.bleEngine.setCarGatewayMode(cfg.isCarGatewayMode)
         container.bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
         container.bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
@@ -153,13 +160,10 @@ class TeslaBleForegroundService : Service() {
         if (cfg.passivePhoneKeyEnabled && cfg.bleEnabled) {
             container.bleEngine.ensureProximityMonitorRunning()
         }
-        if (!shouldRunBackgroundSync(
-                bleEnabled = container.bleEngine.bleEnabled.value && cfg.bleEnabled,
-                passivePhoneKeyEnabled = cfg.passivePhoneKeyEnabled,
-                uploadTelemetryEnabled = cfg.uploadTelemetryEnabled,
-                isCarGatewayMode = cfg.isCarGatewayMode
-            )
-        ) {
+        val shouldPollBleTelemetry = container.bleEngine.bleEnabled.value &&
+            cfg.bleEnabled &&
+            (cfg.passivePhoneKeyEnabled || cfg.uploadTelemetryEnabled)
+        if (!shouldPollBleTelemetry) {
             return
         }
 
@@ -242,7 +246,8 @@ class TeslaBleForegroundService : Service() {
             bleEnabled: Boolean,
             passivePhoneKeyEnabled: Boolean,
             uploadTelemetryEnabled: Boolean,
-            isCarGatewayMode: Boolean = false
-        ): Boolean = isCarGatewayMode || (bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled))
+            isCarGatewayMode: Boolean = false,
+            hasUserKey: Boolean = false
+        ): Boolean = hasUserKey || isCarGatewayMode || (bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled))
     }
 }

@@ -477,6 +477,7 @@
     <string name="mirror_toggle_label">Share screen to Tesla</string>
     <string name="mirror_toggle_desc">Live 540px JPEG stream to Tesla browser (also available as Quick Settings tile)</string>
     <string name="mirror_active_status">Streaming live · %1$d×%2$d</string>
+    <string name="mirror_frames_sent_status">📡 Sending: %1$d frames</string>
     <string name="mirror_accessibility_btn">👆 Enable Remote Touch (Accessibility)</string>
     <string name="mirror_accessibility_enabled_status">Remote Touch Control is active</string>
     <string name="mirror_restricted_settings_hint">On Android 13/14+, if the service is restricted, first open App Info → ⋮ → Allow restricted settings.</string>

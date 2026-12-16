@@ -506,7 +506,18 @@ class QrPairingParserTest {
         assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl("https://127.0.0.1/push"))
         assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl(""))
 
-        // Encodes streaming status result cleanly
+        // Encodes resolving, streaming, and error ytResolveResult payloads cleanly
+        val resolvingEncoded = TeslaMediaServerClient.encodeYtResolveResultJson(
+            com.teslakey.companion.server.YtResolveResult(
+                videoId = "aqz-KE-bpKQ",
+                status = "resolving",
+                resolvedAt = 1_734_280_010_000L
+            )
+        )
+        assertTrue(resolvingEncoded.contains("\"videoId\":\"aqz-KE-bpKQ\""))
+        assertTrue(resolvingEncoded.contains("\"status\":\"resolving\""))
+        assertFalse(resolvingEncoded.contains("\"error\""))
+
         val encoded = TeslaMediaServerClient.encodeYtResolveResultJson(
             com.teslakey.companion.server.YtResolveResult(
                 videoId = "aqz-KE-bpKQ",
@@ -518,6 +529,19 @@ class QrPairingParserTest {
         assertTrue(encoded.contains("\"status\":\"streaming\""))
         assertTrue(encoded.contains("\"resolvedAt\":1734280011000"))
         assertFalse(encoded.contains("streamUrl"))
+
+        val errorEncoded = TeslaMediaServerClient.encodeYtResolveResultJson(
+            com.teslakey.companion.server.YtResolveResult(
+                videoId = "aqz-KE-bpKQ",
+                status = null,
+                error = com.teslakey.companion.server.YouTubeStreamResolver.STREAM_NOT_FOUND_ERROR,
+                resolvedAt = 1_734_280_012_000L
+            )
+        )
+        assertTrue(errorEncoded.contains("\"videoId\":\"aqz-KE-bpKQ\""))
+        assertTrue(errorEncoded.contains("\"error\":\"YouTube stream not found\""))
+        assertTrue(errorEncoded.contains("\"resolvedAt\":1734280012000"))
+        assertFalse(errorEncoded.contains("\"status\""))
 
         // Exact 30s boundary is fresh; 30s + 1ms is stale
         assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(now - 30_000L, now))
@@ -532,6 +556,26 @@ class QrPairingParserTest {
 
     @Test
     fun buildsInnertubePayloadsAndExtractsItag18Mp4OrHlsStreams() {
+        // Priority order must be ANDROID_VR -> IOS -> ANDROID
+        assertEquals(
+            listOf(
+                com.teslakey.companion.server.InnertubeClient.ANDROID_VR,
+                com.teslakey.companion.server.InnertubeClient.IOS,
+                com.teslakey.companion.server.InnertubeClient.ANDROID
+            ),
+            com.teslakey.companion.server.YouTubeStreamResolver.INNERTUBE_CLIENT_ORDER
+        )
+
+        val vrPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
+            "aqz-KE-bpKQ",
+            com.teslakey.companion.server.InnertubeClient.ANDROID_VR
+        )
+        assertTrue(vrPayload.contains("\"clientName\":\"ANDROID_VR\""))
+        assertTrue(vrPayload.contains("\"clientVersion\":\"1.56.21\""))
+        assertTrue(vrPayload.contains("\"deviceMake\":\"Oculus\""))
+        assertTrue(vrPayload.contains("\"deviceModel\":\"Quest 3\""))
+        assertTrue(vrPayload.contains("\"videoId\":\"aqz-KE-bpKQ\""))
+
         val iosPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
             "aqz-KE-bpKQ",
             com.teslakey.companion.server.InnertubeClient.IOS
@@ -632,13 +676,23 @@ class QrPairingParserTest {
                 isCarGatewayMode = true
             )
         )
-        // Yet the foreground service MUST stay running to listen to Firebase commands & track GPS
+        // Yet the foreground service MUST stay running to listen to Firebase commands, YouTube requests & GPS
         assertTrue(
             com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = true,
                 passivePhoneKeyEnabled = false,
                 uploadTelemetryEnabled = false,
                 isCarGatewayMode = true
+            )
+        )
+        // And even when BLE is disabled & Car Gateway is off, having a userKey keeps the service running for ytResolveRequest
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
+                bleEnabled = false,
+                passivePhoneKeyEnabled = false,
+                uploadTelemetryEnabled = false,
+                isCarGatewayMode = false,
+                hasUserKey = true
             )
         )
 

@@ -477,6 +477,7 @@
     <string name="mirror_toggle_label">ეკრანის გაზიარება Tesla-ზე</string>
     <string name="mirror_toggle_desc">ცოცხალი ტრანსლაცია Tesla-ს ბრაუზერში (ხელმისაწვდომია ზედა ფარდის ღილაკითაც)</string>
     <string name="mirror_active_status">ტრანსლაცია აქტიურია · %1$d×%2$d</string>
+    <string name="mirror_frames_sent_status">📡 იგზავნება: %1$d კადრი</string>
     <string name="mirror_accessibility_btn">👆 შეხებით მართვის ჩართვა (Accessibility)</string>
     <string name="mirror_accessibility_enabled_status">შეხებით მართვა (Accessibility) ჩართულია</string>
     <string name="mirror_restricted_settings_hint">Android 13/14+-ზე თუ სერვისი დაბლოკილია, ჯერ გახსენი აპის ინფო (App Info) → ⋮ → შეზღუდული პარამეტრების დაშვება (Allow restricted settings)</string>

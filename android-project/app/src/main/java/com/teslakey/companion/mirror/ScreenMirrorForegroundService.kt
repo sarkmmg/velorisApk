@@ -186,6 +186,7 @@ class ScreenMirrorForegroundService : Service() {
         isContentVisible = true
         lastFrameSentAtMs = 0L
         lastEncodedJpeg = null
+        MirrorStateHolder.resetFramesSent()
         startCapturePipeline(resultCode, resultData)
         return START_NOT_STICKY
     }
@@ -426,6 +427,9 @@ class ScreenMirrorForegroundService : Service() {
                     jpegBytes = jpegBytes,
                     serverBase = serverBase
                 )
+                if (ok) {
+                    MirrorStateHolder.incrementFramesSent()
+                }
                 if (!loggedFirstFrameUpload) {
                     loggedFirstFrameUpload = true
                     Log.i(TAG, "First mirror frame upload ok=$ok (${jpegBytes.size} bytes, ${width}x${height})")

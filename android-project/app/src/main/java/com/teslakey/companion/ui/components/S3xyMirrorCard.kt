@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,6 +47,7 @@ fun S3xyMirrorCard(
     isMirroring: Boolean,
     mirrorWidth: Int,
     mirrorHeight: Int,
+    framesSent: Long = 0L,
     isAccessibilityEnabled: Boolean,
     onToggleMirroring: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -112,6 +114,24 @@ fun S3xyMirrorCard(
                     onCheckedChange = onToggleMirroring,
                     colors = SwitchDefaults.colors(checkedTrackColor = S3xyCyan)
                 )
+            }
+
+            if (isMirroring) {
+                Surface(
+                    color = S3xyCyan.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(R.string.mirror_frames_sent_status, framesSent),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = S3xyCyan,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
             }
 
             if (isAccessibilityEnabled) {
