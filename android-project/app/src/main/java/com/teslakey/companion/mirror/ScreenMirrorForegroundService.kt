@@ -90,6 +90,9 @@ class ScreenMirrorForegroundService : Service() {
     private var activeUserKey: String = ""
 
     @Volatile
+    private var activeDeviceId: String = ""
+
+    @Volatile
     private var activeServerBase: String = TeslaMediaServerClient.SERVER_BASE
 
     @Volatile
@@ -172,6 +175,7 @@ class ScreenMirrorForegroundService : Service() {
         val container = (applicationContext as? TeslaMediaApplication)?.container
         val cfg = container?.prefsRepository?.loadBridgeConfig()
         activeUserKey = cfg?.userKey?.trim().orEmpty()
+        activeDeviceId = cfg?.deviceId?.trim().orEmpty()
         activeServerBase = resolveServerBaseUrl(cfg?.serverBaseUrl)
 
         if (activeUserKey.isEmpty()) {
@@ -262,7 +266,8 @@ class ScreenMirrorForegroundService : Service() {
             return
         }
 
-        Log.i(TAG, "S3XY Mirror started: ${scaled.width}x${scaled.height} -> $activeServerBase (userKey=$activeUserKey)")
+        Log.i(TAG, "S3XY Mirror started: ${scaled.width}x${scaled.height} -> $activeServerBase (userKey=$activeUserKey, deviceId=$activeDeviceId)")
+        MirrorStateHolder.setMirrorProjectionRunning(true)
         MirrorStateHolder.setMirroring(true, scaled.width, scaled.height)
         MirrorStateHolder.markServiceStartAttemptFinished(null)
         MirrorStateHolder.requestTileSync(this)
@@ -469,6 +474,7 @@ class ScreenMirrorForegroundService : Service() {
         heartbeatJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
                 val userKey = activeUserKey
+                val deviceId = activeDeviceId
                 val container = (applicationContext as? TeslaMediaApplication)?.container
                 if (container != null && userKey.isNotEmpty()) {
                     runCatching {
@@ -477,7 +483,8 @@ class ScreenMirrorForegroundService : Service() {
                             active = true,
                             width = captureWidth,
                             height = captureHeight,
-                            updatedAt = System.currentTimeMillis()
+                            updatedAt = System.currentTimeMillis(),
+                            deviceId = deviceId.ifEmpty { null }
                         )
                     }
                 }
@@ -488,6 +495,7 @@ class ScreenMirrorForegroundService : Service() {
 
     private fun pushMirrorStateNow(active: Boolean, width: Int?, height: Int?) {
         val userKey = activeUserKey
+        val deviceId = activeDeviceId
         val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
         if (userKey.isEmpty()) return
         MirrorStateHolder.mirrorScope.launch {
@@ -497,7 +505,8 @@ class ScreenMirrorForegroundService : Service() {
                     active = active,
                     width = width,
                     height = height,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis(),
+                    deviceId = if (active) deviceId.ifEmpty { null } else null
                 )
             }
         }
@@ -527,6 +536,7 @@ class ScreenMirrorForegroundService : Service() {
     }
 
     private fun releaseCapturePipeline() {
+        MirrorStateHolder.setMirrorProjectionRunning(false)
         heartbeatJob?.cancel()
         heartbeatJob = null
         staticKeepAliveJob?.cancel()

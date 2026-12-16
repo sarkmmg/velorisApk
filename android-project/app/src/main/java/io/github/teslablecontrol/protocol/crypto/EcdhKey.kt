@@ -33,8 +33,17 @@ class SoftwareEcdhKey private constructor(
 
     override val publicKey: ByteArray get() = publicKeyBytes.copyOf()
 
-    private val jcaPrivateKey: PrivateKey by lazy {
+    private val jcaPrivateKey: PrivateKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         KeyFactory.getInstance("EC").generatePrivate(ECPrivateKeySpec(d, P256.parameterSpec))
+    }
+
+    /**
+     * Pre-initializes the JCA P-256 [PrivateKey] and curve parameters in RAM so VCSEC challenge
+     * signing never pays JCA provider / KeyFactory cold-start latency on the hot path.
+     */
+    fun warmUp(): PrivateKey {
+        P256.parameterSpec
+        return jcaPrivateKey
     }
 
     override fun sharedSecret(peerPublicKey: ByteArray): ByteArray {

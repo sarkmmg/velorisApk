@@ -596,7 +596,8 @@ class TeslaMediaServerClient(
         active: Boolean,
         width: Int? = null,
         height: Int? = null,
-        updatedAt: Long = System.currentTimeMillis()
+        updatedAt: Long = System.currentTimeMillis(),
+        deviceId: String? = null
     ): RtdbWriteResult = withContext(Dispatchers.IO) {
         val cleanKey = userKey.trim()
         if (cleanKey.isEmpty()) {
@@ -606,7 +607,8 @@ class TeslaMediaServerClient(
             active = active,
             width = width,
             height = height,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            deviceId = deviceId
         )
         putJson("${encodeSegment(cleanKey)}/mirrorState", body)
     }

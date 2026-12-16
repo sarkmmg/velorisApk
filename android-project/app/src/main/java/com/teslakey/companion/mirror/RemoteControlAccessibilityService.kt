@@ -82,11 +82,27 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun pollOnce() {
+        // Ignore all mirrorCommand events immediately if screen mirroring is OFF on this device
+        if (!MirrorStateHolder.isMirrorProjectionRunning) return
+
         val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
-        val userKey = container.prefsRepository.loadBridgeConfig().userKey.trim()
+        val cfg = container.prefsRepository.loadBridgeConfig()
+        val userKey = cfg.userKey.trim()
+        val localDeviceId = cfg.deviceId.trim()
         if (userKey.isEmpty()) return
 
         val cmd = container.serverClient.fetchMirrorCommand(userKey) ?: return
+
+        // Re-check local projection state and targetDeviceId before acting on or deleting the command
+        if (!MirrorProtocol.shouldExecuteMirrorCommand(
+                isMirrorProjectionRunning = MirrorStateHolder.isMirrorProjectionRunning,
+                targetDeviceId = cmd.targetDeviceId,
+                localDeviceId = localDeviceId
+            )
+        ) {
+            return
+        }
+
         val nowMs = System.currentTimeMillis()
         if (!MirrorProtocol.isMirrorCommandFresh(cmd.ts, nowMs)) {
             container.serverClient.deleteMirrorCommand(userKey)
@@ -103,8 +119,10 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun executeCommand(cmd: MirrorCommand) {
+        if (!MirrorStateHolder.isMirrorProjectionRunning) return
         val (screenW, screenH) = getRealScreenSize()
         withContext(Dispatchers.Main) {
+            if (!MirrorStateHolder.isMirrorProjectionRunning) return@withContext
             when (cmd.type) {
                 "tap" -> {
                     val px = MirrorProtocol.normalizedToPixel(cmd.x, screenW)

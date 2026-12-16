@@ -29,7 +29,8 @@ data class MirrorCommand(
     val y2: Float = 0f,
     val durationMs: Long = DEFAULT_SWIPE_DURATION_MS,
     val pkg: String = "",
-    val ts: Long = 0L
+    val ts: Long = 0L,
+    val targetDeviceId: String = ""
 ) {
     companion object {
         const val DEFAULT_SWIPE_DURATION_MS = 250L
@@ -100,10 +101,15 @@ object MirrorProtocol {
         active: Boolean,
         width: Int? = null,
         height: Int? = null,
-        updatedAt: Long = System.currentTimeMillis()
+        updatedAt: Long = System.currentTimeMillis(),
+        deviceId: String? = null
     ): String {
         return buildJsonObject {
             put("active", active)
+            val cleanDeviceId = deviceId?.trim().orEmpty()
+            if (active && cleanDeviceId.isNotEmpty()) {
+                put("deviceId", cleanDeviceId)
+            }
             if (active && width != null && width > 0) {
                 put("width", width)
             }
@@ -142,6 +148,7 @@ object MirrorProtocol {
         val pkg = (obj["pkg"]?.jsonPrimitive?.contentOrNull
             ?: obj["packageName"]?.jsonPrimitive?.contentOrNull
             ?: "").trim()
+        val targetDeviceId = obj["targetDeviceId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
 
         return MirrorCommand(
             type = type,
@@ -153,8 +160,25 @@ object MirrorProtocol {
             y2 = y2,
             durationMs = durationMs,
             pkg = pkg,
-            ts = ts
+            ts = ts,
+            targetDeviceId = targetDeviceId
         )
+    }
+
+    /**
+     * Returns true ONLY IF MediaProjection screen mirroring is actively running on THIS phone
+     * AND either [targetDeviceId] is blank or matches [localDeviceId].
+     */
+    fun shouldExecuteMirrorCommand(
+        isMirrorProjectionRunning: Boolean,
+        targetDeviceId: String?,
+        localDeviceId: String?
+    ): Boolean {
+        if (!isMirrorProjectionRunning) return false
+        val cleanTarget = targetDeviceId?.trim().orEmpty()
+        if (cleanTarget.isEmpty()) return true
+        val cleanLocal = localDeviceId?.trim().orEmpty()
+        return cleanLocal.isNotEmpty() && cleanTarget == cleanLocal
     }
 
     fun isMirrorCommandFresh(

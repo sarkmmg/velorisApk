@@ -374,7 +374,9 @@ fun ConnectionScreen(
             }
         }
 
-        if ((connectionState == BleConnectionState.CONNECTED || enrollmentState == EnrollmentState.REQUEST_SENT_TAP_KEYCARD) && !isVehicleConfirmed) {
+        if (enrollmentState == EnrollmentState.REQUEST_SENT_TAP_KEYCARD ||
+            (connectionState == BleConnectionState.CONNECTED && (!isVehicleConfirmed || !sessionReady))
+        ) {
             KeyEnrollmentCard(
                 connectionState = connectionState,
                 enrollmentState = enrollmentState,
@@ -644,7 +646,6 @@ fun ConnectionScreen(
 
                 val canStartScan = hasRequiredPermissions &&
                     isBluetoothEnabled &&
-                    VinUtils.isValidVin(vin) &&
                     isBleSupported
 
                 Row(
@@ -736,7 +737,7 @@ fun ConnectionScreen(
             }
         }
 
-        if (discoveredCars.isEmpty() && nearbyBleDevices.isNotEmpty() && connectionState != BleConnectionState.CONNECTED) {
+        if (nearbyBleDevices.isNotEmpty() && connectionState != BleConnectionState.CONNECTED) {
             Surface(
                 color = SurfaceCard,
                 shape = RoundedCornerShape(16.dp),
@@ -767,7 +768,10 @@ fun ConnectionScreen(
                             color = SurfaceElevated,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, HairlineBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !isBusyAction) { onConnectCar(device) }
                         ) {
                             Row(
                                 modifier = Modifier

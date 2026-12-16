@@ -50,6 +50,7 @@ class AppContainer(application: Application) {
         bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
         bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
         bleEngine.setBleEnabled(cfg.bleEnabled)
+        bleEngine.preloadCryptoAndSessionInRam()
         bleEngine.setOnTelemetryUpdatedListener { payload ->
             if (bleEngine.hasLiveBleTelemetry.value) {
                 uploader.submitSnapshot(payload, immediate = true, fromLiveBle = true)

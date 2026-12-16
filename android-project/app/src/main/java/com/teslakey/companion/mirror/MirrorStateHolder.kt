@@ -28,6 +28,11 @@ object MirrorStateHolder {
     private val _isMirroring = MutableStateFlow(false)
     val isMirroring: StateFlow<Boolean> = _isMirroring.asStateFlow()
 
+    /** True ONLY while MediaProjection screen capture is actively running on THIS device. */
+    @Volatile
+    var isMirrorProjectionRunning: Boolean = false
+        private set
+
     private val _mirrorWidth = MutableStateFlow(0)
     val mirrorWidth: StateFlow<Int> = _mirrorWidth.asStateFlow()
 
@@ -47,7 +52,12 @@ object MirrorStateHolder {
     private val _serviceStartSeq = MutableStateFlow(0L)
     val serviceStartSeq: StateFlow<Long> = _serviceStartSeq.asStateFlow()
 
+    fun setMirrorProjectionRunning(running: Boolean) {
+        isMirrorProjectionRunning = running
+    }
+
     fun setMirroring(active: Boolean, width: Int = 0, height: Int = 0) {
+        isMirrorProjectionRunning = active
         _isMirroring.value = active
         if (active && width > 0 && height > 0) {
             _mirrorWidth.value = width

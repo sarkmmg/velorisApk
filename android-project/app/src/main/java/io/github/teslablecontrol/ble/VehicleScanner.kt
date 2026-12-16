@@ -167,10 +167,30 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
         val rememberedUpper = rememberedAddresses.map { it.uppercase(Locale.US) }.toSet()
 
         // Step 0: Immediately surface any already-connected GATT or bonded Tesla BLE vehicle
-        connectedOrBondedTeslas(name, rememberedUpper).forEach { sighting ->
+        val bondedMatches = connectedOrBondedTeslas(name, rememberedUpper)
+        val bondedMatchAddrs = bondedMatches.map { it.device.address.uppercase(Locale.US) }.toSet()
+        bondedMatches.forEach { sighting ->
             log.info("Found already-connected/bonded Tesla ${sighting.name} (${sighting.device.address})")
             trySend(sighting)
         }
+        // Also surface other bonded Bluetooth devices in the clickable manual fallback list
+        runCatching { btAdapter.bondedDevices }
+            .getOrDefault(emptySet())
+            .forEach { bondedDev ->
+                val addr = runCatching { bondedDev.address }.getOrNull() ?: return@forEach
+                if (addr.uppercase(Locale.US) in bondedMatchAddrs) return@forEach
+                val cleanName = runCatching { TeslaBle.sanitizeAdvName(bondedDev.name) }.getOrDefault("")
+                onNearbyDevice?.invoke(
+                    Sighting(
+                        device = bondedDev,
+                        name = cleanName.ifEmpty { addr },
+                        rssi = DEFAULT_DISCOVERY_RSSI.toInt(),
+                        connectable = true,
+                        isTeslaMatch = false,
+                        alreadyConnected = false
+                    )
+                )
+            }
 
         fun cancelClassicDiscoverySafely() {
             runCatching {
@@ -327,7 +347,7 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
                     btAdapter.startDiscovery()
                 }.getOrDefault(false)
                 if (startedDiscovery) {
-                    log.info("Started parallel 4s Bluetooth discovery (ACTION_FOUND) for Samsung S9 compatibility")
+                    log.info("Started concurrent BluetoothAdapter.startDiscovery() (ACTION_FOUND) alongside BLE scan")
                     delay(CLASSIC_DISCOVERY_WINDOW_MS)
                     cancelClassicDiscoverySafely()
                 }
@@ -337,15 +357,15 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
         }
 
         val primarySettings = buildCompatibleLowLatencySettings()
-        val minimalSettings = buildMinimalLegacySettings()
+        val fallbackSettings = buildMinimalLowLatencySettings()
 
-        // Single unfiltered scan with emptyList(): avoids Samsung Galaxy S9 hardware ScanFilter drops
+        // Unfiltered BLE scan with null filters: avoids Samsung Galaxy S9 Exynos/Android 10 hardware filter drops
         val started = runCatching {
-            scanner.startScan(emptyList(), primarySettings, scanCallback)
+            scanner.startScan(null, primarySettings, scanCallback)
             true
         }.getOrElse {
             runCatching {
-                scanner.startScan(emptyList(), minimalSettings, scanCallback)
+                scanner.startScan(null, fallbackSettings, scanCallback)
                 true
             }.getOrDefault(false)
         }
@@ -406,23 +426,16 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
     }
 
     /**
-     * Android 8+ legacy-compatible low-latency settings with explicit `setLegacy(true)` on API >= 26
-     * so Samsung Galaxy S9 (Android 9/10) controllers actively request `SCAN_RSP` packets.
+     * Low-latency unfiltered settings (`SCAN_MODE_LOW_LATENCY` + `CALLBACK_TYPE_ALL_MATCHES`)
+     * so Samsung Galaxy S9 (Exynos / Android 10) receives every advertisement and SCAN_RSP packet.
      */
-    private fun buildCompatibleLowLatencySettings(): ScanSettings {
-        val builder = ScanSettings.Builder()
+    private fun buildCompatibleLowLatencySettings(): ScanSettings =
+        ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
-            .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
-            .setReportDelay(0L)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setLegacy(true)
-        }
-        return builder.build()
-    }
+            .build()
 
-    private fun buildMinimalLegacySettings(): ScanSettings {
+    private fun buildMinimalLowLatencySettings(): ScanSettings {
         val builder = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -432,7 +445,7 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
     }
 
     companion object {
-        private const val CLASSIC_DISCOVERY_WINDOW_MS = 4_000L
+        private const val CLASSIC_DISCOVERY_WINDOW_MS = 12_000L
         private const val DEFAULT_DISCOVERY_RSSI: Short = -68
 
         /**

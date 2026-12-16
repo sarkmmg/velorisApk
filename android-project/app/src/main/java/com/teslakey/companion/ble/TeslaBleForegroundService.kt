@@ -72,9 +72,12 @@ class TeslaBleForegroundService : Service() {
         }
 
         registerScreenOnReceiver()
+        // Pre-load ECDSA P-256 PrivateKey, public key bytes, and VCSEC SessionInfo counter in RAM
+        container?.bleEngine?.preloadCryptoAndSessionInRam()
         container?.remoteCommandPoller?.start()
         container?.carGatewayManager?.syncWithConfig()
-        if (cfg?.isCarGatewayMode != true) {
+        if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled != false) {
+            container?.bleEngine?.ensurePersistentBackgroundGatt()
             container?.bleEngine?.ensureProximityMonitorRunning()
         }
         startBackgroundPollLoop()
@@ -87,9 +90,11 @@ class TeslaBleForegroundService : Service() {
         }
         val container = (applicationContext as? TeslaMediaApplication)?.container
         val cfg = container?.prefsRepository?.loadBridgeConfig()
+        container?.bleEngine?.preloadCryptoAndSessionInRam()
         container?.remoteCommandPoller?.start()
         container?.carGatewayManager?.syncWithConfig()
-        if (cfg?.isCarGatewayMode != true) {
+        if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled != false) {
+            container?.bleEngine?.ensurePersistentBackgroundGatt()
             container?.bleEngine?.ensureProximityMonitorRunning()
         }
         if (backgroundPollJob?.isActive != true) {
@@ -154,8 +159,11 @@ class TeslaBleForegroundService : Service() {
             container.carGatewayManager.start()
             return
         }
-        if (cfg.passivePhoneKeyEnabled && cfg.bleEnabled) {
-            container.bleEngine.ensureProximityMonitorRunning()
+        if (cfg.bleEnabled) {
+            container.bleEngine.ensurePersistentBackgroundGatt()
+            if (cfg.passivePhoneKeyEnabled) {
+                container.bleEngine.ensureProximityMonitorRunning()
+            }
         }
         val shouldPollBleTelemetry = container.bleEngine.bleEnabled.value &&
             cfg.bleEnabled &&

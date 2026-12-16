@@ -261,7 +261,8 @@ class QrPairingParserTest {
     }
 
     @Test
-    fun `proximity phone key handles walk-away lock, silent approach, close unlock, door chime, and auto drive`() {
+    fun `proximity phone key handles 400ms walk-away lock, silent approach, close unlock, door chime, and auto drive`() {
+        assertEquals(400L, com.teslakey.companion.ble.TeslaBleEngine.PROXIMITY_POLL_INTERVAL_MS)
         val engine = com.teslakey.companion.ble.ProximityPhoneKeyEngine()
         var t = 100_000L
 
@@ -276,12 +277,12 @@ class QrPairingParserTest {
         assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
         assertFalse(d.playDoorOpenChime)
 
-        // Safety check: NEVER walk-away lock if a door is still open even when RSSI stays weak
-        for (rssi in listOf(-86, -88, -87)) {
-            t += 2_500L
+        // Safety check: NEVER walk-away lock if a door is still open even when RSSI stays < -86 dBm for > 5s
+        repeat(15) {
+            t += 400L
             d = engine.evaluate(
                 com.teslakey.companion.ble.ProximityInput(
-                    connected = true, rssiDbm = rssi, isLocked = false,
+                    connected = true, rssiDbm = -88, isLocked = false,
                     anyDoorOpen = true, userPresentInCar = false,
                     isDriving = false, isRemoteStartActive = false, nowMs = t
                 )
@@ -289,8 +290,29 @@ class QrPairingParserTest {
             assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
         }
 
-        // Door closes while driver is away (smoothed RSSI <= -82 dBm) -> Walk-Away Auto-Lock!
-        t += 2_500L
+        // Brief drop < -86 dBm (e.g. 3.6s after returning to -80 dBm) must NOT lock before 5 full seconds
+        t += 400L
+        engine.evaluate(
+            com.teslakey.companion.ble.ProximityInput(
+                connected = true, rssiDbm = -80, isLocked = false,
+                anyDoorOpen = false, userPresentInCar = false,
+                isDriving = false, isRemoteStartActive = false, nowMs = t
+            )
+        )
+        repeat(12) {
+            t += 400L // 12 * 400ms = 4.4s elapsed since first sample below -86 dBm
+            d = engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = -87, isLocked = false,
+                    anyDoorOpen = false, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            )
+            assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        }
+
+        // Next 400ms tick crosses 5,000ms continuously below -86 dBm -> Walk-Away Auto-Lock!
+        t += 400L
         d = engine.evaluate(
             com.teslakey.companion.ble.ProximityInput(
                 connected = true, rssiDbm = -87, isLocked = false,
@@ -301,11 +323,11 @@ class QrPairingParserTest {
         assertEquals(com.teslakey.companion.ble.ProximityAction.LOCK_WALK_AWAY, d.action)
         assertTrue(d.walkAwayArmed)
 
-        // Driver returns to medium range (-72 dBm): stays COMPLETELY SILENT & LOCKED (no premature unlock!)
+        // Driver returns to mid-range (-75 dBm): stays COMPLETELY SILENT & LOCKED (no premature unlock!)
         t += 20_000L
         d = engine.evaluate(
             com.teslakey.companion.ble.ProximityInput(
-                connected = true, rssiDbm = -72, isLocked = true,
+                connected = true, rssiDbm = -75, isLocked = true,
                 anyDoorOpen = false, userPresentInCar = false,
                 isDriving = false, isRemoteStartActive = false, nowMs = t
             )
@@ -314,29 +336,20 @@ class QrPairingParserTest {
         assertFalse(d.playDoorOpenChime)
         assertEquals(com.teslakey.companion.ble.ProximityStatusCode.APPROACHING_SILENT, d.status)
 
-        // Driver walks right up to the door (-60, -59, -58 dBm) -> Close-Range Silent Unlock!
-        t += 2_500L
+        // Driver approaches to >= -70 dBm for 2 consecutive 400ms readings -> Instant RKE_ACTION_UNLOCK!
+        t += 400L
         d = engine.evaluate(
             com.teslakey.companion.ble.ProximityInput(
-                connected = true, rssiDbm = -60, isLocked = true,
+                connected = true, rssiDbm = -70, isLocked = true,
                 anyDoorOpen = false, userPresentInCar = false,
                 isDriving = false, isRemoteStartActive = false, nowMs = t
             )
         )
         assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
-        t += 2_500L
+        t += 400L
         d = engine.evaluate(
             com.teslakey.companion.ble.ProximityInput(
-                connected = true, rssiDbm = -59, isLocked = true,
-                anyDoorOpen = false, userPresentInCar = false,
-                isDriving = false, isRemoteStartActive = false, nowMs = t
-            )
-        )
-        assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
-        t += 2_500L
-        d = engine.evaluate(
-            com.teslakey.companion.ble.ProximityInput(
-                connected = true, rssiDbm = -58, isLocked = true,
+                connected = true, rssiDbm = -68, isLocked = true,
                 anyDoorOpen = false, userPresentInCar = false,
                 isDriving = false, isRemoteStartActive = false, nowMs = t
             )
@@ -345,10 +358,10 @@ class QrPairingParserTest {
         assertFalse(d.playDoorOpenChime) // Silent until door is actually opened!
 
         // Driver opens the door -> plays door-open chime AND auto-enables Keyless Drive!
-        t += 2_500L
+        t += 400L
         d = engine.evaluate(
             com.teslakey.companion.ble.ProximityInput(
-                connected = true, rssiDbm = -55, isLocked = false,
+                connected = true, rssiDbm = -58, isLocked = false,
                 anyDoorOpen = true, userPresentInCar = true,
                 isDriving = false, isRemoteStartActive = false, nowMs = t
             )
@@ -360,7 +373,7 @@ class QrPairingParserTest {
         t += 30_000L
         engine.onManualCommandSucceeded("lock", t)
         for (i in 1..3) {
-            t += 2_500L
+            t += 400L
             d = engine.evaluate(
                 com.teslakey.companion.ble.ProximityInput(
                     connected = true, rssiDbm = -56, isLocked = true,
@@ -971,5 +984,186 @@ class QrPairingParserTest {
         assertFalse(unrelated.isTesla)
         assertEquals("JBL Flip", unrelated.bestName)
     }
+
+    @Test
+    fun `S3XY Mirror writes deviceId in mirrorState and guards mirrorCommand by local projection and targetDeviceId`() {
+        val activeState = com.teslakey.companion.mirror.MirrorProtocol.encodeMirrorStateJson(
+            active = true,
+            width = 540,
+            height = 1170,
+            updatedAt = 1_700_000_000_000L,
+            deviceId = "dev_s9_abc"
+        )
+        assertTrue(activeState.contains("\"active\":true"))
+        assertTrue(activeState.contains("\"deviceId\":\"dev_s9_abc\""))
+
+        val inactiveState = com.teslakey.companion.mirror.MirrorProtocol.encodeMirrorStateJson(
+            active = false,
+            updatedAt = 1_700_000_005_000L,
+            deviceId = "dev_s9_abc"
+        )
+        assertTrue(inactiveState.contains("\"active\":false"))
+        assertFalse(inactiveState.contains("deviceId"))
+
+        val targetedTap = com.teslakey.companion.mirror.MirrorProtocol.parseMirrorCommandJson(
+            """{"type":"tap","x":0.5,"y":0.5,"ts":1700000001000,"targetDeviceId":"dev_s9_abc"}"""
+        )
+        assertNotNull(targetedTap)
+        assertEquals("dev_s9_abc", targetedTap!!.targetDeviceId)
+
+        val broadcastBack = com.teslakey.companion.mirror.MirrorProtocol.parseMirrorCommandJson(
+            """{"type":"back","ts":1700000001000}"""
+        )
+        assertNotNull(broadcastBack)
+        assertEquals("", broadcastBack!!.targetDeviceId)
+
+        // Mirroring OFF on this device -> ALWAYS ignored
+        assertFalse(
+            com.teslakey.companion.mirror.MirrorProtocol.shouldExecuteMirrorCommand(
+                isMirrorProjectionRunning = false,
+                targetDeviceId = "",
+                localDeviceId = "dev_s9_abc"
+            )
+        )
+        assertFalse(
+            com.teslakey.companion.mirror.MirrorProtocol.shouldExecuteMirrorCommand(
+                isMirrorProjectionRunning = false,
+                targetDeviceId = "dev_s9_abc",
+                localDeviceId = "dev_s9_abc"
+            )
+        )
+
+        // Mirroring ON on this device -> allowed when targetDeviceId is empty or matches localDeviceId
+        assertTrue(
+            com.teslakey.companion.mirror.MirrorProtocol.shouldExecuteMirrorCommand(
+                isMirrorProjectionRunning = true,
+                targetDeviceId = "",
+                localDeviceId = "dev_s9_abc"
+            )
+        )
+        assertTrue(
+            com.teslakey.companion.mirror.MirrorProtocol.shouldExecuteMirrorCommand(
+                isMirrorProjectionRunning = true,
+                targetDeviceId = "dev_s9_abc",
+                localDeviceId = "dev_s9_abc"
+            )
+        )
+
+        // Mirroring ON on this device -> rejected when targetDeviceId belongs to another phone
+        assertFalse(
+            com.teslakey.companion.mirror.MirrorProtocol.shouldExecuteMirrorCommand(
+                isMirrorProjectionRunning = true,
+                targetDeviceId = "dev_s24_other",
+                localDeviceId = "dev_s9_abc"
+            )
+        )
+    }
+
+    @Test
+    fun `far-to-close approach unlock arms below -82 dBm and triggers after 2 consecutive readings at or above -70 dBm`() {
+        val engine = com.teslakey.companion.ble.ProximityPhoneKeyEngine()
+        var t = 500_000L
+
+        // Car already locked while user walks away (< -82 dBm)
+        for (rssi in listOf(-83, -84)) {
+            t += 400L
+            val d = engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = rssi, isLocked = true,
+                    anyDoorOpen = false, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            )
+            assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        }
+
+        // Single close spike followed by mid-range reading must NOT unlock
+        t += 400L
+        assertEquals(
+            com.teslakey.companion.ble.ProximityAction.NONE,
+            engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = -69, isLocked = true,
+                    anyDoorOpen = false, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            ).action
+        )
+        t += 400L
+        assertEquals(
+            com.teslakey.companion.ble.ProximityAction.NONE,
+            engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = -75, isLocked = true,
+                    anyDoorOpen = false, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            ).action
+        )
+
+        // Two consecutive readings >= -70 dBm -> immediate UNLOCK_APPROACH
+        t += 400L
+        assertEquals(
+            com.teslakey.companion.ble.ProximityAction.NONE,
+            engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = -70, isLocked = true,
+                    anyDoorOpen = false, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            ).action
+        )
+        t += 400L
+        assertEquals(
+            com.teslakey.companion.ble.ProximityAction.UNLOCK_APPROACH,
+            engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = -69, isLocked = true,
+                    anyDoorOpen = false, userPresentInCar = false,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            ).action
+        )
+    }
+
+    @Test
+    fun `SoftwareEcdhKey warmUp and FileSessionStore RAM cache serve VCSEC session with zero disk blocking`() {
+        val key = io.github.teslablecontrol.protocol.crypto.SoftwareEcdhKey.generate()
+        val warmedPrivateKey = key.warmUp()
+        assertNotNull(warmedPrivateKey)
+        assertEquals(65, key.publicKey.size)
+
+        val tempDir = java.nio.file.Files.createTempDirectory("s3xy-session-ram-test").toFile()
+        try {
+            val store = io.github.teslablecontrol.data.FileSessionStore(tempDir)
+            val vin = "5YJ3E1EA1LF123456"
+            val payload = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+            store.save(
+                vin,
+                listOf(
+                    io.github.teslablecontrol.protocol.dispatch.SessionCacheEntry(
+                        io.github.teslablecontrol.protocol.Domain.VCSEC,
+                        payload,
+                        1_700_000_000_000L
+                    )
+                )
+            )
+            // Immediate zero-latency RAM hit right after save()
+            val cached = store.load(vin)
+            assertEquals(1, cached.size)
+            assertEquals(io.github.teslablecontrol.protocol.Domain.VCSEC, cached.first().domain)
+            assertTrue(cached.first().sessionInfo.contentEquals(payload))
+
+            // Wait briefly for async disk flush, then verify cold preload() from a fresh store instance
+            Thread.sleep(150L)
+            val freshStore = io.github.teslablecontrol.data.FileSessionStore(tempDir)
+            val preloaded = freshStore.preload(vin)
+            assertEquals(1, preloaded.size)
+            assertTrue(preloaded.first().sessionInfo.contentEquals(payload))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
+
 

@@ -31,7 +31,10 @@ class KeyManager(context: Context) {
 
     private val file = File(context.noBackupFilesDir, "vehicle_key.bin")
     private val lock = Any()
+    @Volatile
     private var cached: SoftwareEcdhKey? = null
+    @Volatile
+    private var cachedPublicKeyBytes: ByteArray? = null
 
     private val _status = MutableStateFlow(Status.NONE)
     val status: StateFlow<Status> = _status.asStateFlow()
@@ -40,8 +43,22 @@ class KeyManager(context: Context) {
         synchronized(lock) { load() }
     }
 
-    /** The key, or null if there is none or it can't be read. */
-    fun currentKey(): SoftwareEcdhKey? = synchronized(lock) { cached ?: load() }
+    /** Fast lock-free read once cached in RAM; falls back to disk/Keystore only on cold start. */
+    fun currentKey(): SoftwareEcdhKey? = cached ?: synchronized(lock) { cached ?: load() }
+
+    /** Cached 65-byte uncompressed public key in RAM without touching Keystore or disk. */
+    fun cachedPublicKey(): ByteArray? = cachedPublicKeyBytes?.copyOf() ?: currentKey()?.publicKey
+
+    /**
+     * Pre-loads the Keystore-wrapped P-256 private key, initializes the JCA [java.security.PrivateKey],
+     * and caches public key bytes in RAM (called when the foreground service starts).
+     */
+    fun preloadToMemory(): SoftwareEcdhKey? {
+        val key = currentKey() ?: return null
+        runCatching { key.warmUp() }
+        cachedPublicKeyBytes = key.publicKey
+        return key
+    }
 
     /** The key, creating one if none exists. Fails if an existing key is unusable (see [replaceWithNewKey]). */
     fun getOrCreateKey(): SoftwareEcdhKey = synchronized(lock) {
@@ -81,7 +98,9 @@ class KeyManager(context: Context) {
             file.writeBytes(temp.readBytes())
             temp.delete()
         }
+        runCatching { key.warmUp() }
         cached = key
+        cachedPublicKeyBytes = key.publicKey
         _status.value = Status.READY
         return key
     }
@@ -100,11 +119,14 @@ class KeyManager(context: Context) {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, existingWrappingKey() ?: error("wrapping key missing"), GCMParameterSpec(128, iv))
             SoftwareEcdhKey.fromPrivateScalar(cipher.doFinal(sealed)).also {
+                runCatching { it.warmUp() }
                 cached = it
+                cachedPublicKeyBytes = it.publicKey
                 _status.value = Status.READY
             }
         } catch (e: Exception) {
             cached = null
+            cachedPublicKeyBytes = null
             _status.value = Status.UNUSABLE
             null
         }

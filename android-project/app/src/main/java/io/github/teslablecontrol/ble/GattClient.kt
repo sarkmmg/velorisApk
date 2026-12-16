@@ -12,6 +12,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import io.github.teslablecontrol.core.LinkException
 import io.github.teslablecontrol.core.LinkFailure
 import io.github.teslablecontrol.data.DiagnosticsLog
@@ -43,7 +44,7 @@ internal class GattClient(
     private val onChunk: (ByteArray) -> Unit,
     private val onClosed: () -> Unit,
 ) {
-    private val thread = HandlerThread("tesla-ble-gatt").apply { start() }
+    private val thread = HandlerThread("tesla-ble-gatt", Process.THREAD_PRIORITY_URGENT_AUDIO).apply { start() }
     private val handler = Handler(thread.looper)
     private val connected = CompletableDeferred<Unit>()
     private val closed = CompletableDeferred<Unit>()
@@ -64,6 +65,8 @@ internal class GattClient(
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             log.info("Bluetooth state $newState (status $status)")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                // Drop BLE connection interval to 7.5ms-15ms immediately on link establishment
+                runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
                 connected.complete(Unit)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 val error = LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed (status $status)")
@@ -125,9 +128,9 @@ internal class GattClient(
             }
             if (closedPrior || previousLocal != null) {
                 delay(GATT_CLOSE_SETTLE_MS)
-            } else {
-                // Brief settle pause before opening a fresh GATT client
-                delay(GATT_CLOSE_SETTLE_MS)
+            } else if (!autoConnect) {
+                // Brief settle pause before opening a fresh direct GATT client
+                delay(FAST_DIRECT_SETTLE_MS)
             }
 
             // Cancel any lingering BluetoothAdapter.startDiscovery() inquiry before opening BLE GATT
@@ -138,16 +141,25 @@ internal class GattClient(
                 }
             }
 
-            // Deprecated in API 37 for a settings-object overload that older Android versions don't have.
+            // Use TRANSPORT_LE with our high-priority handler thread (API 26+ overload when available).
             @Suppress("DEPRECATION")
-            val g = device.connectGatt(
-                context,
-                autoConnect,
-                callback,
-                BluetoothDevice.TRANSPORT_LE,
-                BluetoothDevice.PHY_LE_1M_MASK,
-                handler
-            ) ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth refused to connect")
+            val g = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                device.connectGatt(
+                    context,
+                    autoConnect,
+                    callback,
+                    BluetoothDevice.TRANSPORT_LE,
+                    BluetoothDevice.PHY_LE_1M_MASK,
+                    handler
+                )
+            } else {
+                device.connectGatt(
+                    context,
+                    autoConnect,
+                    callback,
+                    BluetoothDevice.TRANSPORT_LE
+                )
+            } ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth refused to connect")
             gatt = g
             synchronized(activeGattLock) {
                 activeGatt = g
@@ -178,9 +190,8 @@ internal class GattClient(
             val fromVehicle = resolvedService.getCharacteristic(FROM_VEHICLE)
                 ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "vehicle read characteristic missing")
             subscribe(g, fromVehicle)
-            // Use BALANCED priority so Android shares the BLE radio smoothly with the official Tesla app's Phone Key
-            g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
-            delay(100L)
+            // Keep HIGH connection priority (7.5ms-15ms interval) for <300ms proximity unlock and instant drive start
+            runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
         } catch (e: TimeoutCancellationException) {
             close()
             throw LinkException(LinkFailure.CONNECTION_FAILED, "timed out connecting to the car", e)
@@ -357,8 +368,9 @@ internal class GattClient(
     }
 
     companion object {
-        private const val GATT_CLOSE_SETTLE_MS = 400L
-        private val BUSY_RETRY_DELAYS_MS = longArrayOf(60L, 120L, 220L, 350L)
+        private const val GATT_CLOSE_SETTLE_MS = 350L
+        private const val FAST_DIRECT_SETTLE_MS = 80L
+        private val BUSY_RETRY_DELAYS_MS = longArrayOf(30L, 60L, 120L, 220L)
         private val activeGattLock = Any()
         @Volatile
         private var activeGatt: BluetoothGatt? = null

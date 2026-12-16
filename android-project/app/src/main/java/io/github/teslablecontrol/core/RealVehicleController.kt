@@ -17,9 +17,11 @@ import io.github.teslablecontrol.protocol.vehicle.VehicleClient
 import io.github.teslablecontrol.protocol.vehicle.VehicleRequest
 import io.github.teslablecontrol.protocol.vehicle.VehicleRequests
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +30,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -100,28 +104,49 @@ class RealVehicleController(
         followUpJob?.cancel()
         urgentCommandCount.incrementAndGet()
         val outcome = try {
-            var attemptOutcome = withVehicle(commandId) { c ->
-                prepare(c, spec.requirement, commandId)
-                setActivity(commandId, Stage.SENDING)
-                c.execute(request, config.commandTimeout).also { record(request, it) }
-            }
-            if (attemptOutcome is CommandOutcome.Failure && isTransientLinkDrop(attemptOutcome)) {
-                log.log(ProtocolLog.Level.WARN, "Command $commandId hit ${attemptOutcome.kind} (${attemptOutcome.message}); resetting BLE link and retrying once")
-                disconnect()
-                delay(400.milliseconds)
-                attemptOutcome = withVehicle(commandId) { c ->
+            // Execute VCSEC / urgent signing and GATT writes on the dedicated high-priority thread
+            withContext(vcsecPriorityDispatcher) {
+                var attemptOutcome = withVehicle(commandId) { c ->
                     prepare(c, spec.requirement, commandId)
                     setActivity(commandId, Stage.SENDING)
                     c.execute(request, config.commandTimeout).also { record(request, it) }
                 }
+                if (attemptOutcome is CommandOutcome.Failure && isTransientLinkDrop(attemptOutcome)) {
+                    log.log(ProtocolLog.Level.WARN, "Command $commandId hit ${attemptOutcome.kind} (${attemptOutcome.message}); resetting BLE link and retrying once")
+                    disconnect()
+                    delay(200.milliseconds)
+                    attemptOutcome = withVehicle(commandId) { c ->
+                        prepare(c, spec.requirement, commandId)
+                        setActivity(commandId, Stage.SENDING)
+                        c.execute(request, config.commandTimeout).also { record(request, it) }
+                    }
+                }
+                attemptOutcome
             }
-            attemptOutcome
         } finally {
             urgentCommandCount.decrementAndGet()
         }
         _state.update { it.copy(lastFailure = outcome as? CommandOutcome.Failure) }
         if (outcome is CommandOutcome.Success && config.enableFollowUps) scheduleFollowUp(commandId)
         return outcome
+    }
+
+    /**
+     * Ensures the VCSEC session (shared secret + monotonic counter) is warm in RAM immediately after
+     * a persistent BLE link connects so door-handle unlock or brake-pedal drive auth fires in <300ms.
+     */
+    suspend fun warmVcsecSession(): Boolean = withContext(vcsecPriorityDispatcher) {
+        val current = synchronized(linkLock) { client }
+        if (current == null || !current.isConnected || keyProvider() == null) return@withContext false
+        if (current.hasSession(Domain.VCSEC)) {
+            markPaired(true)
+            return@withContext true
+        }
+        val outcome = withVehicle("vcsec-warmup") { c ->
+            ensureSession(c, Domain.VCSEC, "vcsec-warmup")
+            CommandResult.Done
+        }
+        outcome is CommandOutcome.Success
     }
 
     override suspend fun refresh(categories: Collection<StateCategory>, wake: Boolean): CommandOutcome =
@@ -401,7 +426,8 @@ class RealVehicleController(
         val key = keyProvider()
         val connected = VehicleClient(vin, transport, key, config.protocol, clock, log)
         val job = SupervisorJob(scope.coroutineContext[Job])
-        val clientScope = CoroutineScope(scope.coroutineContext + job)
+        // Dispatch incoming BLE frames and VCSEC session replies on the dedicated high-priority thread
+        val clientScope = CoroutineScope(vcsecPriorityDispatcher + job)
         connected.connect(clientScope)
         if (key != null) {
             val cached = sessionStore.load(vin)
@@ -517,6 +543,26 @@ class RealVehicleController(
                 if (followUp.categories.isNotEmpty()) refresh(followUp.categories, wake = false, background = true)
             }
         }
+    }
+
+    companion object {
+        /**
+         * Dedicated high-priority single-thread dispatcher for VCSEC challenge/response signing,
+         * frame routing, and immediate writes to 00000212-b2d1-43f0-9b88-960cebf8b91e so UI,
+         * Firebase, and disk I/O never stall proximity unlock or brake-pedal drive start.
+         */
+        internal val vcsecPriorityDispatcher: CoroutineDispatcher =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread({
+                    runCatching {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+                    }
+                    runnable.run()
+                }, "tesla-vcsec-urgent").apply {
+                    isDaemon = true
+                    priority = Thread.MAX_PRIORITY
+                }
+            }.asCoroutineDispatcher()
     }
 }
 
