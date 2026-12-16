@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.teslakey.companion.ble.TeslaBleEngine
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.server.CarGatewayManager
 import com.teslakey.companion.server.RemoteCommandPoller
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
@@ -39,6 +40,7 @@ class AppContainer(application: Application) {
     val uploader = TeslaMediaUploader(prefsRepository, serverClient, appScope)
     val remoteCommandPoller = RemoteCommandPoller(prefsRepository, serverClient, bleEngine, uploader, appScope)
     val youtubeStreamResolver = YouTubeStreamResolver(prefsRepository, serverClient, appScope)
+    val carGatewayManager = CarGatewayManager(application.applicationContext, prefsRepository, serverClient, bleEngine, uploader, appScope)
     val appUpdater = AppUpdater(application.applicationContext)
     @Volatile
     var hasAutoCheckedUpdateThisSession: Boolean = false
@@ -46,6 +48,7 @@ class AppContainer(application: Application) {
     init {
         val cfg = prefsRepository.loadBridgeConfig()
         bleEngine.setActiveTarget(cfg.vin, cfg.bleVehicleKey)
+        bleEngine.setCarGatewayMode(cfg.isCarGatewayMode)
         bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
         bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
         bleEngine.setBleEnabled(cfg.bleEnabled)
@@ -78,6 +81,7 @@ class AppContainer(application: Application) {
         }
         remoteCommandPoller.start()
         youtubeStreamResolver.start()
+        carGatewayManager.syncWithConfig()
     }
 }
 
@@ -97,6 +101,7 @@ class TeslaMediaApplication : Application() {
                 container.bleEngine.onAppForegrounded()
                 container.uploader.startLocationTracking()
                 container.youtubeStreamResolver.start()
+                container.carGatewayManager.syncWithConfig()
                 startForegroundPolling()
             }
 

@@ -245,8 +245,9 @@
     <string name="save_settings">Save Preferences</string>
     <string name="settings_saved_banner">Saved cleanly.</string>
     <string name="sign_out">Wipe Data &amp; Reset</string>
-    <string name="service_notification_title">S3XY Drive BLE Service Active</string>
-    <string name="service_notification_text">BLE Phone Key &amp; live telemetry monitor</string>
+    <string name="service_notification_channel_name">BLE Background Service</string>
+    <string name="service_notification_title">S3XY Drive</string>
+    <string name="service_notification_text">BLE key active</string>
     <string name="webshell_loading">Loading S3XY Drive…</string>
     <string name="webshell_offline_title">Unable to reach S3XY Drive</string>
     <string name="webshell_offline_desc">Check your internet connection and try again.</string>
@@ -452,4 +453,11 @@
     <string name="vin_spec_serial">Serial #</string>
     <string name="vin_spec_tap_details">Tap for full specs</string>
     <string name="vin_spec_unknown">Unknown</string>
+
+    <!-- Car Gateway Mode (24/7 In-Car Phone Bridge) -->
+    <string name="car_gateway_title">🚘 Car Gateway (24/7 Bridge)</string>
+    <string name="car_gateway_desc">Leave this phone in the car — control &amp; monitor Tesla remotely over 4G (Walk-Away Lock stays protected)</string>
+    <string name="car_gateway_active_summary">On-Demand BLE active: disconnects 5s after commands to protect Walk-Away Lock · GPS every 5s driving / 10m parked · Telemetry every 15m (2m charging)</string>
+    <string name="battery_opt_disable_btn">Disable Battery Optimization (24/7 Background)</string>
+    <string name="battery_opt_disabled_status">Battery optimization disabled — background service protected</string>
 </resources>

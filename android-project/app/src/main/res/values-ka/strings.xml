@@ -245,8 +245,9 @@
     <string name="save_settings">პარამეტრების შენახვა</string>
     <string name="settings_saved_banner">შენახულია.</string>
     <string name="sign_out">მონაცემების გასუფთავება</string>
-    <string name="service_notification_title">S3XY Drive BLE სერვისი აქტიურია</string>
-    <string name="service_notification_text">BLE გასაღები და ტელემეტრიის მონიტორი</string>
+    <string name="service_notification_channel_name">BLE ფონური სერვისი</string>
+    <string name="service_notification_title">S3XY Drive</string>
+    <string name="service_notification_text">BLE გასაღები აქტიურია</string>
     <string name="webshell_loading">S3XY Drive იტვირთება…</string>
     <string name="webshell_offline_title">კავშირი ვერ დამყარდა</string>
     <string name="webshell_offline_desc">შეამოწმეთ ინტერნეტი და სცადეთ ხელახლა.</string>
@@ -452,4 +453,11 @@
     <string name="vin_spec_serial">სერიული №</string>
     <string name="vin_spec_tap_details">დააჭირეთ სრული აღწერისთვის</string>
     <string name="vin_spec_unknown">უცნობია</string>
+
+    <!-- მანქანის ხიდის რეჟიმი (24/7 Gateway) -->
+    <string name="car_gateway_title">🚘 მანქანის ხიდი (24/7 Gateway)</string>
+    <string name="car_gateway_desc">დატოვე ეს ტელეფონი მანქანაში — მართე და აკონტროლე Tesla შორიდან ინტერნეტით (Walk-Away ჩაკეტვა დაცულია)</string>
+    <string name="car_gateway_active_summary">On-Demand BLE აქტიურია: ბრძანებიდან 5 წმ-ში წყვეტს BLE-ს Walk-Away ჩაკეტვის დასაცავად · GPS 5 წმ მოძრაობისას / 10 წთ პარკინგზე · ტელემეტრია 15 წთ (დატენვისას 2 წთ)</string>
+    <string name="battery_opt_disable_btn">ბატარეის ოპტიმიზაციის გამორთვა (24/7 ფონური რეჟიმი)</string>
+    <string name="battery_opt_disabled_status">ბატარეის ოპტიმიზაცია გამორთულია — ფონური სერვისი დაცულია</string>
 </resources>

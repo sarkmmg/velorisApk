@@ -98,6 +98,7 @@ class SecurePrefsRepository(context: Context) {
             .putString(KEY_VIN, activeVin)
             .putString(KEY_BLE_VEHICLE_KEY, config.bleVehicleKey.trim())
             .putBoolean(KEY_PASSIVE_PHONE_KEY, config.passivePhoneKeyEnabled)
+            .putBoolean(KEY_CAR_GATEWAY_MODE, config.isCarGatewayMode)
             .putBoolean(KEY_BLE_ENABLED, config.bleEnabled)
             .putBoolean(KEY_ENROLLED, config.isKeyEnrolled)
             .putBoolean(KEY_REQUIRE_BIOMETRIC, config.requireBiometricConfirmation)
@@ -152,6 +153,7 @@ class SecurePrefsRepository(context: Context) {
             vin = activeVin,
             bleVehicleKey = (prefs.getString(KEY_BLE_VEHICLE_KEY, "") ?: "").trim(),
             passivePhoneKeyEnabled = prefs.getBoolean(KEY_PASSIVE_PHONE_KEY, true),
+            isCarGatewayMode = prefs.getBoolean(KEY_CAR_GATEWAY_MODE, false),
             bleEnabled = prefs.getBoolean(KEY_BLE_ENABLED, true),
             isKeyEnrolled = prefs.getBoolean(KEY_ENROLLED, false),
             requireBiometricConfirmation = prefs.getBoolean(KEY_REQUIRE_BIOMETRIC, false),
@@ -360,6 +362,10 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_PASSIVE_PHONE_KEY, enabled).apply()
     }
 
+    fun setCarGatewayMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CAR_GATEWAY_MODE, enabled).apply()
+    }
+
     fun setBleEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BLE_ENABLED, enabled).apply()
     }
@@ -541,6 +547,7 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_VIN = "vehicle_vin"
         private const val KEY_BLE_VEHICLE_KEY = "s3xy_ble_vehicle_key"
         private const val KEY_PASSIVE_PHONE_KEY = "passive_phone_key"
+        private const val KEY_CAR_GATEWAY_MODE = "s3xy_car_gateway_mode"
         private const val KEY_PROXIMITY_V2_MIGRATED = "passive_phone_key_v2_migrated"
         private const val KEY_BLE_ENABLED = "s3xy_ble_enabled"
         private const val KEY_ENROLLED = "key_enrolled"
@@ -573,6 +580,7 @@ data class BridgeConfig(
     val vin: String = "",
     val bleVehicleKey: String = "",
     val passivePhoneKeyEnabled: Boolean = true,
+    val isCarGatewayMode: Boolean = false,
     val bleEnabled: Boolean = true,
     val isKeyEnrolled: Boolean = false,
     val requireBiometricConfirmation: Boolean = false,

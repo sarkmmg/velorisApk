@@ -59,6 +59,7 @@ import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
+import com.teslakey.companion.ui.components.CarGatewayModeCard
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.TeslaMediaLogo
@@ -98,6 +99,9 @@ fun SettingsScreen(
     onDisconnectTrustedDevice: suspend (String) -> RtdbWriteResult,
     onAdminWriteGlobalTheme: suspend (String) -> RtdbWriteResult,
     onToggleUploadTelemetry: (Boolean) -> Unit,
+    isIgnoringBatteryOptimizations: Boolean = false,
+    onToggleCarGatewayMode: (Boolean) -> Unit = {},
+    onRequestIgnoreBatteryOptimizations: () -> Unit = {},
     onSendNow: () -> Unit,
     onOpenQrPairing: () -> Unit,
     onClearWebCache: () -> Unit,
@@ -358,6 +362,14 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // Car Gateway Mode (24/7 In-Car Phone Bridge — Galaxy S8 Android 9+)
+        CarGatewayModeCard(
+            isCarGatewayMode = config.isCarGatewayMode,
+            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+            onToggleCarGatewayMode = onToggleCarGatewayMode,
+            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
+        )
 
         // Trusted Devices Card (/teslamedia/{userKey}/devices/{deviceId})
         Surface(

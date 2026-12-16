@@ -57,6 +57,7 @@ import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.server.AccountVehicleRecord
 import com.teslakey.companion.server.QrAccountVehiclesResult
 import com.teslakey.companion.ui.components.AccountQrLinkDialog
+import com.teslakey.companion.ui.components.CarGatewayModeCard
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.VinScannerDialog
 import com.teslakey.companion.ui.theme.AmberWarning
@@ -110,7 +111,11 @@ fun ConnectionScreen(
     onFetchCurrentAccountVehicles: suspend () -> QrAccountVehiclesResult = {
         QrAccountVehiclesResult.Error("Unavailable")
     },
-    onSelectAccountVehicleAndConnect: (allVehicles: List<AccountVehicleRecord>, selected: AccountVehicleRecord) -> Unit = { _, _ -> }
+    onSelectAccountVehicleAndConnect: (allVehicles: List<AccountVehicleRecord>, selected: AccountVehicleRecord) -> Unit = { _, _ -> },
+    isCarGatewayMode: Boolean = false,
+    isIgnoringBatteryOptimizations: Boolean = false,
+    onToggleCarGatewayMode: (Boolean) -> Unit = {},
+    onRequestIgnoreBatteryOptimizations: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showVinScanner by rememberSaveable { mutableStateOf(false) }
@@ -250,6 +255,13 @@ fun ConnectionScreen(
                 }
             }
         }
+
+        CarGatewayModeCard(
+            isCarGatewayMode = isCarGatewayMode,
+            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+            onToggleCarGatewayMode = onToggleCarGatewayMode,
+            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
+        )
 
         // Remembered / Active Vehicle Recovery Card — ALWAYS enabled even if a BLE job is busy
         val hasSavedBleCar = !rememberedBleAddress.isNullOrBlank() ||

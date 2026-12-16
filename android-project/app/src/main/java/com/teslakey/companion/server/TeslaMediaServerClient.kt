@@ -60,6 +60,7 @@ data class VehicleLocationRecord(
     val lng: Double,
     val heading: Double? = null,
     val accuracy: Double? = null,
+    val speedKmh: Double? = null,
     val updatedAt: Long = 0L,
     val source: String = "cloud"
 )
@@ -70,7 +71,14 @@ private data class RtdbVehicleLocationBody(
     val lng: Double,
     val heading: Int = 0,
     val accuracy: Int = 0,
+    val speedKmh: Double = 0.0,
     val updatedAt: Long
+)
+
+data class TelemetryRequestRecord(
+    val requestedAt: Long,
+    val vin: String = "",
+    val reason: String = ""
 )
 
 @Serializable
@@ -428,10 +436,67 @@ class TeslaMediaServerClient(
                 lng = location.lng,
                 heading = location.heading?.let { kotlin.math.round(it).toInt().mod(360) } ?: 0,
                 accuracy = location.accuracy?.let { kotlin.math.round(it).toInt().coerceAtLeast(1) } ?: 10,
+                speedKmh = location.speedKmh?.takeIf { it.isFinite() && it >= 0.0 }?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: 0.0,
                 updatedAt = location.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
             )
         )
         putJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/location", body)
+    }
+
+    /**
+     * Uploads Car Gateway GPS coordinates (lat, lng, heading, speedKmh, accuracy, updatedAt)
+     * to BOTH `/teslamedia/{userKey}/vehicles/{VIN}/location` and `/teslamedia/{userKey}/location`.
+     */
+    suspend fun uploadGatewayLocation(
+        userKey: String,
+        vin: String,
+        location: VehicleLocationRecord
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey for gateway location upload")
+        }
+        if (!isValidCoordinates(location.lat, location.lng)) {
+            return@withContext RtdbWriteResult.Error("Blocked invalid GPS coordinates")
+        }
+        val body = json.encodeToString(
+            RtdbVehicleLocationBody.serializer(),
+            RtdbVehicleLocationBody(
+                lat = location.lat,
+                lng = location.lng,
+                heading = location.heading?.let { kotlin.math.round(it).toInt().mod(360) } ?: 0,
+                accuracy = location.accuracy?.let { kotlin.math.round(it).toInt().coerceAtLeast(1) } ?: 10,
+                speedKmh = location.speedKmh?.takeIf { it.isFinite() && it >= 0.0 }?.let { kotlin.math.round(it * 10.0) / 10.0 } ?: 0.0,
+                updatedAt = location.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        )
+        val rootResult = putJson("${encodeSegment(cleanKey)}/location", body)
+        val vehicleResult = if (SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            putJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/location", body)
+        } else {
+            RtdbWriteResult.Success
+        }
+        when {
+            vehicleResult is RtdbWriteResult.Error -> vehicleResult
+            rootResult is RtdbWriteResult.Error -> rootResult
+            else -> RtdbWriteResult.Success
+        }
+    }
+
+    suspend fun fetchTelemetryRequest(userKey: String): TelemetryRequestRecord? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null
+        val raw = getRaw("${encodeSegment(cleanKey)}/telemetryRequest")
+        parseTelemetryRequestJson(raw)
+    }
+
+    suspend fun deleteTelemetryRequest(userKey: String): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey for telemetryRequest delete")
+        }
+        deletePath("${encodeSegment(cleanKey)}/telemetryRequest")
     }
 
     /**
@@ -784,6 +849,7 @@ class TeslaMediaServerClient(
 
             val heading = obj["heading"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() }
             val accuracy = obj["accuracy"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 }
+            val speedKmh = obj["speedKmh"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it >= 0.0 }
             val updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull
                 ?: obj["timestamp"]?.jsonPrimitive?.longOrNull
                 ?: 0L
@@ -796,8 +862,36 @@ class TeslaMediaServerClient(
                 lng = lng,
                 heading = heading,
                 accuracy = accuracy,
+                speedKmh = speedKmh,
                 updatedAt = updatedAt,
                 source = source
+            )
+        }
+
+        fun parseTelemetryRequestJson(rawJson: String?): TelemetryRequestRecord? {
+            if (rawJson.isNullOrBlank()) return null
+            val trimmed = rawJson.trim()
+            if (trimmed == "null" || trimmed == "false") return null
+            // Support direct epoch timestamp number written to /telemetryRequest
+            trimmed.toLongOrNull()?.let { ts ->
+                return if (ts > 0L) TelemetryRequestRecord(requestedAt = ts) else null
+            }
+            if (trimmed == "true") {
+                return TelemetryRequestRecord(requestedAt = System.currentTimeMillis())
+            }
+            val obj = runCatching { parserJson.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+                ?: return null
+            val requestedAt = obj["requestedAt"]?.jsonPrimitive?.longOrNull
+                ?: obj["timestamp"]?.jsonPrimitive?.longOrNull
+                ?: obj["createdAt"]?.jsonPrimitive?.longOrNull
+                ?: 0L
+            val vin = obj["vin"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val reason = obj["reason"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (requestedAt <= 0L && vin.isEmpty() && reason.isEmpty()) return null
+            return TelemetryRequestRecord(
+                requestedAt = requestedAt,
+                vin = vin,
+                reason = reason
             )
         }
 
@@ -861,6 +955,7 @@ class TeslaMediaServerClient(
                 args = mapOf("STATE" to if (isSentryOn) "off" else "on")
             )
             "wake" -> ResolvedRemoteBleCommand("wake")
+            "refresh_telemetry", "telemetry", "refresh" -> ResolvedRemoteBleCommand("refresh_telemetry")
             "flash_lights" -> ResolvedRemoteBleCommand("flash-lights")
             "honk" -> ResolvedRemoteBleCommand("honk")
             "remote_start", "drive", "start" -> ResolvedRemoteBleCommand("drive")

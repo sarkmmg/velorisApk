@@ -36,6 +36,7 @@ import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
 import com.teslakey.companion.server.AccountVehicleRecord
+import com.teslakey.companion.server.CarGatewayManager
 import com.teslakey.companion.server.PairInputResult
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
@@ -68,6 +69,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var prefsRepository: SecurePrefsRepository
     private lateinit var bleEngine: TeslaBleEngine
     private lateinit var uploader: TeslaMediaUploader
+    private lateinit var carGatewayManager: CarGatewayManager
     private lateinit var appUpdater: AppUpdater
     private var updateDownloadJob: Job? = null
 
@@ -81,6 +83,7 @@ class MainActivity : FragmentActivity() {
     private var hasCameraPermission by mutableStateOf(false)
     private var isBluetoothEnabled by mutableStateOf(false)
     private var isLocationRequiredAndOff by mutableStateOf(false)
+    private var isIgnoringBatteryOptimizations by mutableStateOf(false)
     private var isAsleep by mutableStateOf(false)
     private var isSyncing by mutableStateOf(false)
     private var telemetryError by mutableStateOf<String?>(null)
@@ -138,6 +141,14 @@ class MainActivity : FragmentActivity() {
         isBluetoothEnabled = bleEngine.isBluetoothEnabled()
     }
 
+    private val gatewayLocationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refreshSystemFlags()
+        carGatewayManager.syncWithConfig()
+        syncBackgroundServiceState()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -151,6 +162,7 @@ class MainActivity : FragmentActivity() {
         prefsRepository = container.prefsRepository
         bleEngine = container.bleEngine
         uploader = container.uploader
+        carGatewayManager = container.carGatewayManager
         appUpdater = container.appUpdater
 
         bridgeConfig = prefsRepository.loadBridgeConfig()
@@ -164,9 +176,11 @@ class MainActivity : FragmentActivity() {
             }
         }
         bleEngine.setActiveTarget(bridgeConfig.vin, bridgeConfig.bleVehicleKey)
+        bleEngine.setCarGatewayMode(bridgeConfig.isCarGatewayMode)
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
         bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
         bleEngine.setBleEnabled(bridgeConfig.bleEnabled)
+        carGatewayManager.syncWithConfig()
         refreshSystemFlags()
         syncBackgroundServiceState()
         initializeOnboardingQueue()
@@ -619,6 +633,27 @@ class MainActivity : FragmentActivity() {
                         bleEngine.setPassiveProximityEnabled(enabled)
                         syncBackgroundServiceState()
                     },
+                    isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                    onToggleCarGatewayMode = { enabled ->
+                        bridgeConfig = bridgeConfig.copy(isCarGatewayMode = enabled)
+                        prefsRepository.setCarGatewayMode(enabled)
+                        bleEngine.setCarGatewayMode(enabled)
+                        carGatewayManager.syncWithConfig()
+                        if (enabled && !CarGatewayManager.hasLocationPermission(this)) {
+                            runCatching {
+                                gatewayLocationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                )
+                            }
+                        }
+                        syncBackgroundServiceState()
+                    },
+                    onRequestIgnoreBatteryOptimizations = {
+                        requestIgnoreBatteryOptimizations()
+                    },
                     onSyncTelemetryNow = { wake -> syncTelemetryOnce(wake) },
                     onLinkByQrOrCode = { rawInput ->
                         val res = uploader.linkByQrOrSixDigitCode(rawInput)
@@ -666,6 +701,7 @@ class MainActivity : FragmentActivity() {
 
                         val vinInfo = VinUtils.parseVinInfo(bridgeConfig.vin)
                         if (
+                            !bridgeConfig.isCarGatewayMode &&
                             bridgeConfig.bleEnabled &&
                             hasPermissions &&
                             isBluetoothEnabled &&
@@ -709,12 +745,14 @@ class MainActivity : FragmentActivity() {
                         bridgeConfig = prefsRepository.loadBridgeConfig()
                         webShellUrl = bridgeConfig.serverBaseUrl
                         bleEngine.setActiveVin(bridgeConfig.vin)
+                        bleEngine.setCarGatewayMode(bridgeConfig.isCarGatewayMode)
                         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
                         bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
                         uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         uploader.syncAccountAndSettings(currentLanguage)
                         uploader.syncActiveVehicleSettings()
+                        carGatewayManager.syncWithConfig()
                         S3xyDriveWidgetProvider.requestUpdateAll(this)
                         syncBackgroundServiceState()
                     },
@@ -731,6 +769,8 @@ class MainActivity : FragmentActivity() {
                         activeDestination = TeslaKeyDestination.CONNECTION
                     },
                     onResetAll = {
+                        carGatewayManager.stop()
+                        bleEngine.setCarGatewayMode(false)
                         bleEngine.resetKeyAndClearSessions()
                         uploader.setLiveBleTelemetryReady(false)
                         runCatching { stopService(Intent(this, TeslaBleForegroundService::class.java)) }
@@ -752,15 +792,22 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         refreshSystemFlags()
         uploader.refreshFromPrefs()
+        bleEngine.setCarGatewayMode(bridgeConfig.isCarGatewayMode)
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
         bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
+        carGatewayManager.syncWithConfig()
         syncBackgroundServiceState()
         val activeStep = onboardingQueue.getOrNull(onboardingIndex)
         if (!bridgeConfig.onboardingCompleted && activeStep != null && isStepSatisfied(activeStep)) {
             onboardingStepDenied = false
             advanceOnboardingStep()
         }
-        if (bridgeConfig.bleEnabled && hasPermissions && isBluetoothEnabled && bridgeConfig.effectiveBleKey.isNotBlank()) {
+        if (!bridgeConfig.isCarGatewayMode &&
+            bridgeConfig.bleEnabled &&
+            hasPermissions &&
+            isBluetoothEnabled &&
+            bridgeConfig.effectiveBleKey.isNotBlank()
+        ) {
             lifecycleScope.launch {
                 bleEngine.pollSilentlyIfConnected()
                 uploader.flushIfPending()
@@ -784,6 +831,23 @@ class MainActivity : FragmentActivity() {
         hasCameraPermission = BlePermissions.hasCamera(this)
         isBluetoothEnabled = bleEngine.isBluetoothEnabled()
         isLocationRequiredAndOff = BlePermissions.isLocationRequiredForBle() && !BlePermissions.isLocationOn(this)
+        isIgnoringBatteryOptimizations = BlePermissions.isIgnoringBatteryOptimizations(this)
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        val directIntent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName")
+        )
+        runCatching {
+            batteryOptimizationLauncher.launch(directIntent)
+        }.onFailure {
+            runCatching {
+                batteryOptimizationLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }.onFailure {
+                openAppSettings()
+            }
+        }
     }
 
     private fun initializeOnboardingQueue() {
@@ -1019,11 +1083,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun syncBackgroundServiceState() {
-        val shouldRun = hasPermissions &&
+        val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode) &&
             TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = bridgeConfig.bleEnabled,
                 passivePhoneKeyEnabled = bridgeConfig.passivePhoneKeyEnabled,
-                uploadTelemetryEnabled = bridgeConfig.uploadTelemetryEnabled
+                uploadTelemetryEnabled = bridgeConfig.uploadTelemetryEnabled,
+                isCarGatewayMode = bridgeConfig.isCarGatewayMode
             )
         if (shouldRun) {
             startConnectedDeviceServiceSafely()

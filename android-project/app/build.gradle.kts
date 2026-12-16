@@ -123,6 +123,7 @@ dependencies {
     implementation(libs.protobuf.javalite)
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
+    implementation(libs.play.services.location)
 
     testImplementation(libs.junit)
     testImplementation(libs.mockk)

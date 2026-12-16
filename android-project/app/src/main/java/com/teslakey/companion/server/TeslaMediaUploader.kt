@@ -490,6 +490,14 @@ class TeslaMediaUploader(
         }
     }
 
+    fun publishGatewayLocationLocal(location: VehicleLocationRecord) {
+        if (!TeslaMediaServerClient.isValidCoordinates(location.lat, location.lng)) return
+        val cfg = prefs.loadBridgeConfig()
+        val scopeKey = "${cfg.userKey}|${SecurePrefsRepository.sanitizeVinKey(cfg.vin)}"
+        lastLocationScopeKey = scopeKey
+        _vehicleLocation.value = location
+    }
+
     /**
      * Fetches the latest vehicle GPS coordinates from Firebase RTDB:
      * primary /teslamedia/{userKey}/vehicles/{VIN}/location, fallback /teslamedia/{userKey}/location.

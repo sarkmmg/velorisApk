@@ -42,12 +42,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+
+data class OnDemandGatewayResult(
+    val success: Boolean,
+    val telemetry: VehicleTelemetryPayload? = null,
+    val errorMessage: String? = null
+)
 
 enum class CommandDomainTag {
     GENERAL,
@@ -98,6 +106,8 @@ class TeslaBleEngine(private val context: Context) {
     private var reconnectJob: Job? = null
     private var backgroundIdleDisconnectJob: Job? = null
     private var proximityMonitorJob: Job? = null
+    private var gatewayDisconnectJob: Job? = null
+    private val gatewayBleMutex = Mutex()
     private val lockSoundPlayer = LockSoundPlayer(context)
     private val proximityEngine = ProximityPhoneKeyEngine()
     private var activeVin: String = ""
@@ -216,6 +226,12 @@ class TeslaBleEngine(private val context: Context) {
     private val _bleEnabled = MutableStateFlow(true)
     val bleEnabled: StateFlow<Boolean> = _bleEnabled.asStateFlow()
 
+    private val _isCarGatewayMode = MutableStateFlow(false)
+    val isCarGatewayMode: StateFlow<Boolean> = _isCarGatewayMode.asStateFlow()
+
+    @Volatile
+    private var carGatewayModeEnabled: Boolean = false
+
     @Volatile
     private var passiveProximityEnabled: Boolean = true
 
@@ -223,7 +239,58 @@ class TeslaBleEngine(private val context: Context) {
     private var backgroundTelemetrySyncEnabled: Boolean = true
 
     private fun isBackgroundKeepAliveActive(): Boolean =
-        shouldKeepBleAliveInBackground(passiveProximityEnabled, backgroundTelemetrySyncEnabled)
+        shouldKeepBleAliveInBackground(
+            passiveProximityEnabled = passiveProximityEnabled,
+            backgroundTelemetrySyncEnabled = backgroundTelemetrySyncEnabled,
+            isCarGatewayMode = carGatewayModeEnabled
+        )
+
+    /**
+     * Enables or disables Car Gateway Mode (On-Demand BLE).
+     * When enabled, any persistent BLE connection and Passive Phone Key monitoring are
+     * immediately torn down so Tesla Walk-Away Door Lock stays 100% protected while parked.
+     */
+    fun setCarGatewayMode(enabled: Boolean) {
+        val changed = carGatewayModeEnabled != enabled
+        carGatewayModeEnabled = enabled
+        _isCarGatewayMode.value = enabled
+        if (enabled) {
+            stopScan()
+            stopProximityMonitor()
+            proximityEngine.reset()
+            reconnectJob?.cancel()
+            reconnectJob = null
+            backgroundIdleDisconnectJob?.cancel()
+            backgroundIdleDisconnectJob = null
+            confirmWatchdogJob?.cancel()
+            confirmWatchdogJob = null
+            gatewayDisconnectJob?.cancel()
+            gatewayDisconnectJob = null
+            synchronized(controllerLock) {
+                controller?.disconnect()
+            }
+            _isConnecting.value = false
+            _isPairing.value = false
+            _connectionState.value = BleConnectionState.DISCONNECTED
+            _sessionReady.value = false
+            _proximityStatus.value = "Car Gateway · On-Demand BLE"
+        } else if (changed) {
+            gatewayDisconnectJob?.cancel()
+            gatewayDisconnectJob = null
+            _proximityStatus.value = null
+            if (_bleEnabled.value && !manualDisconnectRequested) {
+                if (passiveProximityEnabled) {
+                    ensureProximityMonitorRunning()
+                }
+                if (isAppInForeground || isBackgroundKeepAliveActive()) {
+                    val targetKey = effectiveBleKey()
+                    if (targetKey.isNotBlank() && _connectionState.value == BleConnectionState.DISCONNECTED) {
+                        scheduleAutoReconnect("Car Gateway Mode disabled")
+                    }
+                }
+            }
+        }
+    }
 
     fun setOnTelemetryUpdatedListener(listener: (VehicleTelemetryPayload) -> Unit) {
         onTelemetryUpdatedListener = listener
@@ -288,7 +355,7 @@ class TeslaBleEngine(private val context: Context) {
         isAppInForeground = true
         backgroundIdleDisconnectJob?.cancel()
         backgroundIdleDisconnectJob = null
-        if (!_bleEnabled.value || manualDisconnectRequested) return
+        if (!_bleEnabled.value || manualDisconnectRequested || carGatewayModeEnabled) return
         val targetKey = effectiveBleKey()
         if (_connectionState.value == BleConnectionState.DISCONNECTED && targetKey.isNotBlank()) {
             autoConnectAttempted = false
@@ -338,11 +405,11 @@ class TeslaBleEngine(private val context: Context) {
      * Passive Phone Key and BLE are enabled (both in foreground and from TeslaBleForegroundService).
      */
     fun ensureProximityMonitorRunning() {
-        if (!passiveProximityEnabled || !_bleEnabled.value || manualDisconnectRequested) return
+        if (carGatewayModeEnabled || !passiveProximityEnabled || !_bleEnabled.value || manualDisconnectRequested) return
         if (proximityMonitorJob?.isActive == true) return
         proximityMonitorJob = scope.launch {
             var tick = 0
-            while (passiveProximityEnabled && _bleEnabled.value && !manualDisconnectRequested) {
+            while (!carGatewayModeEnabled && passiveProximityEnabled && _bleEnabled.value && !manualDisconnectRequested) {
                 delay(PROXIMITY_POLL_INTERVAL_MS)
                 if (!passiveProximityEnabled || !_bleEnabled.value || manualDisconnectRequested) break
                 val targetKey = effectiveBleKey()
@@ -859,7 +926,7 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     fun autoConnectIfRemembered(vinOrBleKey: String) {
-        if (!_bleEnabled.value || autoConnectAttempted) return
+        if (!_bleEnabled.value || autoConnectAttempted || carGatewayModeEnabled) return
         val normalized = vinOrBleKey.trim()
         val key = when {
             VinUtils.isValidVin(normalized.uppercase(Locale.US)) -> normalized.uppercase(Locale.US)
@@ -1155,7 +1222,7 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     private fun scheduleAutoReconnect(reason: String) {
-        if (!_bleEnabled.value || manualDisconnectRequested) return
+        if (!_bleEnabled.value || manualDisconnectRequested || carGatewayModeEnabled) return
         if (!isAppInForeground && !isBackgroundKeepAliveActive()) return
         val targetKey = effectiveBleKey()
         if (targetKey.isBlank()) return
@@ -1448,7 +1515,7 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     suspend fun pollSilentlyIfConnected() {
-        if (!_bleEnabled.value || manualDisconnectRequested) return
+        if (!_bleEnabled.value || manualDisconnectRequested || carGatewayModeEnabled) return
         if (!isAppInForeground && !isBackgroundKeepAliveActive()) return
         val targetKey = effectiveBleKey()
         if (targetKey.isBlank()) return
@@ -1574,6 +1641,171 @@ class TeslaBleEngine(private val context: Context) {
             ctrl.refresh(categories, wake = false, background = true)
         }
         return _bleTelemetry.value?.takeIf { _hasLiveBleTelemetry.value }
+    }
+
+    /**
+     * Executes an On-Demand Car Gateway BLE burst:
+     * 1. Connects BLE immediately on demand (bypassing persistent idle connection).
+     * 2. Optionally reads live body state and executes a remote command (or telemetry refresh).
+     * 3. Reads full live vehicle telemetry (battery, rangeKm, insideTemp, outsideTemp,
+     *    locked, sentry, tires, charging, gear, location).
+     * 4. Schedules guaranteed GATT disconnect (`gatt.disconnect()` / `close()`) after [disconnectDelayMs]
+     *    (default 5 seconds) so Tesla Walk-Away Lock stays completely protected.
+     */
+    suspend fun runOnDemandGatewaySession(
+        remoteCommand: String? = null,
+        wakeCar: Boolean = true,
+        disconnectDelayMs: Long = GATEWAY_DISCONNECT_DELAY_MS
+    ): OnDemandGatewayResult = gatewayBleMutex.withLock {
+        if (!_bleEnabled.value) {
+            return@withLock OnDemandGatewayResult(success = false, errorMessage = BLE_DISABLED_MESSAGE)
+        }
+        if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) {
+            return@withLock OnDemandGatewayResult(success = false, errorMessage = "Bluetooth permission or adapter unavailable")
+        }
+        val targetKey = effectiveBleKey()
+        if (targetKey.isBlank()) {
+            return@withLock OnDemandGatewayResult(success = false, errorMessage = "No vehicle VIN or BLE key configured")
+        }
+
+        gatewayDisconnectJob?.cancel()
+        gatewayDisconnectJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+        confirmWatchdogJob?.cancel()
+        confirmWatchdogJob = null
+
+        val ctrl = ensureController(targetKey)
+        var connectedHere = false
+        try {
+            if (_connectionState.value != BleConnectionState.CONNECTED) {
+                diagnosticsLog.info("Car Gateway: connecting on-demand BLE for ${remoteCommand ?: "telemetry_sync"}")
+                ctrl.disconnect()
+                delay(GATT_RESET_DELAY_MS)
+                val connOutcome = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) { ctrl.connect() }
+                if (connOutcome !is CommandOutcome.Success) {
+                    val err = (connOutcome as? CommandOutcome.Failure)?.message ?: "On-demand BLE connect timed out"
+                    ctrl.disconnect()
+                    _connectionState.value = BleConnectionState.DISCONNECTED
+                    _sessionReady.value = false
+                    return@withLock OnDemandGatewayResult(success = false, errorMessage = err)
+                }
+                connectedHere = true
+            }
+
+            if (!_sessionReady.value) {
+                val paired = withTimeoutOrNull(8_000L) { ctrl.checkPaired() }
+                if (paired == true) {
+                    _enrollmentState.value = EnrollmentState.ENROLLED
+                    _sessionReady.value = true
+                }
+            }
+
+            // Read live body state before resolving toggle commands so toggles reflect real vehicle state
+            val isToggleCommand = remoteCommand?.trim()?.lowercase(Locale.US)?.startsWith("toggle_") == true
+            if (isToggleCommand || remoteCommand == null || remoteCommand.equals("refresh_telemetry", ignoreCase = true)) {
+                runCatching { ctrl.refreshBodyState(background = true) }
+                if (isToggleCommand && VinUtils.isValidVin(activeVin)) {
+                    val preCats = when (remoteCommand?.trim()?.lowercase(Locale.US)) {
+                        "toggle_climate" -> listOf(StateCategory.CLIMATE)
+                        "toggle_sentry" -> listOf(StateCategory.CLOSURES)
+                        "toggle_charge_port" -> listOf(StateCategory.CHARGE)
+                        else -> emptyList()
+                    }
+                    if (preCats.isNotEmpty()) {
+                        runCatching { ctrl.refresh(preCats, wake = false, background = true) }
+                    }
+                }
+            }
+
+            var commandSucceeded = true
+            var commandError: String? = null
+            if (!remoteCommand.isNullOrBlank() &&
+                !remoteCommand.equals("refresh_telemetry", ignoreCase = true) &&
+                !remoteCommand.equals("telemetry", ignoreCase = true) &&
+                !remoteCommand.equals("refresh", ignoreCase = true)
+            ) {
+                val closure = _closureState.value
+                val telemetry = _bleTelemetry.value
+                val snap = rawControllerState.snapshot
+                val resolved = TeslaMediaServerClient.resolveRemoteBleCommand(
+                    remoteCommand = remoteCommand,
+                    isLocked = telemetry?.locked ?: snap.isLocked ?: closure.locked,
+                    isClimateOn = telemetry?.climateOn ?: snap.isClimateOn ?: false,
+                    isTrunkOpen = telemetry?.trunkOpen ?: snap.isTrunkOpen ?: closure.trunkOpen,
+                    isChargePortOpen = telemetry?.chargePortOpen ?: snap.isChargePortOpen ?: closure.chargePortOpen,
+                    isSentryOn = telemetry?.sentry ?: snap.isSentryOn ?: false
+                )
+                if (resolved == null) {
+                    commandSucceeded = false
+                    commandError = "Unknown remote command: $remoteCommand"
+                } else {
+                    val rawOutcome = ctrl.execute(resolved.commandId, resolved.args)
+                    val outcome = if (rawOutcome is CommandOutcome.Failure &&
+                        io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError(rawOutcome.message)
+                    ) {
+                        CommandOutcome.Success(io.github.teslablecontrol.protocol.vehicle.CommandResult.Done)
+                    } else {
+                        rawOutcome
+                    }
+                    if (outcome is CommandOutcome.Failure) {
+                        commandSucceeded = false
+                        commandError = outcome.message
+                    } else {
+                        delay(450L)
+                    }
+                }
+            }
+
+            // Read updated telemetry (battery, rangeKm, insideTemp, outsideTemp, locked, sentry, tires, charging, gear)
+            runCatching { ctrl.refreshBodyState(background = true) }
+            if (VinUtils.isValidVin(activeVin)) {
+                runCatching { ctrl.refresh(TELEMETRY_CATEGORIES, wake = wakeCar, background = true) }
+            }
+
+            val latestTelemetry = _bleTelemetry.value?.takeIf { _hasLiveBleTelemetry.value }
+            OnDemandGatewayResult(
+                success = commandSucceeded,
+                telemetry = latestTelemetry,
+                errorMessage = commandError
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            if (connectedHere) {
+                runCatching { ctrl.disconnect() }
+                _connectionState.value = BleConnectionState.DISCONNECTED
+                _sessionReady.value = false
+            }
+            OnDemandGatewayResult(success = false, errorMessage = e.message ?: "On-demand BLE session failed")
+        } finally {
+            if (carGatewayModeEnabled) {
+                scheduleGatewayDisconnect(disconnectDelayMs)
+            }
+        }
+    }
+
+    private fun scheduleGatewayDisconnect(delayMs: Long = GATEWAY_DISCONNECT_DELAY_MS) {
+        if (!carGatewayModeEnabled) return
+        gatewayDisconnectJob?.cancel()
+        gatewayDisconnectJob = scope.launch {
+            delay(delayMs.coerceAtLeast(0L))
+            if (!carGatewayModeEnabled) return@launch
+            gatewayBleMutex.withLock {
+                if (!carGatewayModeEnabled) return@withLock
+                diagnosticsLog.info("Car Gateway: closing BLE GATT after ${delayMs}ms (Walk-Away Lock protected)")
+                confirmWatchdogJob?.cancel()
+                confirmWatchdogJob = null
+                reconnectJob?.cancel()
+                reconnectJob = null
+                synchronized(controllerLock) {
+                    controller?.disconnect()
+                }
+                _isConnecting.value = false
+                _connectionState.value = BleConnectionState.DISCONNECTED
+                _sessionReady.value = false
+            }
+        }
     }
 
     fun resetKeyAndClearSessions() {
@@ -2175,9 +2407,12 @@ class TeslaBleEngine(private val context: Context) {
             StateCategory.CHARGE_SCHEDULE
         )
 
+        const val GATEWAY_DISCONNECT_DELAY_MS = 5_000L
+
         internal fun shouldKeepBleAliveInBackground(
             passiveProximityEnabled: Boolean,
-            backgroundTelemetrySyncEnabled: Boolean
-        ): Boolean = passiveProximityEnabled || backgroundTelemetrySyncEnabled
+            backgroundTelemetrySyncEnabled: Boolean,
+            isCarGatewayMode: Boolean = false
+        ): Boolean = !isCarGatewayMode && (passiveProximityEnabled || backgroundTelemetrySyncEnabled)
     }
 }

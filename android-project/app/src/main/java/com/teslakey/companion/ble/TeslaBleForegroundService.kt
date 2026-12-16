@@ -18,6 +18,7 @@ import com.teslakey.companion.MainActivity
 import com.teslakey.companion.R
 import com.teslakey.companion.TeslaMediaApplication
 import com.teslakey.companion.data.LocaleHelper
+import com.teslakey.companion.server.CarGatewayManager
 import com.teslakey.companion.widget.S3xyDriveWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,13 +48,17 @@ class TeslaBleForegroundService : Service() {
         super.onCreate()
         createNotificationChannel()
         val notification = buildNotification()
+        val container = (applicationContext as? TeslaMediaApplication)?.container
+        val cfg = container?.prefsRepository?.loadBridgeConfig()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
+                val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                val serviceType = if (cfg?.isCarGatewayMode == true && CarGatewayManager.hasLocationPermission(this)) {
+                    baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                } else {
+                    baseType
+                }
+                startForeground(NOTIFICATION_ID, notification, serviceType)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -63,10 +68,12 @@ class TeslaBleForegroundService : Service() {
         }
 
         registerScreenOnReceiver()
-        val container = (applicationContext as? TeslaMediaApplication)?.container
         container?.remoteCommandPoller?.start()
         container?.youtubeStreamResolver?.start()
-        container?.bleEngine?.ensureProximityMonitorRunning()
+        container?.carGatewayManager?.syncWithConfig()
+        if (cfg?.isCarGatewayMode != true) {
+            container?.bleEngine?.ensureProximityMonitorRunning()
+        }
         startBackgroundPollLoop()
     }
 
@@ -76,9 +83,13 @@ class TeslaBleForegroundService : Service() {
             return START_NOT_STICKY
         }
         val container = (applicationContext as? TeslaMediaApplication)?.container
+        val cfg = container?.prefsRepository?.loadBridgeConfig()
         container?.remoteCommandPoller?.start()
         container?.youtubeStreamResolver?.start()
-        container?.bleEngine?.ensureProximityMonitorRunning()
+        container?.carGatewayManager?.syncWithConfig()
+        if (cfg?.isCarGatewayMode != true) {
+            container?.bleEngine?.ensureProximityMonitorRunning()
+        }
         if (backgroundPollJob?.isActive != true) {
             startBackgroundPollLoop()
         }
@@ -131,15 +142,22 @@ class TeslaBleForegroundService : Service() {
     private suspend fun runSingleBackgroundSyncCycle() {
         val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
         val cfg = container.prefsRepository.loadBridgeConfig()
+        container.bleEngine.setCarGatewayMode(cfg.isCarGatewayMode)
         container.bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
         container.bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
+        // In Car Gateway Mode, NEVER maintain persistent BLE or proximity monitor (Walk-Away Lock safety!)
+        if (cfg.isCarGatewayMode) {
+            container.carGatewayManager.start()
+            return
+        }
         if (cfg.passivePhoneKeyEnabled && cfg.bleEnabled) {
             container.bleEngine.ensureProximityMonitorRunning()
         }
         if (!shouldRunBackgroundSync(
                 bleEnabled = container.bleEngine.bleEnabled.value && cfg.bleEnabled,
                 passivePhoneKeyEnabled = cfg.passivePhoneKeyEnabled,
-                uploadTelemetryEnabled = cfg.uploadTelemetryEnabled
+                uploadTelemetryEnabled = cfg.uploadTelemetryEnabled,
+                isCarGatewayMode = cfg.isCarGatewayMode
             )
         ) {
             return
@@ -168,12 +186,19 @@ class TeslaBleForegroundService : Service() {
 
     private fun createNotificationChannel() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // Remove the legacy channel so existing installs immediately pick up setShowBadge(false) and IMPORTANCE_MIN
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         val channel = NotificationChannel(
             CHANNEL_ID,
-            getString(R.string.service_notification_title),
-            NotificationManager.IMPORTANCE_LOW
+            getString(R.string.service_notification_channel_name),
+            NotificationManager.IMPORTANCE_MIN
         ).apply {
             description = getString(R.string.service_notification_text)
+            setShowBadge(false)
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
         manager.createNotificationChannel(channel)
     }
@@ -191,12 +216,21 @@ class TeslaBleForegroundService : Service() {
             .setContentText(getString(R.string.service_notification_text))
             .setSmallIcon(R.drawable.ic_teslamedia_notification)
             .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
+            .setNumber(0)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentIntent(pendingIntent)
             .build()
     }
 
     companion object {
-        private const val CHANNEL_ID = "teslamedia_connected_device"
+        private const val LEGACY_CHANNEL_ID = "teslamedia_connected_device"
+        private const val CHANNEL_ID = "teslamedia_connected_device_silent_v2"
         private const val NOTIFICATION_ID = 2110
         private const val INITIAL_POLL_DELAY_MS = 3_000L
         private const val BACKGROUND_POLL_INTERVAL_MS = 20_000L
@@ -207,7 +241,8 @@ class TeslaBleForegroundService : Service() {
         internal fun shouldRunBackgroundSync(
             bleEnabled: Boolean,
             passivePhoneKeyEnabled: Boolean,
-            uploadTelemetryEnabled: Boolean
-        ): Boolean = bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled)
+            uploadTelemetryEnabled: Boolean,
+            isCarGatewayMode: Boolean = false
+        ): Boolean = isCarGatewayMode || (bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled))
     }
 }

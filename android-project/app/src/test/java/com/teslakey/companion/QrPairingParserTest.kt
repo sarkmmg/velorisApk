@@ -621,4 +621,104 @@ class QrPairingParserTest {
         assertFalse(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError(""))
         assertFalse(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError(null))
     }
+
+    @Test
+    fun carGatewayProtectsWalkAwayLockAndThrottlesGpsAndTelemetryCorrectly() {
+        // 1. Walk-Away Lock safety: in Car Gateway Mode, BLE MUST NOT stay connected in background
+        assertFalse(
+            com.teslakey.companion.ble.TeslaBleEngine.shouldKeepBleAliveInBackground(
+                passiveProximityEnabled = true,
+                backgroundTelemetrySyncEnabled = true,
+                isCarGatewayMode = true
+            )
+        )
+        // Yet the foreground service MUST stay running to listen to Firebase commands & track GPS
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
+                bleEnabled = true,
+                passivePhoneKeyEnabled = false,
+                uploadTelemetryEnabled = false,
+                isCarGatewayMode = true
+            )
+        )
+
+        // 2. GPS upload rules: first point always uploads
+        val t0 = 1_734_280_000_000L
+        val origin = com.teslakey.companion.server.GatewayLocationPoint(
+            lat = 41.7151,
+            lng = 44.8271,
+            speedKmh = 0.0,
+            timestampMs = t0
+        )
+        assertTrue(com.teslakey.companion.server.CarGatewayManager.shouldUploadGatewayLocation(null, origin))
+
+        // Moving (> 5 km/h): throttled below 5s, uploaded at >= 5s
+        assertFalse(
+            com.teslakey.companion.server.CarGatewayManager.shouldUploadGatewayLocation(
+                origin,
+                origin.copy(speedKmh = 35.0, timestampMs = t0 + 4_999L)
+            )
+        )
+        assertTrue(
+            com.teslakey.companion.server.CarGatewayManager.shouldUploadGatewayLocation(
+                origin,
+                origin.copy(speedKmh = 35.0, timestampMs = t0 + 5_000L)
+            )
+        )
+
+        // Parked (<= 5 km/h): skipped if < 30m and < 10 min
+        assertFalse(
+            com.teslakey.companion.server.CarGatewayManager.shouldUploadGatewayLocation(
+                origin,
+                origin.copy(lat = 41.71515, lng = 44.8271, speedKmh = 1.0, timestampMs = t0 + 60_000L)
+            )
+        )
+        // Parked (> 30m displacement): uploads immediately (~55m north)
+        assertTrue(
+            com.teslakey.companion.server.CarGatewayManager.shouldUploadGatewayLocation(
+                origin,
+                origin.copy(lat = 41.7156, lng = 44.8271, speedKmh = 2.0, timestampMs = t0 + 10_000L)
+            )
+        )
+        // Parked (>= 10 min elapsed): uploads even without movement
+        assertTrue(
+            com.teslakey.companion.server.CarGatewayManager.shouldUploadGatewayLocation(
+                origin,
+                origin.copy(speedKmh = 0.0, timestampMs = t0 + 600_000L)
+            )
+        )
+
+        // 3. Periodic on-demand BLE telemetry intervals: 15m idle, 2m charging
+        assertEquals(900_000L, com.teslakey.companion.server.CarGatewayManager.periodicTelemetryIntervalMs(isCharging = false))
+        assertEquals(120_000L, com.teslakey.companion.server.CarGatewayManager.periodicTelemetryIntervalMs(isCharging = true))
+        assertTrue(com.teslakey.companion.server.CarGatewayManager.isPeriodicTelemetryDue(0L, t0, isCharging = false))
+        assertFalse(com.teslakey.companion.server.CarGatewayManager.isPeriodicTelemetryDue(t0, t0 + 899_999L, isCharging = false))
+        assertTrue(com.teslakey.companion.server.CarGatewayManager.isPeriodicTelemetryDue(t0, t0 + 900_000L, isCharging = false))
+        assertFalse(com.teslakey.companion.server.CarGatewayManager.isPeriodicTelemetryDue(t0, t0 + 119_999L, isCharging = true))
+        assertTrue(com.teslakey.companion.server.CarGatewayManager.isPeriodicTelemetryDue(t0, t0 + 120_000L, isCharging = true))
+
+        // 4. Telemetry request JSON parsing + freshness + refresh_telemetry command mapping
+        val reqObj = TeslaMediaServerClient.parseTelemetryRequestJson(
+            """{"requestedAt":1734280000000,"vin":"7SAYGDEE5PF123456","reason":"manual"}"""
+        )
+        assertNotNull(reqObj)
+        assertEquals(1_734_280_000_000L, reqObj!!.requestedAt)
+        assertEquals("7SAYGDEE5PF123456", reqObj.vin)
+        assertTrue(com.teslakey.companion.server.CarGatewayManager.isTelemetryRequestFresh(reqObj.requestedAt, t0 + 30_000L))
+        assertFalse(com.teslakey.companion.server.CarGatewayManager.isTelemetryRequestFresh(reqObj.requestedAt, t0 + 65_000L))
+
+        val reqTs = TeslaMediaServerClient.parseTelemetryRequestJson("1734280000000")
+        assertNotNull(reqTs)
+        assertEquals(1_734_280_000_000L, reqTs!!.requestedAt)
+        assertNull(TeslaMediaServerClient.parseTelemetryRequestJson("null"))
+
+        val refreshResolved = TeslaMediaServerClient.resolveRemoteBleCommand(
+            remoteCommand = "refresh_telemetry",
+            isLocked = true,
+            isClimateOn = false,
+            isTrunkOpen = false,
+            isChargePortOpen = false
+        )
+        assertEquals("refresh_telemetry", refreshResolved?.commandId)
+    }
 }

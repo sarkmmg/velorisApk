@@ -234,6 +234,9 @@ fun TeslaKeyApp(
     onWakeVehicle: () -> Unit,
     onExecuteBleCommand: (String, Map<String, String>) -> Unit,
     onTogglePassivePhoneKey: (Boolean) -> Unit,
+    isIgnoringBatteryOptimizations: Boolean = false,
+    onToggleCarGatewayMode: (Boolean) -> Unit = {},
+    onRequestIgnoreBatteryOptimizations: () -> Unit = {},
     onSyncTelemetryNow: (Boolean) -> Unit,
     onLinkByQrOrCode: suspend (String) -> PairLinkResult,
     onLinkQrAndFetchVehicles: suspend (String) -> QrAccountVehiclesResult = {
@@ -1095,7 +1098,11 @@ fun TeslaKeyApp(
                                 accountUserKey = config.userKey,
                                 onLinkQrAndFetchVehicles = onLinkQrAndFetchVehicles,
                                 onFetchCurrentAccountVehicles = onFetchCurrentAccountVehicles,
-                                onSelectAccountVehicleAndConnect = onSelectAccountVehicleAndConnect
+                                onSelectAccountVehicleAndConnect = onSelectAccountVehicleAndConnect,
+                                isCarGatewayMode = config.isCarGatewayMode,
+                                isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                                onToggleCarGatewayMode = onToggleCarGatewayMode,
+                                onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
                             )
                             TeslaKeyDestination.SETTINGS -> SettingsScreen(
                                 config = config,
@@ -1114,6 +1121,9 @@ fun TeslaKeyApp(
                                 onDisconnectTrustedDevice = onDisconnectTrustedDevice,
                                 onAdminWriteGlobalTheme = onAdminWriteGlobalTheme,
                                 onToggleUploadTelemetry = onToggleUploadTelemetry,
+                                isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                                onToggleCarGatewayMode = onToggleCarGatewayMode,
+                                onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
                                 onSendNow = onSendNow,
                                 onOpenQrPairing = { onSelectDestination(TeslaKeyDestination.QR_PAIR) },
                                 onClearWebCache = onClearWebCache,

@@ -11,13 +11,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Continuously polls `/teslamedia/{userKey}/vehicles/{VIN}/commands.json` every 2 seconds
- * (including from ForegroundService even while BLE is temporarily idle/disconnected).
- * - Deletes any stale (>60s) or legacy (`executed`/`sent`) command entries immediately.
- * - Executes fresh (`<= 60s`) `pending` commands from remote browsers over BLE.
- * - Immediately DELETEs executed commands and re-reads updated BLE telemetry to PATCH Firebase
- *   within 1-2 seconds.
- * - On BLE failure, PATCHes `{ status: "error", error: "..." }` (auto-deleted after 60s).
+ * Continuously polls `/teslamedia/{userKey}/vehicles/{VIN}/commands.json` and
+ * `/teslamedia/{userKey}/telemetryRequest.json` every 2 seconds (including from
+ * ForegroundService even while BLE is disconnected in Car Gateway Mode).
+ *
+ * - Normal mode: executes fresh (`<= 60s`) pending commands over BLE, deletes them,
+ *   and PATCHes updated telemetry to Firebase.
+ * - Car Gateway Mode (`isCarGatewayMode = true`): connects BLE on-demand, executes the
+ *   command (or `refresh_telemetry` / `telemetryRequest`), reads full telemetry, writes
+ *   to Firebase, deletes the handled command/request, and automatically disconnects BLE
+ *   GATT after 5 seconds so Tesla Walk-Away Door Lock stays protected.
  */
 class RemoteCommandPoller(
     private val prefs: SecurePrefsRepository,
@@ -28,6 +31,7 @@ class RemoteCommandPoller(
 ) {
     private var pollJob: Job? = null
     private val processedCommandIds = LinkedHashSet<String>()
+    private var lastHandledTelemetryRequestAt: Long = 0L
 
     fun start() {
         if (pollJob?.isActive == true) return
@@ -56,6 +60,23 @@ class RemoteCommandPoller(
         if (userKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) return
 
         val now = System.currentTimeMillis()
+        val isGatewayMode = cfg.isCarGatewayMode
+
+        // 1. Check /teslamedia/{userKey}/telemetryRequest.json
+        val telReq = serverClient.fetchTelemetryRequest(userKey)
+        if (telReq != null) {
+            val isFresh = CarGatewayManager.isTelemetryRequestFresh(telReq.requestedAt, now)
+            val matchesVin = telReq.vin.isBlank() || telReq.vin.equals(cleanVin, ignoreCase = true)
+            if (!isFresh) {
+                serverClient.deleteTelemetryRequest(userKey)
+            } else if (matchesVin && telReq.requestedAt != lastHandledTelemetryRequestAt) {
+                lastHandledTelemetryRequestAt = telReq.requestedAt
+                serverClient.deleteTelemetryRequest(userKey)
+                handleTelemetryRequest(userKey, cleanVin, isGatewayMode)
+            }
+        }
+
+        // 2. Check /teslamedia/{userKey}/vehicles/{VIN}/commands.json
         val parsed = serverClient.fetchVehicleCommands(
             userKey = userKey,
             vin = cleanVin,
@@ -71,6 +92,29 @@ class RemoteCommandPoller(
 
         for (cmd in parsed.pendingFresh) {
             if (!markSeenIfNew(cmd.id)) continue
+
+            if (!bleEngine.bleEnabled.value) {
+                serverClient.markVehicleCommandError(
+                    userKey = userKey,
+                    vin = cleanVin,
+                    commandId = cmd.id,
+                    errorMessage = "BLE is turned off in S3XY Drive",
+                    updatedAt = System.currentTimeMillis()
+                )
+                continue
+            }
+
+            if (isGatewayMode) {
+                handleGatewayCommand(userKey, cleanVin, cmd)
+                continue
+            }
+
+            // Standard persistent-BLE mode
+            if (cmd.command.trim().equals("refresh_telemetry", ignoreCase = true)) {
+                serverClient.deleteVehicleCommand(userKey, cleanVin, cmd.id)
+                handleTelemetryRequest(userKey, cleanVin, isGatewayMode = false)
+                continue
+            }
 
             val closure = bleEngine.closureState.value
             val telemetry = bleEngine.bleTelemetry.value
@@ -94,26 +138,12 @@ class RemoteCommandPoller(
                 continue
             }
 
-            if (!bleEngine.bleEnabled.value) {
-                serverClient.markVehicleCommandError(
-                    userKey = userKey,
-                    vin = cleanVin,
-                    commandId = cmd.id,
-                    errorMessage = "BLE is turned off in S3XY Drive",
-                    updatedAt = System.currentTimeMillis()
-                )
-                continue
-            }
-
             bleEngine.diagnosticsLog.info(
                 "Executing remote browser command ${cmd.id} (${cmd.command} -> BLE ${resolved.commandId} ${resolved.args})"
             )
             val executed = bleEngine.executeCommandAwait(resolved.commandId, resolved.args)
             if (executed) {
-                // 1. Delete command node immediately so /commands stays clean
                 serverClient.deleteVehicleCommand(userKey, cleanVin, cmd.id)
-
-                // 2. Immediately re-read updated BLE state and PATCH /vehicles/{VIN}/telemetry
                 val freshPayload = bleEngine.refreshAfterRemoteCommand(resolved.commandId)
                 if (freshPayload != null) {
                     uploader.submitSnapshot(freshPayload, immediate = true, fromLiveBle = true)
@@ -128,6 +158,60 @@ class RemoteCommandPoller(
                     errorMessage = errorReason,
                     updatedAt = System.currentTimeMillis()
                 )
+            }
+        }
+    }
+
+    private suspend fun handleGatewayCommand(
+        userKey: String,
+        vin: String,
+        cmd: PendingVehicleCommand
+    ) {
+        bleEngine.diagnosticsLog.info("Car Gateway: executing on-demand command ${cmd.id} (${cmd.command})")
+        val result = bleEngine.runOnDemandGatewaySession(
+            remoteCommand = cmd.command,
+            wakeCar = true,
+            disconnectDelayMs = TeslaBleEngine.GATEWAY_DISCONNECT_DELAY_MS
+        )
+        if (result.telemetry != null) {
+            uploader.submitSnapshot(result.telemetry, immediate = true, fromLiveBle = true)
+            serverClient.uploadVehicleTelemetry(userKey, vin, result.telemetry)
+        }
+        if (result.success) {
+            serverClient.deleteVehicleCommand(userKey, vin, cmd.id)
+        } else {
+            serverClient.markVehicleCommandError(
+                userKey = userKey,
+                vin = vin,
+                commandId = cmd.id,
+                errorMessage = result.errorMessage ?: "On-demand BLE command failed",
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+    }
+
+    private suspend fun handleTelemetryRequest(
+        userKey: String,
+        vin: String,
+        isGatewayMode: Boolean
+    ) {
+        if (!bleEngine.bleEnabled.value) return
+        if (isGatewayMode) {
+            val result = bleEngine.runOnDemandGatewaySession(
+                remoteCommand = "refresh_telemetry",
+                wakeCar = true,
+                disconnectDelayMs = TeslaBleEngine.GATEWAY_DISCONNECT_DELAY_MS
+            )
+            if (result.telemetry != null) {
+                uploader.submitSnapshot(result.telemetry, immediate = true, fromLiveBle = true)
+                serverClient.uploadVehicleTelemetry(userKey, vin, result.telemetry)
+            }
+        } else {
+            bleEngine.refreshTelemetryNow(wake = true)
+            val latest = bleEngine.bleTelemetry.value?.takeIf { bleEngine.hasLiveBleTelemetry.value }
+            if (latest != null) {
+                uploader.submitSnapshot(latest, immediate = true, fromLiveBle = true)
+                serverClient.uploadVehicleTelemetry(userKey, vin, latest)
             }
         }
     }
