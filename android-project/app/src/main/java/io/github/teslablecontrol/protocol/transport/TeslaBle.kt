@@ -30,11 +30,29 @@ object TeslaBle {
     /** Matches S<16 hex chars>C (Tesla VCSEC center beacon, 18 chars). */
     val CENTER_BEACON_REGEX = Regex("^S[0-9a-fA-F]{16}C$")
 
+    /** Unanchored regex for locating Tesla center beacon names inside raw ASCII scan records. */
+    val CENTER_BEACON_FIND_REGEX = Regex("S[0-9a-fA-F]{16}C")
+
     /** Matches S<16 hex chars><beacon role letter> (C=Center, R/L/F/P=pillars/front/rear) case-insensitively. */
     private val LOCAL_NAME = Regex("^S[0-9a-fA-F]{16}[A-Za-z]$")
 
     /** Newer Tesla firmware can also advertise "Tesla XXXXXX". */
     private val MODERN_LOCAL_NAME = Regex("^Tesla\\s+[A-Z0-9]{4,10}$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Little-endian 16-byte wire representation of Tesla's universal 128-bit BLE Service UUID
+     * (`00000211-b2d1-43f0-9b88-960cebf8b91e`) as broadcast in BLE AD structures (types 0x06/0x07).
+     */
+    val SERVICE_UUID_128_LE: ByteArray = byteArrayOf(
+        0x1E, 0xB9.toByte(), 0xF8.toByte(), 0xEB.toByte(),
+        0x0C, 0x96.toByte(), 0x88.toByte(), 0x9B.toByte(),
+        0xF0.toByte(), 0x43, 0xD1.toByte(), 0xB2.toByte(),
+        0x11, 0x02, 0x00, 0x00
+    )
+
+    /** Removes NUL padding bytes (`\u0000`) and trims whitespace from Android/Samsung BLE device names. */
+    fun sanitizeAdvName(raw: String?): String =
+        raw?.replace("\u0000", "")?.trim().orEmpty()
 
     /** Advertised local name: `"S" + hex(sha1(normalizedVIN)[0:8]) + "C"`. */
     fun localName(vin: String): String {
@@ -44,13 +62,15 @@ object TeslaBle {
     }
 
     fun isCenterBeaconName(name: String?): Boolean {
-        val trimmed = name?.trim() ?: return false
-        return CENTER_BEACON_REGEX.matches(trimmed)
+        val cleaned = sanitizeAdvName(name)
+        if (cleaned.isEmpty()) return false
+        return CENTER_BEACON_REGEX.matches(cleaned)
     }
 
     fun isVehicleLocalName(name: String?): Boolean {
-        val trimmed = name?.trim() ?: return false
-        return LOCAL_NAME.matches(trimmed) || MODERN_LOCAL_NAME.matches(trimmed)
+        val cleaned = sanitizeAdvName(name)
+        if (cleaned.isEmpty()) return false
+        return LOCAL_NAME.matches(cleaned) || MODERN_LOCAL_NAME.matches(cleaned)
     }
 
     /**
@@ -58,23 +78,57 @@ object TeslaBle {
      * the canonical 18-char Tesla VCSEC pattern (`^S[0-9a-fA-F]{16}C$`), or any Tesla vehicle local name.
      */
     fun matchesVehicleAdvName(advName: String?, expectedBleName: String? = null): Boolean {
-        val trimmed = advName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        if (!expectedBleName.isNullOrBlank() && trimmed.equals(expectedBleName.trim(), ignoreCase = true)) {
+        val cleaned = sanitizeAdvName(advName)
+        if (cleaned.isEmpty()) return false
+        val expectedClean = sanitizeAdvName(expectedBleName)
+        if (expectedClean.isNotEmpty() && cleaned.equals(expectedClean, ignoreCase = true)) {
             return true
         }
-        return isCenterBeaconName(trimmed) || isVehicleLocalName(trimmed)
+        return isCenterBeaconName(cleaned) || isVehicleLocalName(cleaned)
+    }
+
+    /**
+     * Converts raw `ScanRecord.bytes` into an ASCII string and checks for [expectedBleName]
+     * (case-insensitive) or any `S[0-9a-fA-F]{16}C` Tesla beacon name embedded in ADV/SCAN_RSP bytes.
+     */
+    fun extractTeslaNameFromRawAscii(bytes: ByteArray?, expectedBleName: String? = null): String? {
+        if (bytes == null || bytes.isEmpty()) return null
+        val ascii = String(bytes, Charsets.US_ASCII)
+        val expectedClean = sanitizeAdvName(expectedBleName)
+        if (expectedClean.isNotEmpty() && ascii.contains(expectedClean, ignoreCase = true)) {
+            return expectedClean
+        }
+        return CENTER_BEACON_FIND_REGEX.find(ascii)?.value
+    }
+
+    /** Checks whether raw `ScanRecord.bytes` contains the 128-bit little-endian Tesla Service UUID `00000211-...`. */
+    fun containsTesla128BitServiceInRawBytes(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.size < SERVICE_UUID_128_LE.size) return false
+        val lastStart = bytes.size - SERVICE_UUID_128_LE.size
+        for (start in 0..lastStart) {
+            var match = true
+            for (i in SERVICE_UUID_128_LE.indices) {
+                if (bytes[start + i] != SERVICE_UUID_128_LE[i]) {
+                    match = false
+                    break
+                }
+            }
+            if (match) return true
+        }
+        return false
     }
 
     /**
      * Selects the highest-priority device name across multiple BLE sources (e.g. scanRecord.deviceName,
-     * raw AD local name bytes, and BluetoothDevice.name), preferring an exact [expectedBleName] match,
-     * then `S<16hex>C`, then any Tesla vehicle name, then the first non-blank candidate.
+     * raw AD local name bytes, raw ASCII scan bytes, and BluetoothDevice.name), preferring an exact
+     * [expectedBleName] match, then `S<16hex>C`, then any Tesla vehicle name, then the first non-blank candidate.
      */
     fun pickBestVehicleAdvName(expectedBleName: String?, vararg candidates: String?): String? {
-        val clean = candidates.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        val clean = candidates.mapNotNull { sanitizeAdvName(it).takeIf { s -> s.isNotEmpty() } }
         if (clean.isEmpty()) return null
-        if (!expectedBleName.isNullOrBlank()) {
-            clean.firstOrNull { it.equals(expectedBleName.trim(), ignoreCase = true) }?.let { return it }
+        val expectedClean = sanitizeAdvName(expectedBleName)
+        if (expectedClean.isNotEmpty()) {
+            clean.firstOrNull { it.equals(expectedClean, ignoreCase = true) }?.let { return it }
         }
         clean.firstOrNull { isCenterBeaconName(it) }?.let { return it }
         clean.firstOrNull { isVehicleLocalName(it) }?.let { return it }

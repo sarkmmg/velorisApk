@@ -1,35 +1,48 @@
 package io.github.teslablecontrol.ble
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
+import androidx.core.content.ContextCompat
 import io.github.teslablecontrol.core.LinkException
 import io.github.teslablecontrol.core.LinkFailure
 import io.github.teslablecontrol.data.DiagnosticsLog
 import io.github.teslablecontrol.protocol.transport.TeslaBle
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.UUID
 import kotlin.time.Duration
 
 /**
  * Finds Tesla vehicles reliably across Android 8–15 (including Samsung Galaxy S8/S9 Broadcom/Exynos BLE chips):
  * 1. Immediately inspects system Bluetooth bonded devices (`bondedDevices`) and active GATT connections
  *    (`BluetoothProfile.GATT` & `GATT_SERVER`) so already-paired or connected vehicles appear instantly.
- * 2. Runs a single unfiltered low-latency BLE scan (`emptyList()` filters + `SCAN_MODE_LOW_LATENCY`) without
- *    hardware `ScanFilter`s or `setLegacy(false)` / `PHY_LE_ALL_SUPPORTED` (which drop Tesla legacy packets on
- *    Samsung Galaxy S9 and similar controllers).
- * 3. Reads device names from ALL three sources (`scanRecord?.deviceName`, raw AD Local Name 0x09/0x08 bytes,
- *    and `device.name`) and matches `expectedName`, `^S[0-9a-fA-F]{16}C$`, or Tesla service UUIDs (0x1122/0x0211).
+ * 2. Runs an unfiltered low-latency BLE scan (`emptyList()` filters + `SCAN_MODE_LOW_LATENCY` +
+ *    `setLegacy(true)` on API >= 26) so Samsung Galaxy S9 reliably requests `SCAN_RSP` packets.
+ * 3. Identifies Tesla in `onScanResult` using 4 simultaneous methods:
+ *    (a) Universal 128-bit Tesla BLE Service UUID `00000211-b2d1-43f0-9b88-960cebf8b91e` (and `0x1122`),
+ *        both in `scanRecord?.serviceUuids` and in raw AD bytes;
+ *    (b) Sanitized `scanRecord?.deviceName` / `device?.name` (`replace("\u0000", "").trim()`) matching
+ *        `expectedBleName` or `^S[0-9a-fA-F]{16}C$`;
+ *    (c) Raw `scanRecord?.bytes` converted to ASCII and AD `0x08`/`0x09` parsing across `ADV_IND` + `SCAN_RSP`;
+ *    (d) Parallel 4-second `BluetoothAdapter.startDiscovery()` listening to `BluetoothDevice.ACTION_FOUND`,
+ *        cancelling discovery as soon as Tesla is found and handing the `BluetoothDevice` to BLE GATT.
  */
 @SuppressLint("MissingPermission") // Callers check BlePermissions first.
 class VehicleScanner(private val context: Context, private val log: DiagnosticsLog) {
@@ -43,12 +56,24 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
         val alreadyConnected: Boolean = false
     )
 
+    data class ScanMatchEvaluation(
+        val isTesla: Boolean,
+        val bestName: String?,
+        val matchedByUuid: Boolean,
+        val matchedByName: Boolean,
+        val matchedByRawBytes: Boolean,
+        val matchedByRememberedAddress: Boolean
+    )
+
     private fun bluetoothManager(): BluetoothManager =
         context.getSystemService(BluetoothManager::class.java)
             ?: throw LinkException(LinkFailure.BLUETOOTH_OFF, "Bluetooth is unavailable")
 
-    private fun scanner() = bluetoothManager().adapter
-        ?.takeIf { it.isEnabled }?.bluetoothLeScanner
+    private fun adapter(): BluetoothAdapter =
+        bluetoothManager().adapter?.takeIf { it.isEnabled }
+            ?: throw LinkException(LinkFailure.BLUETOOTH_OFF, "Bluetooth is off")
+
+    private fun scanner() = adapter().bluetoothLeScanner
         ?: throw LinkException(LinkFailure.BLUETOOTH_OFF, "Bluetooth is off")
 
     private fun checkReady() {
@@ -70,14 +95,14 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
     ): List<Sighting> {
         if (!BlePermissions.canConnect(context)) return emptyList()
         val mgr = runCatching { bluetoothManager() }.getOrNull() ?: return emptyList()
-        val adapter = mgr.adapter?.takeIf { it.isEnabled } ?: return emptyList()
+        val btAdapter = mgr.adapter?.takeIf { it.isEnabled } ?: return emptyList()
         val rememberedUpper = rememberedAddresses.map { it.uppercase(Locale.US) }.toSet()
 
         val seen = LinkedHashMap<String, Sighting>()
 
         fun consider(device: BluetoothDevice, fromActiveGatt: Boolean) {
             val addr = runCatching { device.address }.getOrNull() ?: return
-            val devName = runCatching { device.name?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+            val devName = runCatching { TeslaBle.sanitizeAdvName(device.name).takeIf { it.isNotEmpty() } }.getOrNull()
             val matchesExpected = !expectedName.isNullOrBlank() &&
                 devName != null &&
                 devName.equals(expectedName.trim(), ignoreCase = true)
@@ -115,7 +140,7 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
             .getOrDefault(emptyList())
             .forEach { consider(it, fromActiveGatt = true) }
 
-        runCatching { adapter.bondedDevices }
+        runCatching { btAdapter.bondedDevices }
             .getOrDefault(emptySet())
             .forEach { consider(it, fromActiveGatt = false) }
 
@@ -124,16 +149,20 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
 
     /**
      * Car advertisements as they arrive. Immediately emits any already-connected GATT or bonded Tesla
-     * device, then starts a single unfiltered `SCAN_MODE_LOW_LATENCY` BLE scan (`emptyList()` filters)
-     * so Samsung Galaxy S9 and all Android 8–15 chipsets receive Tesla `S...C` advertisements cleanly.
+     * device, starts an unfiltered `SCAN_MODE_LOW_LATENCY` + `setLegacy(true)` BLE scan (`emptyList()`
+     * filters), and runs a parallel 4-second `BluetoothAdapter.startDiscovery()` (`ACTION_FOUND`) probe
+     * so Samsung Galaxy S9 (Android 9/10) reliably finds `S...C` even when `device.name` is null in BLE.
      */
     fun sightings(
         name: String? = null,
         includeAllNearby: Boolean = false,
         rememberedAddresses: Set<String> = emptySet(),
-        onRawPacket: ((address: String) -> Unit)? = null
+        enableClassicDiscoveryFallback: Boolean = true,
+        onRawPacket: ((address: String) -> Unit)? = null,
+        onNearbyDevice: ((Sighting) -> Unit)? = null
     ): Flow<Sighting> = callbackFlow {
         checkReady()
+        val btAdapter = adapter()
         val scanner = scanner()
         val rememberedUpper = rememberedAddresses.map { it.uppercase(Locale.US) }.toSet()
 
@@ -143,29 +172,31 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
             trySend(sighting)
         }
 
+        fun cancelClassicDiscoverySafely() {
+            runCatching {
+                if (btAdapter.isDiscovering) {
+                    btAdapter.cancelDiscovery()
+                }
+            }
+        }
+
         fun handleResult(result: ScanResult) {
             val device = result.device
             val address = runCatching { device.address }.getOrNull() ?: return
             onRawPacket?.invoke(address)
 
             val record = result.scanRecord
-            val recordName = record?.deviceName?.trim()?.takeIf { it.isNotEmpty() }
-            val rawAdName = extractLocalNameFromRawBytes(record?.bytes)?.trim()?.takeIf { it.isNotEmpty() }
-            val cachedName = runCatching { device.name?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
-            val advertised = TeslaBle.pickBestVehicleAdvName(name, recordName, rawAdName, cachedName)
-
-            val serviceUuids = record?.serviceUuids?.map { it.uuid }
-            val serviceDataUuids = record?.serviceData?.keys?.map { it.uuid }
-            val hasTeslaUuid = TeslaBle.hasTeslaServiceUuid(serviceUuids) ||
-                TeslaBle.hasTeslaServiceUuid(serviceDataUuids) ||
-                containsTesla1122ServiceInRawBytes(record?.bytes)
-
-            val matchesExpected = !name.isNullOrBlank() &&
-                advertised != null &&
-                advertised.equals(name.trim(), ignoreCase = true)
-            val matchesTeslaName = TeslaBle.matchesVehicleAdvName(advertised, name)
-            val matchesRemembered = address.uppercase(Locale.US) in rememberedUpper
-            val isTesla = matchesExpected || matchesTeslaName || hasTeslaUuid || matchesRemembered
+            val cachedName = runCatching { device.name }.getOrNull()
+            val evaluation = evaluateScanMatch(
+                expectedBleName = name,
+                address = address,
+                scanRecordName = record?.deviceName,
+                deviceName = cachedName,
+                serviceUuids = record?.serviceUuids?.map { it.uuid },
+                serviceDataUuids = record?.serviceData?.keys?.map { it.uuid },
+                rawBytes = record?.bytes,
+                rememberedAddressesUpper = rememberedUpper
+            )
 
             val isConnectable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 result.isConnectable
@@ -173,8 +204,11 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
                 true
             }
 
-            if (isTesla) {
-                val displayName = advertised ?: "Tesla BLE (${address.takeLast(5)})"
+            if (evaluation.isTesla) {
+                cancelClassicDiscoverySafely()
+                val displayName = evaluation.bestName
+                    ?: name?.takeIf { evaluation.matchedByUuid && it.isNotBlank() }
+                    ?: "Tesla BLE (${address.takeLast(5)})"
                 trySend(
                     Sighting(
                         device = device,
@@ -185,18 +219,23 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
                         alreadyConnected = false
                     )
                 )
-            } else if (includeAllNearby && (advertised != null || isConnectable)) {
-                val displayName = advertised ?: "BLE ${address.takeLast(8)}"
-                trySend(
-                    Sighting(
-                        device = device,
-                        name = displayName,
-                        rssi = result.rssi,
-                        connectable = isConnectable,
-                        isTeslaMatch = false,
-                        alreadyConnected = false
-                    )
+            } else {
+                val nearbySighting = Sighting(
+                    device = device,
+                    name = evaluation.bestName ?: address,
+                    rssi = result.rssi,
+                    connectable = isConnectable,
+                    isTeslaMatch = false,
+                    alreadyConnected = false
                 )
+                onNearbyDevice?.invoke(nearbySighting)
+                if (includeAllNearby && (evaluation.bestName != null || isConnectable)) {
+                    trySend(
+                        nearbySighting.copy(
+                            name = evaluation.bestName ?: "BLE ${address.takeLast(8)}"
+                        )
+                    )
+                }
             }
         }
 
@@ -215,10 +254,90 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
             }
         }
 
+        // Method 4: Parallel 4-second BluetoothAdapter.startDiscovery() (ACTION_FOUND) fallback
+        var discoveryReceiverRegistered = false
+        val discoveryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothDevice.ACTION_FOUND) return
+                val device: BluetoothDevice = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                } ?: return
+
+                val address = runCatching { device.address }.getOrNull() ?: return
+                onRawPacket?.invoke(address)
+
+                val extraName = TeslaBle.sanitizeAdvName(intent.getStringExtra(BluetoothDevice.EXTRA_NAME))
+                val cachedName = runCatching { TeslaBle.sanitizeAdvName(device.name) }.getOrDefault("")
+                val bestName = TeslaBle.pickBestVehicleAdvName(name, extraName, cachedName)
+                val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, DEFAULT_DISCOVERY_RSSI).toInt()
+
+                val isTesla = matchesDiscoveryName(bestName, name) ||
+                    matchesDiscoveryName(extraName, name) ||
+                    matchesDiscoveryName(cachedName, name) ||
+                    address.uppercase(Locale.US) in rememberedUpper
+
+                if (isTesla) {
+                    // Immediately stop classic discovery so BLE connectGatt(..., TRANSPORT_LE) runs cleanly
+                    cancelClassicDiscoverySafely()
+                    val displayName = bestName ?: name ?: "Tesla BLE (${address.takeLast(5)})"
+                    log.info("Found Tesla via ACTION_FOUND discovery: $displayName ($address, $rssi dBm)")
+                    trySend(
+                        Sighting(
+                            device = device,
+                            name = displayName,
+                            rssi = rssi,
+                            connectable = true,
+                            isTeslaMatch = true,
+                            alreadyConnected = false
+                        )
+                    )
+                } else {
+                    val nearbySighting = Sighting(
+                        device = device,
+                        name = bestName ?: address,
+                        rssi = rssi,
+                        connectable = true,
+                        isTeslaMatch = false,
+                        alreadyConnected = false
+                    )
+                    onNearbyDevice?.invoke(nearbySighting)
+                    if (includeAllNearby && bestName != null) {
+                        trySend(nearbySighting)
+                    }
+                }
+            }
+        }
+
+        val discoveryWindowJob = if (enableClassicDiscoveryFallback) {
+            runCatching {
+                ContextCompat.registerReceiver(
+                    context,
+                    discoveryReceiver,
+                    IntentFilter(BluetoothDevice.ACTION_FOUND),
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+                discoveryReceiverRegistered = true
+            }
+            launch {
+                val startedDiscovery = runCatching {
+                    if (btAdapter.isDiscovering) btAdapter.cancelDiscovery()
+                    btAdapter.startDiscovery()
+                }.getOrDefault(false)
+                if (startedDiscovery) {
+                    log.info("Started parallel 4s Bluetooth discovery (ACTION_FOUND) for Samsung S9 compatibility")
+                    delay(CLASSIC_DISCOVERY_WINDOW_MS)
+                    cancelClassicDiscoverySafely()
+                }
+            }
+        } else {
+            null
+        }
+
         val primarySettings = buildCompatibleLowLatencySettings()
-        val minimalSettings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
+        val minimalSettings = buildMinimalLegacySettings()
 
         // Single unfiltered scan with emptyList(): avoids Samsung Galaxy S9 hardware ScanFilter drops
         val started = runCatching {
@@ -236,6 +355,11 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
         }
 
         awaitClose {
+            discoveryWindowJob?.cancel()
+            cancelClassicDiscoverySafely()
+            if (discoveryReceiverRegistered) {
+                runCatching { context.unregisterReceiver(discoveryReceiver) }
+            }
             if (started) runCatching { scanner.stopScan(scanCallback) }
         }
     }
@@ -243,7 +367,7 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
     /**
      * Looks for the car matching [vin] (which may be a 17-character VIN, a Tesla BLE local name
      * like `S<16hex>C`, or a synthetic VIN-less BLE identifier). Checks already-connected/bonded
-     * GATT devices first, then runs an unfiltered low-latency BLE scan.
+     * GATT devices first, then runs an unfiltered low-latency BLE scan + 4s discovery fallback.
      */
     suspend fun find(vin: String, timeout: Duration): Sighting? {
         val trimmed = vin.trim()
@@ -282,24 +406,113 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
     }
 
     /**
-     * Legacy-compatible low-latency settings. Intentionally does NOT call `setLegacy(false)` or
-     * `setPhy(PHY_LE_ALL_SUPPORTED)`, which cause Samsung Galaxy S9 (Android 9/10 Broadcom/Exynos)
-     * controllers to drop Tesla's legacy 1M ADV_IND / SCAN_RSP advertisements.
+     * Android 8+ legacy-compatible low-latency settings with explicit `setLegacy(true)` on API >= 26
+     * so Samsung Galaxy S9 (Android 9/10) controllers actively request `SCAN_RSP` packets.
      */
     private fun buildCompatibleLowLatencySettings(): ScanSettings {
-        return ScanSettings.Builder()
+        val builder = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
             .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
             .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
             .setReportDelay(0L)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setLegacy(true)
+        }
+        return builder.build()
+    }
+
+    private fun buildMinimalLegacySettings(): ScanSettings {
+        val builder = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setLegacy(true)
+        }
+        return builder.build()
     }
 
     companion object {
+        private const val CLASSIC_DISCOVERY_WINDOW_MS = 4_000L
+        private const val DEFAULT_DISCOVERY_RSSI: Short = -68
+
+        /**
+         * Pure, unit-testable evaluator implementing Tesla BLE detection Methods 1, 2, and 3:
+         * 1. Tesla universal 128-bit Service UUID `00000211-b2d1-43f0-9b88-960cebf8b91e` (or `0x1122`)
+         *    in `serviceUuids`, `serviceDataUuids`, or raw AD bytes;
+         * 2. Sanitized `scanRecord?.deviceName` / `device?.name` (`replace("\u0000", "").trim()`)
+         *    matching `expectedBleName` or `^S[0-9a-fA-F]{16}C$`;
+         * 3. Raw `scanRecord?.bytes` parsed both via AD types `0x08`/`0x09` (skipping `0x00` padding
+         *    between `ADV_IND` and `SCAN_RSP`) and direct ASCII substring matching for `expectedBleName`
+         *    or `S[0-9a-fA-F]{16}C`.
+         */
+        fun evaluateScanMatch(
+            expectedBleName: String?,
+            address: String,
+            scanRecordName: String?,
+            deviceName: String?,
+            serviceUuids: Collection<UUID>?,
+            serviceDataUuids: Collection<UUID>?,
+            rawBytes: ByteArray?,
+            rememberedAddressesUpper: Set<String> = emptySet()
+        ): ScanMatchEvaluation {
+            val expectedClean = TeslaBle.sanitizeAdvName(expectedBleName).takeIf { it.isNotEmpty() }
+
+            // Method 1: Tesla 128-bit Service UUID (00000211-...) and 16-bit advertised UUID (0x1122)
+            val matchedByUuid = TeslaBle.hasTeslaServiceUuid(serviceUuids) ||
+                TeslaBle.hasTeslaServiceUuid(serviceDataUuids) ||
+                TeslaBle.containsTesla128BitServiceInRawBytes(rawBytes) ||
+                containsTesla1122ServiceInRawBytes(rawBytes)
+
+            // Method 2: Sanitized device.name / scanRecord.deviceName (strips \u0000 NUL bytes)
+            val cleanRecordName = TeslaBle.sanitizeAdvName(scanRecordName).takeIf { it.isNotEmpty() }
+            val cleanDeviceName = TeslaBle.sanitizeAdvName(deviceName).takeIf { it.isNotEmpty() }
+            val primaryName = cleanRecordName ?: cleanDeviceName
+            val matchedByName = matchesDiscoveryName(primaryName, expectedClean) ||
+                matchesDiscoveryName(cleanRecordName, expectedClean) ||
+                matchesDiscoveryName(cleanDeviceName, expectedClean)
+
+            // Method 3: Raw scanRecord.bytes — structured AD 0x08/0x09 (across ADV+SCAN_RSP) + raw ASCII check
+            val rawAdName = extractLocalNameFromRawBytes(rawBytes)
+            val rawAsciiTeslaName = TeslaBle.extractTeslaNameFromRawAscii(rawBytes, expectedClean)
+            val matchedByRawBytes = rawAsciiTeslaName != null ||
+                matchesDiscoveryName(rawAdName, expectedClean)
+
+            val matchedByRemembered = address.uppercase(Locale.US) in rememberedAddressesUpper
+
+            val bestName = TeslaBle.pickBestVehicleAdvName(
+                expectedClean,
+                cleanRecordName,
+                rawAdName,
+                rawAsciiTeslaName,
+                cleanDeviceName
+            )
+
+            val isTesla = matchedByUuid || matchedByName || matchedByRawBytes || matchedByRemembered
+            return ScanMatchEvaluation(
+                isTesla = isTesla,
+                bestName = bestName,
+                matchedByUuid = matchedByUuid,
+                matchedByName = matchedByName,
+                matchedByRawBytes = matchedByRawBytes,
+                matchedByRememberedAddress = matchedByRemembered
+            )
+        }
+
+        /** Checks whether a sanitized device name matches `expectedBleName` or `^S[0-9a-fA-F]{16}C$` (or Tesla local name). */
+        fun matchesDiscoveryName(candidate: String?, expectedBleName: String?): Boolean {
+            val cleaned = TeslaBle.sanitizeAdvName(candidate)
+            if (cleaned.isEmpty()) return false
+            val expectedClean = TeslaBle.sanitizeAdvName(expectedBleName)
+            if (expectedClean.isNotEmpty() && cleaned.equals(expectedClean, ignoreCase = true)) {
+                return true
+            }
+            return TeslaBle.CENTER_BEACON_REGEX.matches(cleaned) || TeslaBle.isVehicleLocalName(cleaned)
+        }
+
         /**
          * Parses raw BLE AD structures for Complete Local Name (0x09) or Shortened Local Name (0x08).
-         * Acts as a fallback when Android's `ScanRecord.deviceName` parser returns null on Scan Responses.
+         * Continues past `0x00` zero-padding bytes between the 31-byte `ADV_IND` and the 31-byte
+         * `SCAN_RSP` segment (crucial on Samsung Galaxy S9 where Tesla places `S...C` in `SCAN_RSP`).
          */
         fun extractLocalNameFromRawBytes(bytes: ByteArray?): String? {
             if (bytes == null || bytes.size < 3) return null
@@ -307,14 +520,18 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
             var shortenedFallback: String? = null
             while (idx < bytes.size) {
                 val length = bytes[idx].toInt() and 0xFF
-                if (length == 0 || idx + length >= bytes.size) break
+                if (length == 0) {
+                    // Zero-padding between ADV_IND (bytes 0..30) and SCAN_RSP (bytes 31..61): keep scanning!
+                    idx += 1
+                    continue
+                }
+                if (idx + length >= bytes.size) break
                 val adType = bytes[idx + 1].toInt() and 0xFF
                 val dataStart = idx + 2
                 val dataEnd = idx + 1 + length
                 if ((adType == 0x09 || adType == 0x08) && dataEnd > dataStart) {
                     val parsed = runCatching {
-                        String(bytes, dataStart, dataEnd - dataStart, Charsets.UTF_8)
-                            .trim('\u0000', ' ', '\t', '\r', '\n')
+                        TeslaBle.sanitizeAdvName(String(bytes, dataStart, dataEnd - dataStart, Charsets.UTF_8))
                     }.getOrNull()?.takeIf { it.isNotEmpty() }
                     if (parsed != null) {
                         if (adType == 0x09) return parsed
@@ -327,15 +544,19 @@ class VehicleScanner(private val context: Context, private val log: DiagnosticsL
         }
 
         /**
-         * Parses raw BLE AD structures to detect 16-bit Service UUID 0x1122 (bytes 0x22, 0x11 little-endian)
-         * in case a chipset omits it from ScanRecord.serviceUuids.
+         * Parses raw BLE AD structures (across both `ADV_IND` and `SCAN_RSP`) to detect 16-bit
+         * Service UUID `0x1122` (bytes `0x22, 0x11` little-endian).
          */
         fun containsTesla1122ServiceInRawBytes(bytes: ByteArray?): Boolean {
             if (bytes == null || bytes.size < 4) return false
             var idx = 0
             while (idx < bytes.size) {
                 val length = bytes[idx].toInt() and 0xFF
-                if (length == 0 || idx + length >= bytes.size) break
+                if (length == 0) {
+                    idx += 1
+                    continue
+                }
+                if (idx + length >= bytes.size) break
                 val adType = bytes[idx + 1].toInt() and 0xFF
                 val dataStart = idx + 2
                 val dataEnd = idx + 1 + length

@@ -70,6 +70,8 @@
     <string name="scanning_status">Scanning for nearby Tesla BLE devices… Make sure your car is awake and within range.</string>
     <string name="scanning_nearby_count">BLE active · %1$d nearby devices detected, looking for Tesla…</string>
     <string name="scanning_tip_tesla_app">Tip: If the official Tesla app is running or the car is asleep, open a door or wake the car so it broadcasts BLE.</string>
+    <string name="nearby_ble_fallback_title">Nearby BLE devices (%1$d) — manual connect</string>
+    <string name="nearby_ble_fallback_subtitle">If Tesla hides its name on this phone, tap Connect on the closest device (highest RSSI).</string>
     <string name="show_all_ble_devices">Show all nearby BLE devices</string>
     <string name="ble_already_connected_phone">Connected on phone</string>
     <string name="ble_system_bt_needs_key">System BT · Key not enrolled yet</string>

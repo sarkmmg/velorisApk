@@ -175,6 +175,9 @@ class TeslaBleEngine(private val context: Context) {
     private val _nearbyBleCount = MutableStateFlow(0)
     val nearbyBleCount: StateFlow<Int> = _nearbyBleCount.asStateFlow()
 
+    private val _nearbyBleDevices = MutableStateFlow<List<DiscoveredTesla>>(emptyList())
+    val nearbyBleDevices: StateFlow<List<DiscoveredTesla>> = _nearbyBleDevices.asStateFlow()
+
     private val _showAllBleDevices = MutableStateFlow(false)
     val showAllBleDevices: StateFlow<Boolean> = _showAllBleDevices.asStateFlow()
 
@@ -749,6 +752,7 @@ class TeslaBleEngine(private val context: Context) {
         _lastError.value = null
         _discoveredCars.value = emptyList()
         _nearbyBleCount.value = 0
+        _nearbyBleDevices.value = emptyList()
         _isScanning.value = true
         _connectionState.value = BleConnectionState.SCANNING
 
@@ -776,8 +780,39 @@ class TeslaBleEngine(private val context: Context) {
                         if (seenRawAddresses.add(addr.uppercase(Locale.US))) {
                             _nearbyBleCount.value = seenRawAddresses.size
                         }
+                    },
+                    onNearbyDevice = { nearby ->
+                        val addr = nearby.device.address
+                        if (_discoveredCars.value.none { it.address.equals(addr, ignoreCase = true) }) {
+                            val cleanName = TeslaBle.sanitizeAdvName(nearby.name).ifEmpty { addr }
+                            val fallbackEntry = DiscoveredTesla(
+                                device = nearby.device,
+                                localName = cleanName,
+                                address = addr,
+                                rssi = nearby.rssi,
+                                isExpectedVinMatch = false,
+                                isConnectable = nearby.connectable,
+                                isTeslaMatch = false,
+                                alreadyConnected = false
+                            )
+                            _nearbyBleDevices.update { current ->
+                                val existing = current.firstOrNull { it.address.equals(addr, ignoreCase = true) }
+                                val mergedName = when {
+                                    !cleanName.equals(addr, ignoreCase = true) -> cleanName
+                                    existing != null && !existing.localName.equals(addr, ignoreCase = true) -> existing.localName
+                                    else -> addr
+                                }
+                                val merged = fallbackEntry.copy(localName = mergedName)
+                                (current.filterNot { it.address.equals(addr, ignoreCase = true) } + merged)
+                                    .sortedByDescending { it.rssi }
+                                    .take(15)
+                            }
+                        }
                     }
                 ).collect { sighting ->
+                    _nearbyBleDevices.update { list ->
+                        list.filterNot { it.address.equals(sighting.device.address, ignoreCase = true) }
+                    }
                     val isMatch = expected != null && sighting.name.equals(expected, ignoreCase = true)
                     val entry = DiscoveredTesla(
                         device = sighting.device,
@@ -1094,6 +1129,7 @@ class TeslaBleEngine(private val context: Context) {
         _rememberedBleAddress.value = null
         _discoveredCars.value = emptyList()
         _nearbyBleCount.value = 0
+        _nearbyBleDevices.value = emptyList()
         _enrollmentState.value = EnrollmentState.NOT_ENROLLED
         _sessionReady.value = false
         _isScanning.value = false

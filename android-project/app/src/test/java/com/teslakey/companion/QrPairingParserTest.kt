@@ -879,5 +879,97 @@ class QrPairingParserTest {
         val fingerprint = com.teslakey.companion.nfc.TeslaNfcApduProcessor.formatKeyFingerprint(cardKey.publicKey)
         assertTrue(fingerprint.matches(Regex("[0-9A-F]{4}-[0-9A-F]{4}")))
     }
+
+    @Test
+    fun `Galaxy S9 BLE scanner detects Tesla via 00000211 UUID, NUL-padded names, raw SCAN_RSP ASCII, and ACTION_FOUND`() {
+        val expected = "S27bcab6997c6dcb7C"
+        val teslaUuid128 = java.util.UUID.fromString("00000211-b2d1-43f0-9b88-960cebf8b91e")
+
+        // Method 1a: Universal 128-bit Tesla BLE Service UUID when both names are null
+        val byUuid = io.github.teslablecontrol.ble.VehicleScanner.evaluateScanMatch(
+            expectedBleName = expected,
+            address = "AA:BB:CC:DD:EE:01",
+            scanRecordName = null,
+            deviceName = null,
+            serviceUuids = listOf(teslaUuid128),
+            serviceDataUuids = null,
+            rawBytes = null
+        )
+        assertTrue(byUuid.isTesla)
+        assertTrue(byUuid.matchedByUuid)
+
+        // Method 1b: 128-bit little-endian 00000211 UUID embedded inside raw scan bytes
+        val rawWith128Uuid = byteArrayOf(0x02, 0x01, 0x06, 0x11, 0x07) +
+            io.github.teslablecontrol.protocol.transport.TeslaBle.SERVICE_UUID_128_LE
+        val byRawUuid = io.github.teslablecontrol.ble.VehicleScanner.evaluateScanMatch(
+            expectedBleName = expected,
+            address = "AA:BB:CC:DD:EE:02",
+            scanRecordName = null,
+            deviceName = null,
+            serviceUuids = emptyList(),
+            serviceDataUuids = null,
+            rawBytes = rawWith128Uuid
+        )
+        assertTrue(byRawUuid.isTesla)
+        assertTrue(byRawUuid.matchedByUuid)
+
+        // Method 2: NUL-padded scanRecord.deviceName / device.name
+        val byNulPaddedName = io.github.teslablecontrol.ble.VehicleScanner.evaluateScanMatch(
+            expectedBleName = expected,
+            address = "AA:BB:CC:DD:EE:03",
+            scanRecordName = "  $expected\u0000\u0000 ",
+            deviceName = null,
+            serviceUuids = emptyList(),
+            serviceDataUuids = null,
+            rawBytes = null
+        )
+        assertTrue(byNulPaddedName.isTesla)
+        assertTrue(byNulPaddedName.matchedByName)
+        assertEquals(expected, byNulPaddedName.bestName)
+
+        // Method 3: Galaxy S9 62-byte ADV_IND (zero-padded to 31B) + SCAN_RSP containing AD 0x09 local name
+        val advInd = ByteArray(31).apply {
+            this[0] = 0x02; this[1] = 0x01; this[2] = 0x06
+            // remaining bytes 3..30 are 0x00 padding
+        }
+        val nameAscii = expected.toByteArray(Charsets.US_ASCII)
+        val scanRsp = byteArrayOf((nameAscii.size + 1).toByte(), 0x09) + nameAscii
+        val combined62 = advInd + scanRsp
+        assertEquals(expected, io.github.teslablecontrol.ble.VehicleScanner.extractLocalNameFromRawBytes(combined62))
+        assertEquals(
+            expected,
+            io.github.teslablecontrol.protocol.transport.TeslaBle.extractTeslaNameFromRawAscii(combined62, expected)
+        )
+        val byRawScanRsp = io.github.teslablecontrol.ble.VehicleScanner.evaluateScanMatch(
+            expectedBleName = expected,
+            address = "AA:BB:CC:DD:EE:04",
+            scanRecordName = null,
+            deviceName = null,
+            serviceUuids = emptyList(),
+            serviceDataUuids = null,
+            rawBytes = combined62
+        )
+        assertTrue(byRawScanRsp.isTesla)
+        assertTrue(byRawScanRsp.matchedByRawBytes)
+        assertEquals(expected, byRawScanRsp.bestName)
+
+        // Method 4: ACTION_FOUND discovery name matching
+        assertTrue(io.github.teslablecontrol.ble.VehicleScanner.matchesDiscoveryName("$expected\u0000", expected))
+        assertTrue(io.github.teslablecontrol.ble.VehicleScanner.matchesDiscoveryName("S0123456789abcdefC", expected))
+        assertFalse(io.github.teslablecontrol.ble.VehicleScanner.matchesDiscoveryName("Galaxy Watch", expected))
+
+        // Unrelated nearby BLE device is NOT misclassified as Tesla (surfaces in manual fallback list instead)
+        val unrelated = io.github.teslablecontrol.ble.VehicleScanner.evaluateScanMatch(
+            expectedBleName = expected,
+            address = "11:22:33:44:55:66",
+            scanRecordName = "JBL Flip",
+            deviceName = null,
+            serviceUuids = emptyList(),
+            serviceDataUuids = null,
+            rawBytes = byteArrayOf(0x02, 0x01, 0x06)
+        )
+        assertFalse(unrelated.isTesla)
+        assertEquals("JBL Flip", unrelated.bestName)
+    }
 }
 

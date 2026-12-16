@@ -282,6 +282,7 @@ class MainActivity : FragmentActivity() {
             val rememberedBleAddress by bleEngine.rememberedBleAddress.collectAsState()
             val discoveredCars by bleEngine.discoveredCars.collectAsState()
             val nearbyBleCount by bleEngine.nearbyBleCount.collectAsState()
+            val nearbyBleDevices by bleEngine.nearbyBleDevices.collectAsState()
             val enrollmentState by bleEngine.enrollmentState.collectAsState()
             val closureState by bleEngine.closureState.collectAsState()
             val activityState by bleEngine.activityStage.collectAsState()
@@ -396,6 +397,7 @@ class MainActivity : FragmentActivity() {
                     connectionState = connectionState,
                     discoveredCars = discoveredCars,
                     nearbyBleCount = nearbyBleCount,
+                    nearbyBleDevices = nearbyBleDevices,
                     enrollmentState = enrollmentState,
                     closureState = closureState,
                     activityStage = activityState?.stage,

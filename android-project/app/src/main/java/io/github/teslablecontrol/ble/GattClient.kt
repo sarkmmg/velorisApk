@@ -130,6 +130,14 @@ internal class GattClient(
                 delay(GATT_CLOSE_SETTLE_MS)
             }
 
+            // Cancel any lingering BluetoothAdapter.startDiscovery() inquiry before opening BLE GATT
+            runCatching {
+                val adapter = context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+                if (adapter?.isDiscovering == true) {
+                    adapter.cancelDiscovery()
+                }
+            }
+
             // Deprecated in API 37 for a settings-object overload that older Android versions don't have.
             @Suppress("DEPRECATION")
             val g = device.connectGatt(

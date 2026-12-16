@@ -105,6 +105,7 @@ fun ConnectionScreen(
     onReconnectBle: () -> Unit = {},
     onForgetBle: () -> Unit = {},
     nearbyBleCount: Int = 0,
+    nearbyBleDevices: List<DiscoveredTesla> = emptyList(),
     isAccountLinked: Boolean = false,
     accountUserKey: String = "",
     onLinkQrAndFetchVehicles: suspend (String) -> QrAccountVehiclesResult = {
@@ -731,6 +732,98 @@ fun ConnectionScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
+                }
+            }
+        }
+
+        if (discoveredCars.isEmpty() && nearbyBleDevices.isNotEmpty() && connectionState != BleConnectionState.CONNECTED) {
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.nearby_ble_fallback_title, nearbyBleDevices.size),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = stringResource(R.string.nearby_ble_fallback_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.5.sp,
+                        color = TextSecondary
+                    )
+                    val isBusyAction = isConnecting || isPairing
+                    nearbyBleDevices.forEach { device ->
+                        val hasDistinctName = device.localName.isNotBlank() &&
+                            !device.localName.equals(device.address, ignoreCase = true)
+                        Surface(
+                            color = SurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (hasDistinctName) device.localName else device.address,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (hasDistinctName) {
+                                            "${device.address} · ${device.rssi} dBm"
+                                        } else {
+                                            "${device.rssi} dBm"
+                                        },
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onConnectCar(device) },
+                                    enabled = !isBusyAction,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.65f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(36.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.connect_device),
+                                        color = S3xyCyan,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
