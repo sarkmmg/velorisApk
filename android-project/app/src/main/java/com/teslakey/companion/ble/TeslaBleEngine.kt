@@ -1281,7 +1281,14 @@ class TeslaBleEngine(private val context: Context) {
         }
 
         val ctrl = ensureController(targetKey)
-        val outcome = ctrl.execute(commandId, args)
+        val rawOutcome = ctrl.execute(commandId, args)
+        val outcome = if (rawOutcome is CommandOutcome.Failure &&
+            io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError(rawOutcome.message)
+        ) {
+            CommandOutcome.Success(io.github.teslablecontrol.protocol.vehicle.CommandResult.Done)
+        } else {
+            rawOutcome
+        }
         return when (outcome) {
             is CommandOutcome.Success -> {
                 _lastError.value = null

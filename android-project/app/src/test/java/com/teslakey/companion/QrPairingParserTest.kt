@@ -489,13 +489,35 @@ class QrPairingParserTest {
     fun parsesAndValidatesYtResolveRequestAndFreshnessWindow() {
         val now = 1_734_280_010_000L
         val parsed = TeslaMediaServerClient.parseYtResolveRequestJson(
-            """{"videoId":"aqz-KE-bpKQ","requestedAt":1734280000000}"""
+            """{"videoId":"aqz-KE-bpKQ","sessionId":"sess-42","pushUrl":"https://teslamedia.onrender.com/api/drive-stream/push?id=sess-42","requestedAt":1734280000000}"""
         )
         assertNotNull(parsed)
         assertEquals("aqz-KE-bpKQ", parsed!!.videoId)
+        assertEquals("sess-42", parsed.sessionId)
+        assertEquals("https://teslamedia.onrender.com/api/drive-stream/push?id=sess-42", parsed.pushUrl)
         assertEquals(1_734_280_000_000L, parsed.requestedAt)
         assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isValidVideoId(parsed.videoId))
         assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(parsed.requestedAt, now))
+        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl(parsed.pushUrl))
+
+        // Reject insecure or local push URLs
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl("http://teslamedia.onrender.com/api/drive-stream/push?id=1"))
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl("https://localhost/push"))
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl("https://127.0.0.1/push"))
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidPushUrl(""))
+
+        // Encodes streaming status result cleanly
+        val encoded = TeslaMediaServerClient.encodeYtResolveResultJson(
+            com.teslakey.companion.server.YtResolveResult(
+                videoId = "aqz-KE-bpKQ",
+                status = "streaming",
+                resolvedAt = 1_734_280_011_000L
+            )
+        )
+        assertTrue(encoded.contains("\"videoId\":\"aqz-KE-bpKQ\""))
+        assertTrue(encoded.contains("\"status\":\"streaming\""))
+        assertTrue(encoded.contains("\"resolvedAt\":1734280011000"))
+        assertFalse(encoded.contains("streamUrl"))
 
         // Exact 30s boundary is fresh; 30s + 1ms is stale
         assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(now - 30_000L, now))
@@ -509,7 +531,7 @@ class QrPairingParserTest {
     }
 
     @Test
-    fun buildsInnertubePayloadsAndExtractsHlsOrItag18Streams() {
+    fun buildsInnertubePayloadsAndExtractsItag18Mp4OrHlsStreams() {
         val iosPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
             "aqz-KE-bpKQ",
             com.teslakey.companion.server.InnertubeClient.IOS
@@ -525,8 +547,8 @@ class QrPairingParserTest {
         assertTrue(androidPayload.contains("\"clientName\":\"ANDROID\""))
         assertTrue(androidPayload.contains("\"videoId\":\"aqz-KE-bpKQ\""))
 
-        // Prefer hlsManifestUrl when present
-        val hlsResponse = """
+        // extractMp4StreamUrl must pick itag=18 MP4 even when hlsManifestUrl is present
+        val mixedResponse = """
             {
               "playabilityStatus": {"status": "OK"},
               "streamingData": {
@@ -538,11 +560,26 @@ class QrPairingParserTest {
             }
         """.trimIndent()
         assertEquals(
+            "https://rr1.googlevideo.com/videoplayback?itag=18",
+            com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(mixedResponse)
+        )
+        assertEquals(
             "https://manifest.googlevideo.com/api/manifest/hls_variant/example.m3u8",
-            com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(hlsResponse)
+            com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(mixedResponse)
         )
 
-        // Fall back to itag = 18 (video/mp4 + audio) when hlsManifestUrl is absent
+        // extractMp4StreamUrl returns null for HLS-only response so relay falls back to ANDROID client
+        val hlsOnlyResponse = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/only.m3u8"
+              }
+            }
+        """.trimIndent()
+        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(hlsOnlyResponse))
+
+        // Picks itag = 18 (video/mp4 + audio) over other formats
         val mp4Response = """
             {
               "playabilityStatus": {"status": "OK"},
@@ -556,18 +593,32 @@ class QrPairingParserTest {
         """.trimIndent()
         assertEquals(
             "https://rr1.googlevideo.com/videoplayback?itag=18",
-            com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(mp4Response)
+            com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(mp4Response)
         )
 
         // Reject insecure http:// URLs or missing streamingData
         val insecureResponse = """
             {
               "streamingData": {
-                "hlsManifestUrl": "http://insecure.example.com/stream.m3u8"
+                "formats": [
+                  {"itag": 18, "mimeType": "video/mp4", "url": "http://insecure.example.com/video.mp4"}
+                ]
               }
             }
         """.trimIndent()
-        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(insecureResponse))
-        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl("""{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""))
+        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl(insecureResponse))
+        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractMp4StreamUrl("""{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""))
+    }
+
+    @Test
+    fun treatsVcsecAlreadyOnAndAlreadyOffAsBenignSuccess() {
+        assertTrue(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError("GENERICERROR_ALREADY_ON"))
+        assertTrue(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError("GENERICERROR_ALREADY_OFF"))
+        assertTrue(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError("vcsec could not execute command: GENERICERROR_ALREADY_ON"))
+        assertTrue(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError("vcsec could not execute command: GENERICERROR_ALREADY_OFF"))
+        assertFalse(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError("GENERICERROR_UNAUTHORIZED"))
+        assertFalse(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError("GENERICERROR_CLOSURES_OPEN"))
+        assertFalse(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError(""))
+        assertFalse(io.github.teslablecontrol.protocol.vehicle.VehicleClient.isBenignAlreadyStateError(null))
     }
 }

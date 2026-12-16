@@ -12,10 +12,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -127,14 +129,18 @@ private data class RtdbPairIndexBody(
 
 data class YtResolveRequest(
     val videoId: String,
-    val requestedAt: Long
+    val requestedAt: Long,
+    val sessionId: String = "",
+    val pushUrl: String = ""
 )
 
 @Serializable
 data class YtResolveResult(
     val videoId: String,
-    val streamUrl: String,
-    val resolvedAt: Long
+    val status: String = "streaming",
+    val resolvedAt: Long,
+    val streamUrl: String? = null,
+    val sessionId: String? = null
 )
 
 /**
@@ -604,7 +610,7 @@ class TeslaMediaServerClient(
         if (cleanKey.isEmpty()) {
             return@withContext RtdbWriteResult.Error("Missing userKey for ytResolveResult")
         }
-        val body = json.encodeToString(YtResolveResult.serializer(), result)
+        val body = encodeYtResolveResultJson(result)
         putJson("${encodeSegment(cleanKey)}/ytResolveResult", body)
     }
 
@@ -801,11 +807,25 @@ class TeslaMediaServerClient(
                 ?: return null
             val videoId = obj["videoId"]?.jsonPrimitive?.content?.trim().orEmpty()
             val requestedAt = obj["requestedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            val sessionId = obj["sessionId"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val pushUrl = obj["pushUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
             if (videoId.isEmpty() && requestedAt <= 0L) return null
             return YtResolveRequest(
                 videoId = videoId,
-                requestedAt = requestedAt
+                requestedAt = requestedAt,
+                sessionId = sessionId,
+                pushUrl = pushUrl
             )
+        }
+
+        fun encodeYtResolveResultJson(result: YtResolveResult): String {
+            return buildJsonObject {
+                put("videoId", result.videoId)
+                put("status", result.status)
+                put("resolvedAt", result.resolvedAt)
+                result.streamUrl?.takeIf { it.isNotBlank() }?.let { put("streamUrl", it) }
+                result.sessionId?.takeIf { it.isNotBlank() }?.let { put("sessionId", it) }
+            }.toString()
         }
 
         private fun normalizeModelId(raw: String): String = when (raw.lowercase(java.util.Locale.US).replace("-", "_")) {

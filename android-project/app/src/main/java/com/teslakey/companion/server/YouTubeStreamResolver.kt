@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -25,7 +26,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 enum class InnertubeClient(
     val clientName: String,
@@ -47,12 +53,20 @@ enum class InnertubeClient(
     )
 }
 
+data class ResolvedInnertubeStream(
+    val url: String,
+    val userAgent: String,
+    val client: InnertubeClient
+)
+
 /**
- * Lightweight background listener/resolver that watches
- * `/teslamedia/{userKey}/ytResolveRequest.json` and resolves direct YouTube HLS / MP4
- * streams directly from the Android phone's clean mobile/residential IP via YouTube Innertube,
- * writing the resolved stream URL to `/teslamedia/{userKey}/ytResolveResult.json` and
- * deleting the handled request node.
+ * Lightweight background listener/relay that watches
+ * `/teslamedia/{userKey}/ytResolveRequest.json` and relays direct YouTube `itag = 18` MP4
+ * bytes from the phone's own IP (via YouTube Innertube IOS/ANDROID + HttpURLConnection)
+ * directly to the requested `pushUrl` using chunked HTTP POST streaming.
+ *
+ * Keeps at most one active stream relay at a time: any new request cancels the previous stream
+ * and closes its sockets immediately before starting the new relay.
  */
 class YouTubeStreamResolver(
     private val prefsRepository: SecurePrefsRepository,
@@ -65,6 +79,9 @@ class YouTubeStreamResolver(
         .build()
 ) {
     private var pollJob: Job? = null
+    private var activeStreamJob: Job? = null
+    private val activeSourceConn = AtomicReference<HttpURLConnection?>(null)
+    private val activePushConn = AtomicReference<HttpURLConnection?>(null)
     private val handledRequestKeys = LinkedHashSet<String>()
 
     fun start() {
@@ -76,7 +93,7 @@ class YouTubeStreamResolver(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
-                    // Never terminate the background resolver loop on transient network errors
+                    // Never terminate the background listener loop on transient network errors
                 }
                 delay(POLL_INTERVAL_MS)
             }
@@ -86,6 +103,20 @@ class YouTubeStreamResolver(
     fun stop() {
         pollJob?.cancel()
         pollJob = null
+        cancelActiveStream()
+    }
+
+    private fun cancelActiveStream() {
+        activeStreamJob?.cancel()
+        activeStreamJob = null
+        val src = activeSourceConn.getAndSet(null)
+        val dst = activePushConn.getAndSet(null)
+        if (src != null || dst != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { src?.disconnect() }
+                runCatching { dst?.disconnect() }
+            }
+        }
     }
 
     private suspend fun pollOnce() {
@@ -102,28 +133,168 @@ class YouTubeStreamResolver(
             return
         }
 
-        val dedupKey = "${request.videoId}:${request.requestedAt}"
+        val dedupKey = "${request.videoId}:${request.sessionId}:${request.requestedAt}"
         if (handledRequestKeys.contains(dedupKey)) {
             serverClient.deleteYtResolveRequest(userKey)
             return
         }
 
         markHandled(dedupKey)
+        // Immediately delete the handled request so polling stays responsive for new requests
+        serverClient.deleteYtResolveRequest(userKey)
 
-        val streamUrl = resolveStreamUrl(request.videoId)
-        if (!streamUrl.isNullOrBlank()) {
-            serverClient.writeYtResolveResult(
-                userKey = userKey,
-                result = YtResolveResult(
-                    videoId = request.videoId,
-                    streamUrl = streamUrl,
-                    resolvedAt = System.currentTimeMillis()
+        if (request.pushUrl.isNotBlank()) {
+            if (!isValidPushUrl(request.pushUrl)) return
+            startRelayStream(userKey, request)
+        } else {
+            // Legacy fallback when no pushUrl is supplied: resolve direct URL and write to RTDB
+            val resolved = resolvePlayableStream(request.videoId)
+            if (resolved != null) {
+                serverClient.writeYtResolveResult(
+                    userKey = userKey,
+                    result = YtResolveResult(
+                        videoId = request.videoId,
+                        status = "resolved",
+                        resolvedAt = System.currentTimeMillis(),
+                        streamUrl = resolved.url,
+                        sessionId = request.sessionId.takeIf { it.isNotBlank() }
+                    )
                 )
-            )
+            }
+        }
+    }
+
+    private fun startRelayStream(userKey: String, request: YtResolveRequest) {
+        // Enforce maximum of 1 active stream: cancel previous relay before launching the new one
+        cancelActiveStream()
+        activeStreamJob = scope.launch(Dispatchers.IO) {
+            try {
+                relayMp4ToPushUrl(userKey, request)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Cleanly terminate this stream attempt without disturbing the poller
+            }
+        }
+    }
+
+    private suspend fun relayMp4ToPushUrl(userKey: String, request: YtResolveRequest) {
+        // Resolve itag=18 (video/mp4 + audio) from phone's clean IP (try IOS then ANDROID)
+        val candidates = listOf(InnertubeClient.IOS, InnertubeClient.ANDROID)
+        var openedSource: HttpURLConnection? = null
+
+        for (client in candidates) {
+            if (!currentCoroutineContext().isActive) return
+            val mp4Url = requestInnertubeMp4Url(request.videoId, client) ?: continue
+            val conn = openSourceConnection(mp4Url, client.userAgent)
+            if (conn != null) {
+                openedSource = conn
+                break
+            }
         }
 
-        // Always remove the processed request node so it will not be re-triggered
-        serverClient.deleteYtResolveRequest(userKey)
+        val sourceConn = openedSource ?: return
+        var pushConn: HttpURLConnection? = null
+        activeSourceConn.set(sourceConn)
+
+        try {
+            if (!currentCoroutineContext().isActive) return
+
+            val targetConn = (URL(request.pushUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                doInput = true
+                useCaches = false
+                connectTimeout = PUSH_CONNECT_TIMEOUT_MS
+                readTimeout = PUSH_READ_TIMEOUT_MS
+                setChunkedStreamingMode(STREAM_CHUNK_SIZE)
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("Accept", "*/*")
+            }
+            pushConn = targetConn
+            activePushConn.set(targetConn)
+
+            sourceConn.inputStream.use { input ->
+                targetConn.outputStream.use { output ->
+                    val buffer = ByteArray(STREAM_CHUNK_SIZE)
+                    var announcedStreaming = false
+                    var bytesSinceFlush = 0
+
+                    while (currentCoroutineContext().isActive) {
+                        val bytesRead = input.read(buffer)
+                        if (bytesRead == -1) break
+                        if (bytesRead <= 0) continue
+
+                        output.write(buffer, 0, bytesRead)
+                        bytesSinceFlush += bytesRead
+
+                        if (!announcedStreaming) {
+                            output.flush()
+                            bytesSinceFlush = 0
+                            announcedStreaming = true
+                            // Notify RTDB immediately once the POST stream is open & sending MP4 bytes
+                            scope.launch(Dispatchers.IO) {
+                                serverClient.writeYtResolveResult(
+                                    userKey = userKey,
+                                    result = YtResolveResult(
+                                        videoId = request.videoId,
+                                        status = "streaming",
+                                        resolvedAt = System.currentTimeMillis(),
+                                        sessionId = request.sessionId.takeIf { it.isNotBlank() }
+                                    )
+                                )
+                            }
+                        } else if (bytesSinceFlush >= STREAM_FLUSH_THRESHOLD_BYTES) {
+                            output.flush()
+                            bytesSinceFlush = 0
+                        }
+                    }
+
+                    if (currentCoroutineContext().isActive) {
+                        runCatching { output.flush() }
+                    }
+                }
+            }
+
+            // Finalize HTTP response cleanly when EOF is reached naturally
+            if (currentCoroutineContext().isActive) {
+                runCatching { targetConn.responseCode }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: IOException) {
+            // Expected when pushUrl closes (car stopped watching) or source disconnects on cancel
+        } finally {
+            activeSourceConn.compareAndSet(sourceConn, null)
+            runCatching { sourceConn.disconnect() }
+            if (pushConn != null) {
+                activePushConn.compareAndSet(pushConn, null)
+                runCatching { pushConn.disconnect() }
+            }
+        }
+    }
+
+    private fun openSourceConnection(mp4Url: String, userAgent: String): HttpURLConnection? {
+        return try {
+            val conn = (URL(mp4Url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = SOURCE_CONNECT_TIMEOUT_MS
+                readTimeout = SOURCE_READ_TIMEOUT_MS
+                setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Accept", "*/*")
+                setRequestProperty("Accept-Encoding", "identity")
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                conn
+            } else {
+                conn.disconnect()
+                null
+            }
+        } catch (_: IOException) {
+            null
+        }
     }
 
     private fun markHandled(dedupKey: String) {
@@ -137,18 +308,24 @@ class YouTubeStreamResolver(
         }
     }
 
-    private suspend fun resolveStreamUrl(videoId: String): String? = withContext(Dispatchers.IO) {
-        val clients = listOf(InnertubeClient.IOS, InnertubeClient.ANDROID)
-        for (client in clients) {
-            val resolved = requestInnertubeStream(videoId, client)
-            if (!resolved.isNullOrBlank()) {
-                return@withContext resolved
+    private suspend fun resolvePlayableStream(videoId: String): ResolvedInnertubeStream? =
+        withContext(Dispatchers.IO) {
+            for (client in listOf(InnertubeClient.IOS, InnertubeClient.ANDROID)) {
+                val rawBody = fetchInnertubePlayerJson(videoId, client) ?: continue
+                val url = extractPlayableStreamUrl(rawBody)
+                if (!url.isNullOrBlank()) {
+                    return@withContext ResolvedInnertubeStream(url, client.userAgent, client)
+                }
             }
+            null
         }
-        null
+
+    private fun requestInnertubeMp4Url(videoId: String, client: InnertubeClient): String? {
+        val rawBody = fetchInnertubePlayerJson(videoId, client) ?: return null
+        return extractMp4StreamUrl(rawBody)
     }
 
-    private fun requestInnertubeStream(videoId: String, client: InnertubeClient): String? {
+    private fun fetchInnertubePlayerJson(videoId: String, client: InnertubeClient): String? {
         val payloadJson = buildInnertubePayload(videoId, client)
         val httpRequest = Request.Builder()
             .url(INNERTUBE_PLAYER_URL)
@@ -164,8 +341,7 @@ class YouTubeStreamResolver(
         return try {
             httpClient.newCall(httpRequest).execute().use { response ->
                 if (!response.isSuccessful) return null
-                val rawBody = response.body?.string().orEmpty()
-                extractPlayableStreamUrl(rawBody)
+                response.body?.string()
             }
         } catch (_: IOException) {
             null
@@ -175,6 +351,12 @@ class YouTubeStreamResolver(
     companion object {
         const val INNERTUBE_PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         const val REQUEST_MAX_AGE_MS = 30_000L
+        const val STREAM_CHUNK_SIZE = 8192
+        private const val STREAM_FLUSH_THRESHOLD_BYTES = 32_768
+        private const val SOURCE_CONNECT_TIMEOUT_MS = 15_000
+        private const val SOURCE_READ_TIMEOUT_MS = 25_000
+        private const val PUSH_CONNECT_TIMEOUT_MS = 15_000
+        private const val PUSH_READ_TIMEOUT_MS = 30_000
         private const val MAX_FUTURE_CLOCK_SKEW_MS = 30_000L
         private const val POLL_INTERVAL_MS = 1_500L
         private const val MAX_HANDLED_CACHE_SIZE = 64
@@ -195,6 +377,19 @@ class YouTubeStreamResolver(
             if (requestedAt <= 0L) return false
             val ageMs = nowMs - requestedAt
             return ageMs in -MAX_FUTURE_CLOCK_SKEW_MS..maxAgeMs
+        }
+
+        fun isValidPushUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val trimmed = url.trim()
+            if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+            if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return false
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0") {
+                return false
+            }
+            return true
         }
 
         fun buildInnertubePayload(
@@ -232,13 +427,11 @@ class YouTubeStreamResolver(
         }
 
         /**
-         * Extracts a direct HTTPS playable stream URL from an Innertube `/youtubei/v1/player`
-         * JSON response:
-         * 1. `streamingData.hlsManifestUrl` (preferred for IOS / adaptive HLS playback)
-         * 2. `streamingData.formats` entry with `itag == 18` (muxed video/mp4 + audio)
-         * 3. Any other muxed `streamingData.formats` entry with `video/mp4` and direct `url`
+         * Extracts a direct HTTPS muxed MP4 stream URL (`itag == 18` preferred, falling back
+         * to any muxed `video/mp4` entry in `streamingData.formats`). Never returns HLS `.m3u8`
+         * playlists so byte-relaying to `pushUrl` always transmits raw MP4 video+audio bytes.
          */
-        fun extractPlayableStreamUrl(playerJson: String?): String? {
+        fun extractMp4StreamUrl(playerJson: String?): String? {
             if (playerJson.isNullOrBlank()) return null
             val root = runCatching { parserJson.parseToJsonElement(playerJson).jsonObject }.getOrNull()
                 ?: return null
@@ -246,11 +439,6 @@ class YouTubeStreamResolver(
             val streamingData = root["streamingData"]?.let {
                 runCatching { it.jsonObject }.getOrNull()
             } ?: return null
-
-            val hlsManifestUrl = streamingData.stringOrNull("hlsManifestUrl")
-            if (isSafeHttpsUrl(hlsManifestUrl)) {
-                return hlsManifestUrl
-            }
 
             val formats: JsonArray = streamingData["formats"]?.let {
                 runCatching { it.jsonArray }.getOrNull()
@@ -275,6 +463,28 @@ class YouTubeStreamResolver(
                 }
             }
             return fallbackMp4Url
+        }
+
+        /**
+         * Extracts a direct HTTPS playable stream URL for non-relay fallback:
+         * 1. `streamingData.hlsManifestUrl`
+         * 2. `streamingData.formats` entry with `itag == 18` (or fallback muxed `video/mp4`)
+         */
+        fun extractPlayableStreamUrl(playerJson: String?): String? {
+            if (playerJson.isNullOrBlank()) return null
+            val root = runCatching { parserJson.parseToJsonElement(playerJson).jsonObject }.getOrNull()
+                ?: return null
+
+            val streamingData = root["streamingData"]?.let {
+                runCatching { it.jsonObject }.getOrNull()
+            } ?: return null
+
+            val hlsManifestUrl = streamingData.stringOrNull("hlsManifestUrl")
+            if (isSafeHttpsUrl(hlsManifestUrl)) {
+                return hlsManifestUrl
+            }
+
+            return extractMp4StreamUrl(playerJson)
         }
 
         private fun JsonObject.stringOrNull(key: String): String? {

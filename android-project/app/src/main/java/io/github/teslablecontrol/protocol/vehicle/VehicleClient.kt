@@ -138,6 +138,10 @@ class VehicleClient(
         }
         if (response.actionStatus.resultValue == CarServer.OperationStatus_E.OPERATIONSTATUS_ERROR_VALUE) {
             val description = response.actionStatus.resultReason.plainText.ifEmpty { "unspecified error" }
+            if (isBenignAlreadyStateError(description)) {
+                log.debug { "CarServer reported already-in-state ($description); treating as success" }
+                return response
+            }
             throw VehicleRefusedException("car could not execute command: $description")
         }
         return response
@@ -252,7 +256,14 @@ class VehicleClient(
         }
         if (fromVcsec.subMessageCase == Vcsec.FromVCSECMessage.SubMessageCase.NOMINALERROR) {
             val error = fromVcsec.nominalError
-            throw VehicleRefusedException("vcsec could not execute command: ${describe(error)}", error)
+            val errorName = describe(error)
+            if (error.genericError == Errors.GenericError_E.GENERICERROR_ALREADY_ON ||
+                isBenignAlreadyStateError(errorName)
+            ) {
+                log.debug { "VCSEC reported already-in-state ($errorName); treating as success" }
+                return fromVcsec
+            }
+            throw VehicleRefusedException("vcsec could not execute command: $errorName", error)
         }
         if (fromVcsec.subMessageCase == Vcsec.FromVCSECMessage.SubMessageCase.COMMANDSTATUS) {
             val status = fromVcsec.commandStatus
@@ -342,6 +353,14 @@ class VehicleClient(
             throw e
         } catch (e: Exception) {
             throw TransportException("failed to send to vehicle: ${e.message}", e)
+        }
+    }
+
+    companion object {
+        fun isBenignAlreadyStateError(errorText: String?): Boolean {
+            if (errorText.isNullOrBlank()) return false
+            return errorText.contains("GENERICERROR_ALREADY_ON", ignoreCase = true) ||
+                errorText.contains("GENERICERROR_ALREADY_OFF", ignoreCase = true)
         }
     }
 }
