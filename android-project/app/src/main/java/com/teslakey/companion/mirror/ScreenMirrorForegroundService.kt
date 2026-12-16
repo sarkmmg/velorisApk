@@ -21,9 +21,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.teslakey.companion.MainActivity
 import com.teslakey.companion.R
 import com.teslakey.companion.TeslaMediaApplication
@@ -41,13 +44,24 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground service (mediaProjection) capturing the phone screen via MediaProjection +
+ * Foreground service (`mediaProjection`) capturing the phone screen via MediaProjection +
  * VirtualDisplay + ImageReader (RGBA_8888), scaling proportionally to ~540px short side
  * (portrait or landscape), compressing to JPEG (quality 65), and streaming frames at ~14 FPS
  * with drop-on-busy backpressure (`AtomicBoolean isUploading`).
+ *
+ * Strictly enforces all Android 14/15 (Samsung One UI 6/7) MediaProjection requirements:
+ * 1. Calls `ServiceCompat.startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)` BEFORE
+ *    calling `MediaProjectionManager.getMediaProjection(resultCode, resultData)`.
+ * 2. Registers `MediaProjection.Callback` (handling `onStop`, `onCapturedContentResize`, and
+ *    `onCapturedContentVisibilityChanged`) BEFORE calling `createVirtualDisplay(...)`.
+ * 3. Never calls `createVirtualDisplay(...)` more than once per MediaProjection token; handles
+ *    orientation & content resize changes via `virtualDisplay.resize(...)` + `setSurface(...)`.
+ * 4. Keeps the Tesla browser live even on static screens by re-sending the latest encoded JPEG
+ *    every 1s when SurfaceFlinger is idle.
  */
 class ScreenMirrorForegroundService : Service() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isUploading = AtomicBoolean(false)
     private val stopNotified = AtomicBoolean(false)
@@ -58,6 +72,7 @@ class ScreenMirrorForegroundService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var heartbeatJob: Job? = null
+    private var staticKeepAliveJob: Job? = null
 
     @Volatile
     private var captureWidth: Int = 540
@@ -69,14 +84,40 @@ class ScreenMirrorForegroundService : Service() {
     private var lastFrameSentAtMs: Long = 0L
 
     @Volatile
+    private var lastEncodedJpeg: ByteArray? = null
+
+    @Volatile
     private var activeUserKey: String = ""
 
     @Volatile
     private var activeServerBase: String = TeslaMediaServerClient.SERVER_BASE
 
+    @Volatile
+    private var isContentVisible: Boolean = true
+
+    @Volatile
+    private var loggedFirstFrameUpload: Boolean = false
+
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            stopMirroringAndSelf()
+            Log.i(TAG, "MediaProjection stopped by system/user")
+            mainHandler.post { stopMirroringAndSelf() }
+        }
+
+        override fun onCapturedContentResize(width: Int, height: Int) {
+            if (width <= 0 || height <= 0) return
+            val handler = captureHandler ?: return
+            handler.post {
+                val (_, _, densityDpi) = getRealScreenMetrics()
+                val scaled = MirrorProtocol.computeScaledDimensions(width, height)
+                if (scaled.width != captureWidth || scaled.height != captureHeight) {
+                    resizeVirtualDisplaySafely(scaled.width, scaled.height, densityDpi, handler)
+                }
+            }
+        }
+
+        override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+            isContentVisible = isVisible
         }
     }
 
@@ -97,16 +138,15 @@ class ScreenMirrorForegroundService : Service() {
 
         val notification = buildNotification()
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                )
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             } else {
-                startForeground(NOTIFICATION_ID, notification)
+                0
             }
-        } catch (_: Exception) {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground(mediaProjection) failed", e)
+            MirrorStateHolder.markServiceStartAttemptFinished(e.message ?: "Foreground service denied")
             stopMirroringAndSelf()
             return START_NOT_STICKY
         }
@@ -123,6 +163,8 @@ class ScreenMirrorForegroundService : Service() {
         }
 
         if (resultCode != Activity.RESULT_OK || resultData == null) {
+            Log.e(TAG, "Missing MediaProjection resultCode/resultData")
+            MirrorStateHolder.markServiceStartAttemptFinished("Missing screen capture consent")
             stopMirroringAndSelf()
             return START_NOT_STICKY
         }
@@ -130,30 +172,33 @@ class ScreenMirrorForegroundService : Service() {
         val container = (applicationContext as? TeslaMediaApplication)?.container
         val cfg = container?.prefsRepository?.loadBridgeConfig()
         activeUserKey = cfg?.userKey?.trim().orEmpty()
-        activeServerBase = cfg?.serverBaseUrl?.trim()?.ifBlank { TeslaMediaServerClient.SERVER_BASE }
-            ?: TeslaMediaServerClient.SERVER_BASE
+        activeServerBase = resolveServerBaseUrl(cfg?.serverBaseUrl)
 
         if (activeUserKey.isEmpty()) {
+            Log.e(TAG, "Cannot start mirroring: userKey is blank")
+            MirrorStateHolder.markServiceStartAttemptFinished("Account not linked")
             stopMirroringAndSelf()
             return START_NOT_STICKY
         }
 
         stopNotified.set(false)
+        loggedFirstFrameUpload = false
+        isContentVisible = true
+        lastFrameSentAtMs = 0L
+        lastEncodedJpeg = null
         startCapturePipeline(resultCode, resultData)
         return START_NOT_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val projection = mediaProjection ?: return
+        if (mediaProjection == null || virtualDisplay == null) return
         val handler = captureHandler ?: return
         handler.post {
             val (screenW, screenH, densityDpi) = getRealScreenMetrics()
             val scaled = MirrorProtocol.computeScaledDimensions(screenW, screenH)
             if (scaled.width != captureWidth || scaled.height != captureHeight) {
-                recreateVirtualDisplay(projection, scaled.width, scaled.height, densityDpi, handler)
-                MirrorStateHolder.setMirroring(true, scaled.width, scaled.height)
-                pushMirrorStateNow(active = true, width = scaled.width, height = scaled.height)
+                resizeVirtualDisplaySafely(scaled.width, scaled.height, densityDpi, handler)
             }
         }
     }
@@ -167,6 +212,8 @@ class ScreenMirrorForegroundService : Service() {
         MirrorStateHolder.requestTileSync(this)
         heartbeatJob?.cancel()
         heartbeatJob = null
+        staticKeepAliveJob?.cancel()
+        staticKeepAliveJob = null
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -175,8 +222,16 @@ class ScreenMirrorForegroundService : Service() {
         releaseCapturePipeline()
 
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-        val projection = runCatching { manager?.getMediaProjection(resultCode, resultData) }.getOrNull()
+        val projection = try {
+            manager?.getMediaProjection(resultCode, resultData)
+        } catch (e: Exception) {
+            Log.e(TAG, "getMediaProjection failed", e)
+            MirrorStateHolder.markServiceStartAttemptFinished(e.message ?: "getMediaProjection failed")
+            stopMirroringAndSelf()
+            return
+        }
         if (projection == null) {
+            MirrorStateHolder.markServiceStartAttemptFinished("MediaProjection returned null")
             stopMirroringAndSelf()
             return
         }
@@ -187,41 +242,50 @@ class ScreenMirrorForegroundService : Service() {
         val handler = Handler(thread.looper)
         captureHandler = handler
 
-        // Android 14+ (API 34+) requires registering a MediaProjection.Callback BEFORE createVirtualDisplay
-        runCatching { projection.registerCallback(projectionCallback, handler) }
+        // Mandatory on Android 14/15 (API 34+): register MediaProjection.Callback BEFORE createVirtualDisplay
+        try {
+            projection.registerCallback(projectionCallback, handler)
+        } catch (e: Exception) {
+            Log.e(TAG, "registerCallback failed", e)
+            MirrorStateHolder.markServiceStartAttemptFinished(e.message ?: "Callback registration failed")
+            stopMirroringAndSelf()
+            return
+        }
 
         val (screenW, screenH, densityDpi) = getRealScreenMetrics()
         val scaled = MirrorProtocol.computeScaledDimensions(screenW, screenH)
-        recreateVirtualDisplay(projection, scaled.width, scaled.height, densityDpi, handler)
+        val created = createInitialVirtualDisplay(projection, scaled.width, scaled.height, densityDpi, handler)
+        if (!created) {
+            MirrorStateHolder.markServiceStartAttemptFinished("VirtualDisplay creation failed")
+            stopMirroringAndSelf()
+            return
+        }
 
+        Log.i(TAG, "S3XY Mirror started: ${scaled.width}x${scaled.height} -> $activeServerBase (userKey=$activeUserKey)")
         MirrorStateHolder.setMirroring(true, scaled.width, scaled.height)
+        MirrorStateHolder.markServiceStartAttemptFinished(null)
         MirrorStateHolder.requestTileSync(this)
         startHeartbeatLoop()
+        startStaticKeepAliveLoop()
     }
 
-    private fun recreateVirtualDisplay(
+    private fun createInitialVirtualDisplay(
         projection: MediaProjection,
         width: Int,
         height: Int,
         densityDpi: Int,
         handler: Handler
-    ) {
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { imageReader?.close() }
-        imageReader = null
-
+    ): Boolean {
         captureWidth = width
         captureHeight = height
 
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
         reader.setOnImageAvailableListener({ r ->
             onImageAvailable(r, width, height)
         }, handler)
         imageReader = reader
 
-        virtualDisplay = runCatching {
+        val display = try {
             projection.createVirtualDisplay(
                 VIRTUAL_DISPLAY_NAME,
                 width,
@@ -232,19 +296,60 @@ class ScreenMirrorForegroundService : Service() {
                 null,
                 handler
             )
-        }.getOrNull()
-
-        if (virtualDisplay == null) {
-            stopMirroringAndSelf()
+        } catch (e: Exception) {
+            Log.e(TAG, "createVirtualDisplay failed", e)
+            null
         }
+        virtualDisplay = display
+        return display != null
+    }
+
+    /**
+     * Resizes the active VirtualDisplay in place (`resize` + `setSurface`) WITHOUT calling
+     * `projection.createVirtualDisplay(...)` again, which is forbidden on Android 14/15 single-use tokens.
+     */
+    private fun resizeVirtualDisplaySafely(
+        newWidth: Int,
+        newHeight: Int,
+        densityDpi: Int,
+        handler: Handler
+    ) {
+        val display = virtualDisplay ?: return
+        val oldReader = imageReader
+
+        captureWidth = newWidth
+        captureHeight = newHeight
+        lastEncodedJpeg = null
+
+        val newReader = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
+        newReader.setOnImageAvailableListener({ r ->
+            onImageAvailable(r, newWidth, newHeight)
+        }, handler)
+        imageReader = newReader
+
+        runCatching {
+            display.resize(newWidth, newHeight, densityDpi)
+            display.surface = newReader.surface
+        }.onFailure { e ->
+            Log.e(TAG, "VirtualDisplay resize/setSurface failed", e)
+        }
+
+        if (oldReader != null) {
+            runCatching { oldReader.setOnImageAvailableListener(null, null) }
+            runCatching { oldReader.close() }
+        }
+
+        MirrorStateHolder.setMirroring(true, newWidth, newHeight)
+        pushMirrorStateNow(active = true, width = newWidth, height = newHeight)
     }
 
     private fun onImageAvailable(reader: ImageReader, width: Int, height: Int) {
         val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
         var handoffToUploader = false
         try {
+            if (!isContentVisible) return
             val nowMs = System.currentTimeMillis()
-            if (nowMs - lastFrameSentAtMs < MirrorProtocol.MIN_FRAME_INTERVAL_MS) {
+            if (lastFrameSentAtMs > 0L && nowMs - lastFrameSentAtMs < MirrorProtocol.MIN_FRAME_INTERVAL_MS) {
                 return
             }
             // Drop frame immediately if previous HTTP POST is still in progress (zero queue buildup)
@@ -258,6 +363,7 @@ class ScreenMirrorForegroundService : Service() {
                 return
             }
             val buffer = plane.buffer
+            buffer.rewind()
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
             val rowPadding = rowStride - pixelStride * width
@@ -288,37 +394,69 @@ class ScreenMirrorForegroundService : Service() {
                 return
             }
 
+            lastEncodedJpeg = jpegBytes
             lastFrameSentAtMs = nowMs
-            val userKey = activeUserKey
-            val serverBase = activeServerBase
-            val container = (applicationContext as? TeslaMediaApplication)?.container
-            if (container == null || userKey.isEmpty()) {
+            handoffToUploader = dispatchFrameUpload(width, height, jpegBytes)
+            if (!handoffToUploader) {
                 isUploading.set(false)
-                return
             }
-
-            handoffToUploader = true
-            serviceScope.launch(Dispatchers.IO) {
-                try {
-                    container.serverClient.postMirrorFrame(
-                        userKey = userKey,
-                        width = width,
-                        height = height,
-                        jpegBytes = jpegBytes,
-                        serverBase = serverBase
-                    )
-                } catch (_: Throwable) {
-                    // Best-effort real-time frame push; never crash capture loop
-                } finally {
-                    isUploading.set(false)
-                }
-            }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "Frame capture/encode error: ${t.message}")
             if (!handoffToUploader) {
                 isUploading.set(false)
             }
         } finally {
             runCatching { image.close() }
+        }
+    }
+
+    private fun dispatchFrameUpload(width: Int, height: Int, jpegBytes: ByteArray): Boolean {
+        val userKey = activeUserKey
+        val serverBase = activeServerBase
+        val container = (applicationContext as? TeslaMediaApplication)?.container
+        if (container == null || userKey.isEmpty()) {
+            return false
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                val ok = container.serverClient.postMirrorFrame(
+                    userKey = userKey,
+                    width = width,
+                    height = height,
+                    jpegBytes = jpegBytes,
+                    serverBase = serverBase
+                )
+                if (!loggedFirstFrameUpload) {
+                    loggedFirstFrameUpload = true
+                    Log.i(TAG, "First mirror frame upload ok=$ok (${jpegBytes.size} bytes, ${width}x${height})")
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Mirror frame upload error: ${t.message}")
+            } finally {
+                isUploading.set(false)
+            }
+        }
+        return true
+    }
+
+    /**
+     * SurfaceFlinger only notifies ImageReader when pixels change. Re-sending the latest
+     * encoded JPEG once per second while static ensures the Tesla browser always has a fresh frame.
+     */
+    private fun startStaticKeepAliveLoop() {
+        staticKeepAliveJob?.cancel()
+        staticKeepAliveJob = serviceScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(STATIC_KEEPALIVE_INTERVAL_MS)
+                val cached = lastEncodedJpeg ?: continue
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastFrameSentAtMs >= STATIC_KEEPALIVE_INTERVAL_MS && isUploading.compareAndSet(false, true)) {
+                    lastFrameSentAtMs = nowMs
+                    if (!dispatchFrameUpload(captureWidth, captureHeight, cached)) {
+                        isUploading.set(false)
+                    }
+                }
+            }
         }
     }
 
@@ -366,7 +504,7 @@ class ScreenMirrorForegroundService : Service() {
         notifyStopOnce()
         MirrorStateHolder.setMirroring(false)
         MirrorStateHolder.requestTileSync(this)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
@@ -387,6 +525,8 @@ class ScreenMirrorForegroundService : Service() {
     private fun releaseCapturePipeline() {
         heartbeatJob?.cancel()
         heartbeatJob = null
+        staticKeepAliveJob?.cancel()
+        staticKeepAliveJob = null
 
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
@@ -406,6 +546,7 @@ class ScreenMirrorForegroundService : Service() {
         captureThread = null
         captureHandler = null
         runCatching { thread?.quitSafely() }
+        lastEncodedJpeg = null
         isUploading.set(false)
     }
 
@@ -423,6 +564,15 @@ class ScreenMirrorForegroundService : Service() {
             val h = if (dm.heightPixels > 0) dm.heightPixels else resources.displayMetrics.heightPixels
             val d = if (dm.densityDpi > 0) dm.densityDpi else density
             Triple(w.coerceAtLeast(2), h.coerceAtLeast(2), d)
+        }
+    }
+
+    private fun resolveServerBaseUrl(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty().trimEnd('/')
+        return if (trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            TeslaMediaServerClient.SERVER_BASE
         }
     }
 
@@ -480,9 +630,12 @@ class ScreenMirrorForegroundService : Service() {
     }
 
     companion object {
+        private const val TAG = "S3xyMirror"
         private const val CHANNEL_ID = "s3xy_mirror_silent_v1"
         private const val NOTIFICATION_ID = 2120
         private const val VIRTUAL_DISPLAY_NAME = "S3XYMirrorDisplay"
+        private const val IMAGE_READER_MAX_IMAGES = 3
+        private const val STATIC_KEEPALIVE_INTERVAL_MS = 1_000L
 
         const val ACTION_START = "com.teslakey.companion.mirror.ACTION_START"
         const val ACTION_STOP = "com.teslakey.companion.mirror.ACTION_STOP"
