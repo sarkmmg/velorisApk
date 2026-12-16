@@ -4,6 +4,8 @@ import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.TrustedDeviceRecord
+import com.teslakey.companion.mirror.MirrorCommand
+import com.teslakey.companion.mirror.MirrorProtocol
 import com.teslakey.companion.telemetry.TelemetryMapper
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import kotlinx.coroutines.Dispatchers
@@ -175,6 +177,15 @@ class TeslaMediaServerClient(
         fetchFirebaseAuthIdToken(forceRefresh)
     }
 ) {
+    private val mirrorHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     internal fun rtdbUrl(path: String, authToken: String? = null): String {
@@ -596,6 +607,77 @@ class TeslaMediaServerClient(
         )
     }
 
+    suspend fun updateMirrorState(
+        userKey: String,
+        active: Boolean,
+        width: Int? = null,
+        height: Int? = null,
+        updatedAt: Long = System.currentTimeMillis()
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey for mirrorState update")
+        }
+        val body = MirrorProtocol.encodeMirrorStateJson(
+            active = active,
+            width = width,
+            height = height,
+            updatedAt = updatedAt
+        )
+        putJson("${encodeSegment(cleanKey)}/mirrorState", body)
+    }
+
+    suspend fun fetchMirrorCommand(userKey: String): MirrorCommand? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null
+        val raw = getRaw("${encodeSegment(cleanKey)}/mirrorCommand")
+        MirrorProtocol.parseMirrorCommandJson(raw)
+    }
+
+    suspend fun deleteMirrorCommand(userKey: String): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey for mirrorCommand delete")
+        }
+        deletePath("${encodeSegment(cleanKey)}/mirrorCommand")
+    }
+
+    suspend fun postMirrorFrame(
+        userKey: String,
+        width: Int,
+        height: Int,
+        jpegBytes: ByteArray,
+        serverBase: String = SERVER_BASE
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty() || width <= 0 || height <= 0 || jpegBytes.isEmpty()) return@withContext false
+        val url = MirrorProtocol.buildMirrorFrameUrl(cleanKey, width, height, serverBase)
+        val req = Request.Builder()
+            .url(url)
+            .post(jpegBytes.toRequestBody(JPEG_MEDIA_TYPE))
+            .header("Content-Type", "image/jpeg")
+            .build()
+        runCatching {
+            mirrorHttpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    suspend fun postMirrorStop(
+        userKey: String,
+        serverBase: String = SERVER_BASE
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext false
+        val url = MirrorProtocol.buildMirrorStopUrl(cleanKey, serverBase)
+        val req = Request.Builder()
+            .url(url)
+            .post(ByteArray(0).toRequestBody(null))
+            .build()
+        runCatching {
+            mirrorHttpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     suspend fun syncPairIndexAndAccountCode(
         userKey: String,
         email: String
@@ -704,6 +786,7 @@ class TeslaMediaServerClient(
         const val PENDING_COMMAND_MAX_AGE_MS = 60_000L
         private const val MAX_FUTURE_CLOCK_SKEW_MS = 60_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val JPEG_MEDIA_TYPE = "image/jpeg".toMediaType()
         private val SIX_DIGIT_CODE_REGEX = Regex("^\\d{6}$")
         private val parserJson = Json { ignoreUnknownKeys = true }
 

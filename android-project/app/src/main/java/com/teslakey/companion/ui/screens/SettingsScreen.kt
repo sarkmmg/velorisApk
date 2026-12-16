@@ -62,6 +62,7 @@ import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.ui.components.CarGatewayModeCard
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
+import com.teslakey.companion.ui.components.S3xyMirrorCard
 import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
 import com.teslakey.companion.ui.components.VehicleModelPreset
@@ -102,6 +103,13 @@ fun SettingsScreen(
     isIgnoringBatteryOptimizations: Boolean = false,
     onToggleCarGatewayMode: (Boolean) -> Unit = {},
     onRequestIgnoreBatteryOptimizations: () -> Unit = {},
+    isMirroring: Boolean = false,
+    mirrorWidth: Int = 0,
+    mirrorHeight: Int = 0,
+    isMirrorAccessibilityEnabled: Boolean = false,
+    onToggleMirroring: (Boolean) -> Unit = {},
+    onOpenMirrorAccessibilitySettings: () -> Unit = {},
+    onOpenAppInfo: () -> Unit = {},
     onSendNow: () -> Unit,
     onOpenQrPairing: () -> Unit,
     onClearWebCache: () -> Unit,
@@ -369,6 +377,17 @@ fun SettingsScreen(
             isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
             onToggleCarGatewayMode = onToggleCarGatewayMode,
             onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
+        )
+
+        // S3XY Mirror (Screen Mirroring + Remote Touch Control)
+        S3xyMirrorCard(
+            isMirroring = isMirroring,
+            mirrorWidth = mirrorWidth,
+            mirrorHeight = mirrorHeight,
+            isAccessibilityEnabled = isMirrorAccessibilityEnabled,
+            onToggleMirroring = onToggleMirroring,
+            onOpenAccessibilitySettings = onOpenMirrorAccessibilitySettings,
+            onOpenAppInfo = onOpenAppInfo
         )
 
         // Trusted Devices Card (/teslamedia/{userKey}/devices/{deviceId})

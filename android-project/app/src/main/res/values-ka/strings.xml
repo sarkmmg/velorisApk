@@ -460,4 +460,25 @@
     <string name="car_gateway_active_summary">On-Demand BLE აქტიურია: ბრძანებიდან 5 წმ-ში წყვეტს BLE-ს Walk-Away ჩაკეტვის დასაცავად · GPS 5 წმ მოძრაობისას / 10 წთ პარკინგზე · ტელემეტრია 15 წთ (დატენვისას 2 წთ)</string>
     <string name="battery_opt_disable_btn">ბატარეის ოპტიმიზაციის გამორთვა (24/7 ფონური რეჟიმი)</string>
     <string name="battery_opt_disabled_status">ბატარეის ოპტიმიზაცია გამორთულია — ფონური სერვისი დაცულია</string>
+
+    <!-- S3XY Mirror (ეკრანის გაზიარება და შეხებით მართვა) -->
+    <string name="mirror_tile_label">S3XY Mirror</string>
+    <string name="mirror_tile_subtitle_on">ჩართულია</string>
+    <string name="mirror_tile_subtitle_off">გამორთულია</string>
+    <string name="mirror_notification_channel_name">S3XY Mirror</string>
+    <string name="mirror_notification_title">S3XY Mirror</string>
+    <string name="mirror_notification_text">ეკრანი გაზიარებულია Tesla-ზე</string>
+    <string name="mirror_stop_action">გაჩერება</string>
+    <string name="mirror_start_failed">ეკრანის გაზიარება ვერ ჩაირთო</string>
+    <string name="mirror_login_required">ჯერ შედით ან დააკავშირეთ S3XY Drive ანგარიში</string>
+    <string name="mirror_accessibility_label">S3XY Mirror შეხებით მართვა</string>
+    <string name="mirror_accessibility_desc">უზრუნველყოფს ტელეფონის ეკრანზე შეხებას, სვაიპს და აპების გახსნას Tesla-ს ბრაუზერიდან S3XY Mirror-ის გამოყენებისას.</string>
+    <string name="mirror_card_title">📱 S3XY Mirror (ეკრანის გაზიარება)</string>
+    <string name="mirror_toggle_label">ეკრანის გაზიარება Tesla-ზე</string>
+    <string name="mirror_toggle_desc">ცოცხალი ტრანსლაცია Tesla-ს ბრაუზერში (ხელმისაწვდომია ზედა ფარდის ღილაკითაც)</string>
+    <string name="mirror_active_status">ტრანსლაცია აქტიურია · %1$d×%2$d</string>
+    <string name="mirror_accessibility_btn">👆 შეხებით მართვის ჩართვა (Accessibility)</string>
+    <string name="mirror_accessibility_enabled_status">შეხებით მართვა (Accessibility) ჩართულია</string>
+    <string name="mirror_restricted_settings_hint">Android 13/14+-ზე თუ სერვისი დაბლოკილია, ჯერ გახსენი აპის ინფო (App Info) → ⋮ → შეზღუდული პარამეტრების დაშვება (Allow restricted settings)</string>
+    <string name="mirror_open_app_info_btn">აპის ინფოს გახსნა (App Info)</string>
 </resources>

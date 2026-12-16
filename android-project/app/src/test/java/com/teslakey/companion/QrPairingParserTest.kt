@@ -721,4 +721,79 @@ class QrPairingParserTest {
         )
         assertEquals("refresh_telemetry", refreshResolved?.commandId)
     }
+
+    @Test
+    fun s3xyMirrorScalesAspectRatioParsesCommandsAndBuildsUrlsCorrectly() {
+        // 1. Portrait 1080x2340 -> 540x1170; Landscape 2340x1080 -> 1170x540
+        val portrait = com.teslakey.companion.mirror.MirrorProtocol.computeScaledDimensions(1080, 2340)
+        assertEquals(540, portrait.width)
+        assertEquals(1170, portrait.height)
+
+        val landscape = com.teslakey.companion.mirror.MirrorProtocol.computeScaledDimensions(2340, 1080)
+        assertEquals(1170, landscape.width)
+        assertEquals(540, landscape.height)
+
+        // Small screen is not upscaled and stays even
+        val small = com.teslakey.companion.mirror.MirrorProtocol.computeScaledDimensions(480, 800)
+        assertEquals(480, small.width)
+        assertEquals(800, small.height)
+
+        // 2. mirrorState JSON encoding
+        val activeJson = com.teslakey.companion.mirror.MirrorProtocol.encodeMirrorStateJson(
+            active = true,
+            width = 540,
+            height = 1170,
+            updatedAt = 1_734_280_000_000L
+        )
+        assertTrue(activeJson.contains("\"active\":true"))
+        assertTrue(activeJson.contains("\"width\":540"))
+        assertTrue(activeJson.contains("\"height\":1170"))
+        assertTrue(activeJson.contains("\"updatedAt\":1734280000000"))
+
+        val inactiveJson = com.teslakey.companion.mirror.MirrorProtocol.encodeMirrorStateJson(
+            active = false,
+            updatedAt = 1_734_280_005_000L
+        )
+        assertTrue(inactiveJson.contains("\"active\":false"))
+        assertFalse(inactiveJson.contains("\"width\""))
+
+        // 3. mirrorCommand parsing, clamping, and 10s freshness window
+        val now = 1_734_280_010_000L
+        val tap = com.teslakey.companion.mirror.MirrorProtocol.parseMirrorCommandJson(
+            """{"type":"tap","x":0.5,"y":0.25,"ts":1734280005000}"""
+        )
+        assertNotNull(tap)
+        assertEquals("tap", tap!!.type)
+        assertEquals(0.5f, tap.x, 0.0001f)
+        assertEquals(0.25f, tap.y, 0.0001f)
+        assertTrue(com.teslakey.companion.mirror.MirrorProtocol.isMirrorCommandFresh(tap.ts, now))
+        assertFalse(com.teslakey.companion.mirror.MirrorProtocol.isMirrorCommandFresh(now - 10_001L, now))
+        assertEquals(540f, com.teslakey.companion.mirror.MirrorProtocol.normalizedToPixel(0.5f, 1080), 0.1f)
+
+        val swipe = com.teslakey.companion.mirror.MirrorProtocol.parseMirrorCommandJson(
+            """{"type":"swipe","x1":0.1,"y1":0.8,"x2":0.9,"y2":0.2,"durationMs":25,"ts":1734280009000}"""
+        )
+        assertNotNull(swipe)
+        assertEquals("swipe", swipe!!.type)
+        assertEquals(80L, swipe.durationMs) // clamped to >= 80ms
+
+        val launch = com.teslakey.companion.mirror.MirrorProtocol.parseMirrorCommandJson(
+            """{"type":"launch_app","pkg":"com.google.android.youtube","ts":1734280009500}"""
+        )
+        assertNotNull(launch)
+        assertEquals("com.google.android.youtube", launch!!.pkg)
+        assertTrue(com.teslakey.companion.mirror.MirrorProtocol.isValidPackageName(launch.pkg))
+        assertFalse(com.teslakey.companion.mirror.MirrorProtocol.isValidPackageName("not a pkg"))
+        assertNull(com.teslakey.companion.mirror.MirrorProtocol.parseMirrorCommandJson("null"))
+
+        // 4. Mirror HTTP endpoint URLs
+        assertEquals(
+            "https://teslamedia.onrender.com/api/drive-stream/mirror/frame?userKey=sarkmmg&w=540&h=1170",
+            com.teslakey.companion.mirror.MirrorProtocol.buildMirrorFrameUrl("sarkmmg", 540, 1170, TeslaMediaServerClient.SERVER_BASE)
+        )
+        assertEquals(
+            "https://teslamedia.onrender.com/api/drive-stream/mirror/stop?userKey=sarkmmg",
+            com.teslakey.companion.mirror.MirrorProtocol.buildMirrorStopUrl("sarkmmg", TeslaMediaServerClient.SERVER_BASE)
+        )
+    }
 }

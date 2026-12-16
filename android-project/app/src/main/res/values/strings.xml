@@ -460,4 +460,25 @@
     <string name="car_gateway_active_summary">On-Demand BLE active: disconnects 5s after commands to protect Walk-Away Lock · GPS every 5s driving / 10m parked · Telemetry every 15m (2m charging)</string>
     <string name="battery_opt_disable_btn">Disable Battery Optimization (24/7 Background)</string>
     <string name="battery_opt_disabled_status">Battery optimization disabled — background service protected</string>
+
+    <!-- S3XY Mirror (Screen Mirroring & Remote Touch Control) -->
+    <string name="mirror_tile_label">S3XY Mirror</string>
+    <string name="mirror_tile_subtitle_on">Sharing</string>
+    <string name="mirror_tile_subtitle_off">Off</string>
+    <string name="mirror_notification_channel_name">S3XY Mirror</string>
+    <string name="mirror_notification_title">S3XY Mirror</string>
+    <string name="mirror_notification_text">Sharing screen to Tesla</string>
+    <string name="mirror_stop_action">Stop</string>
+    <string name="mirror_start_failed">Unable to start screen mirroring</string>
+    <string name="mirror_login_required">Sign in or link your S3XY Drive account first</string>
+    <string name="mirror_accessibility_label">S3XY Mirror Remote Touch</string>
+    <string name="mirror_accessibility_desc">Allows touching, swiping, and launching apps on this phone from your Tesla browser while using S3XY Mirror.</string>
+    <string name="mirror_card_title">📱 S3XY Mirror (Screen Mirroring)</string>
+    <string name="mirror_toggle_label">Share screen to Tesla</string>
+    <string name="mirror_toggle_desc">Live 540px JPEG stream to Tesla browser (also available as Quick Settings tile)</string>
+    <string name="mirror_active_status">Streaming live · %1$d×%2$d</string>
+    <string name="mirror_accessibility_btn">👆 Enable Remote Touch (Accessibility)</string>
+    <string name="mirror_accessibility_enabled_status">Remote Touch Control is active</string>
+    <string name="mirror_restricted_settings_hint">On Android 13/14+, if the service is restricted, first open App Info → ⋮ → Allow restricted settings.</string>
+    <string name="mirror_open_app_info_btn">Open App Info</string>
 </resources>

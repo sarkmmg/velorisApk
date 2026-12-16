@@ -35,6 +35,7 @@ import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
+import com.teslakey.companion.mirror.MirrorStateHolder
 import com.teslakey.companion.server.AccountVehicleRecord
 import com.teslakey.companion.server.CarGatewayManager
 import com.teslakey.companion.server.PairInputResult
@@ -84,6 +85,7 @@ class MainActivity : FragmentActivity() {
     private var isBluetoothEnabled by mutableStateOf(false)
     private var isLocationRequiredAndOff by mutableStateOf(false)
     private var isIgnoringBatteryOptimizations by mutableStateOf(false)
+    private var isMirrorAccessibilityEnabled by mutableStateOf(false)
     private var isAsleep by mutableStateOf(false)
     private var isSyncing by mutableStateOf(false)
     private var telemetryError by mutableStateOf<String?>(null)
@@ -293,6 +295,10 @@ class MainActivity : FragmentActivity() {
             val uploadState by uploader.state.collectAsState()
             val vehicleLocation by uploader.vehicleLocation.collectAsState()
             val isRefreshingLocation by uploader.isRefreshingLocation.collectAsState()
+            val isMirroring by MirrorStateHolder.isMirroring.collectAsState()
+            val mirrorWidth by MirrorStateHolder.mirrorWidth.collectAsState()
+            val mirrorHeight by MirrorStateHolder.mirrorHeight.collectAsState()
+            val isAccessibilityRunning by MirrorStateHolder.isAccessibilityRunning.collectAsState()
 
             LaunchedEffect(sessionReady) {
                 if (sessionReady && !bridgeConfig.isKeyEnrolled) {
@@ -654,6 +660,23 @@ class MainActivity : FragmentActivity() {
                     onRequestIgnoreBatteryOptimizations = {
                         requestIgnoreBatteryOptimizations()
                     },
+                    isMirroring = isMirroring,
+                    mirrorWidth = mirrorWidth,
+                    mirrorHeight = mirrorHeight,
+                    isMirrorAccessibilityEnabled = isMirrorAccessibilityEnabled || isAccessibilityRunning,
+                    onToggleMirroring = { enabled ->
+                        if (enabled) {
+                            MirrorStateHolder.requestStartMirroring(this)
+                        } else {
+                            MirrorStateHolder.requestStopMirroring(this)
+                        }
+                    },
+                    onOpenMirrorAccessibilitySettings = {
+                        openAccessibilitySettings()
+                    },
+                    onOpenAppInfo = {
+                        openAppSettings()
+                    },
                     onSyncTelemetryNow = { wake -> syncTelemetryOnce(wake) },
                     onLinkByQrOrCode = { rawInput ->
                         val res = uploader.linkByQrOrSixDigitCode(rawInput)
@@ -832,6 +855,15 @@ class MainActivity : FragmentActivity() {
         isBluetoothEnabled = bleEngine.isBluetoothEnabled()
         isLocationRequiredAndOff = BlePermissions.isLocationRequiredForBle() && !BlePermissions.isLocationOn(this)
         isIgnoringBatteryOptimizations = BlePermissions.isIgnoringBatteryOptimizations(this)
+        isMirrorAccessibilityEnabled = MirrorStateHolder.isAccessibilityServiceEnabled(this)
+    }
+
+    private fun openAccessibilitySettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }.onFailure {
+            openAppSettings()
+        }
     }
 
     private fun requestIgnoreBatteryOptimizations() {
@@ -950,6 +982,10 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?, isColdStart: Boolean = false) {
         if (intent == null) return
+        if (intent.action == "android.service.quicksettings.action.QS_TILE_PREFERENCES") {
+            activeDestination = TeslaKeyDestination.SETTINGS
+            return
+        }
         if (intent.action == Intent.ACTION_VIEW) {
             val dataUri = intent.data ?: return
             val urlString = dataUri.toString()

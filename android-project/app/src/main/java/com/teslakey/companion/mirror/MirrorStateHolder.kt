@@ -1,0 +1,124 @@
+package com.teslakey.companion.mirror
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.service.quicksettings.TileService
+import android.text.TextUtils
+import com.teslakey.companion.TeslaMediaApplication
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Process-wide state & control hub for S3XY Mirror so Quick Settings Tile,
+ * ScreenMirrorForegroundService, RemoteControlAccessibilityService, and Compose UI stay in sync.
+ */
+object MirrorStateHolder {
+
+    private val _isMirroring = MutableStateFlow(false)
+    val isMirroring: StateFlow<Boolean> = _isMirroring.asStateFlow()
+
+    private val _mirrorWidth = MutableStateFlow(0)
+    val mirrorWidth: StateFlow<Int> = _mirrorWidth.asStateFlow()
+
+    private val _mirrorHeight = MutableStateFlow(0)
+    val mirrorHeight: StateFlow<Int> = _mirrorHeight.asStateFlow()
+
+    private val _isAccessibilityRunning = MutableStateFlow(false)
+    val isAccessibilityRunning: StateFlow<Boolean> = _isAccessibilityRunning.asStateFlow()
+
+    fun setMirroring(active: Boolean, width: Int = 0, height: Int = 0) {
+        _isMirroring.value = active
+        if (active && width > 0 && height > 0) {
+            _mirrorWidth.value = width
+            _mirrorHeight.value = height
+        } else if (!active) {
+            _mirrorWidth.value = 0
+            _mirrorHeight.value = 0
+        }
+    }
+
+    fun setAccessibilityRunning(running: Boolean) {
+        _isAccessibilityRunning.value = running
+    }
+
+    fun requestStartMirroring(context: Context) {
+        val intent = Intent(context, MirrorPermissionActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun requestStopMirroring(context: Context) {
+        val appContext = context.applicationContext
+        val wasRunning = _isMirroring.value
+        setMirroring(false)
+        requestTileSync(appContext)
+
+        runCatching {
+            val stopIntent = Intent(appContext, ScreenMirrorForegroundService::class.java).apply {
+                action = ScreenMirrorForegroundService.ACTION_STOP
+            }
+            appContext.startService(stopIntent)
+        }.onFailure {
+            runCatching {
+                appContext.stopService(Intent(appContext, ScreenMirrorForegroundService::class.java))
+            }
+        }
+
+        // Always guarantee stop notification to backend + Firebase even if service was already killed
+        if (!wasRunning) {
+            notifyMirrorStoppedAsync(appContext)
+        }
+    }
+
+    fun notifyMirrorStoppedAsync(context: Context) {
+        val app = context.applicationContext as? TeslaMediaApplication ?: return
+        val container = app.container
+        container.appScope.launch(Dispatchers.IO) {
+            val userKey = container.prefsRepository.loadBridgeConfig().userKey.trim()
+            if (userKey.isNotEmpty()) {
+                runCatching { container.serverClient.postMirrorStop(userKey) }
+                runCatching { container.serverClient.updateMirrorState(userKey = userKey, active = false) }
+            }
+        }
+    }
+
+    fun requestTileSync(context: Context) {
+        runCatching {
+            TileService.requestListeningState(
+                context.applicationContext,
+                ComponentName(context.applicationContext, MirrorTileService::class.java)
+            )
+        }
+    }
+
+    fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        if (_isAccessibilityRunning.value) return true
+        val expectedComponent = ComponentName(context, RemoteControlAccessibilityService::class.java)
+        val expectedFlat = expectedComponent.flattenToString()
+        val expectedShort = expectedComponent.flattenToShortString()
+        val enabledServices = runCatching {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        }.getOrNull() ?: return false
+
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabledServices)
+        while (splitter.hasNext()) {
+            val entry = splitter.next().trim()
+            if (entry.equals(expectedFlat, ignoreCase = true) ||
+                entry.equals(expectedShort, ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+}

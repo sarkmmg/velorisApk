@@ -241,7 +241,7 @@ class CarGatewayManager(
             lastPeriodicSyncMs = System.currentTimeMillis()
             val payload = result.telemetry
             if (payload != null) {
-                lastKnownCharging = payload.charging.state.equals("Charging", ignoreCase = true)
+                lastKnownCharging = payload.charging?.state.equals("Charging", ignoreCase = true)
                 uploader.submitSnapshot(payload, immediate = true, fromLiveBle = true)
                 serverClient.uploadVehicleTelemetry(userKey, vin, payload)
             }
