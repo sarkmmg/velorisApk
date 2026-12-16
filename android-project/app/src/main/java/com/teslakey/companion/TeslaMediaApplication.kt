@@ -9,6 +9,7 @@ import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.server.RemoteCommandPoller
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploader
+import com.teslakey.companion.server.YouTubeStreamResolver
 import com.teslakey.companion.update.AppUpdater
 import com.teslakey.companion.widget.S3xyDriveWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,7 @@ class AppContainer(application: Application) {
     )
     val uploader = TeslaMediaUploader(prefsRepository, serverClient, appScope)
     val remoteCommandPoller = RemoteCommandPoller(prefsRepository, serverClient, bleEngine, uploader, appScope)
+    val youtubeStreamResolver = YouTubeStreamResolver(prefsRepository, serverClient, appScope)
     val appUpdater = AppUpdater(application.applicationContext)
     @Volatile
     var hasAutoCheckedUpdateThisSession: Boolean = false
@@ -75,6 +77,7 @@ class AppContainer(application: Application) {
             }
         }
         remoteCommandPoller.start()
+        youtubeStreamResolver.start()
     }
 }
 
@@ -93,6 +96,7 @@ class TeslaMediaApplication : Application() {
             override fun onStart(owner: LifecycleOwner) {
                 container.bleEngine.onAppForegrounded()
                 container.uploader.startLocationTracking()
+                container.youtubeStreamResolver.start()
                 startForegroundPolling()
             }
 

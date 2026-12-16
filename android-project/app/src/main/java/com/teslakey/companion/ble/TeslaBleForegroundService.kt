@@ -65,6 +65,7 @@ class TeslaBleForegroundService : Service() {
         registerScreenOnReceiver()
         val container = (applicationContext as? TeslaMediaApplication)?.container
         container?.remoteCommandPoller?.start()
+        container?.youtubeStreamResolver?.start()
         container?.bleEngine?.ensureProximityMonitorRunning()
         startBackgroundPollLoop()
     }
@@ -76,6 +77,7 @@ class TeslaBleForegroundService : Service() {
         }
         val container = (applicationContext as? TeslaMediaApplication)?.container
         container?.remoteCommandPoller?.start()
+        container?.youtubeStreamResolver?.start()
         container?.bleEngine?.ensureProximityMonitorRunning()
         if (backgroundPollJob?.isActive != true) {
             startBackgroundPollLoop()

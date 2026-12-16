@@ -125,6 +125,18 @@ private data class RtdbPairIndexBody(
     val updatedAt: Long
 )
 
+data class YtResolveRequest(
+    val videoId: String,
+    val requestedAt: Long
+)
+
+@Serializable
+data class YtResolveResult(
+    val videoId: String,
+    val streamUrl: String,
+    val resolvedAt: Long
+)
+
 /**
  * Direct Firebase Realtime Database REST client for S3XY Drive.
  *
@@ -577,6 +589,33 @@ class TeslaMediaServerClient(
             putJson("_globalConfig/defaultTheme", "\"$normalized\"")
         }
 
+    suspend fun fetchYtResolveRequest(userKey: String): YtResolveRequest? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null
+        val raw = getRaw("${encodeSegment(cleanKey)}/ytResolveRequest")
+        parseYtResolveRequestJson(raw)
+    }
+
+    suspend fun writeYtResolveResult(
+        userKey: String,
+        result: YtResolveResult
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey for ytResolveResult")
+        }
+        val body = json.encodeToString(YtResolveResult.serializer(), result)
+        putJson("${encodeSegment(cleanKey)}/ytResolveResult", body)
+    }
+
+    suspend fun deleteYtResolveRequest(userKey: String): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey for ytResolveRequest delete")
+        }
+        deletePath("${encodeSegment(cleanKey)}/ytResolveRequest")
+    }
+
     private fun extractErrorMessage(rawBody: String): String? {
         if (rawBody.isBlank()) return null
         val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
@@ -753,6 +792,19 @@ class TeslaMediaServerClient(
                 accuracy = accuracy,
                 updatedAt = updatedAt,
                 source = source
+            )
+        }
+
+        fun parseYtResolveRequestJson(rawJson: String?): YtResolveRequest? {
+            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return null
+            val obj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return null
+            val videoId = obj["videoId"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val requestedAt = obj["requestedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            if (videoId.isEmpty() && requestedAt <= 0L) return null
+            return YtResolveRequest(
+                videoId = videoId,
+                requestedAt = requestedAt
             )
         }
 

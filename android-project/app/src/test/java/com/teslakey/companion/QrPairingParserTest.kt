@@ -5,6 +5,8 @@ import com.teslakey.companion.server.PairInputResult
 import com.teslakey.companion.server.TeslaMediaServerClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -481,5 +483,91 @@ class QrPairingParserTest {
         // Non-Tesla VIN should NOT trigger automatic Tesla model detection (falls back to manual selection)
         val nonTesla = com.teslakey.companion.ble.VinUtils.parseVinInfo("WBA3A5C50CF256991")!!
         assertFalse(nonTesla.isKnownTeslaModel)
+    }
+
+    @Test
+    fun parsesAndValidatesYtResolveRequestAndFreshnessWindow() {
+        val now = 1_734_280_010_000L
+        val parsed = TeslaMediaServerClient.parseYtResolveRequestJson(
+            """{"videoId":"aqz-KE-bpKQ","requestedAt":1734280000000}"""
+        )
+        assertNotNull(parsed)
+        assertEquals("aqz-KE-bpKQ", parsed!!.videoId)
+        assertEquals(1_734_280_000_000L, parsed.requestedAt)
+        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isValidVideoId(parsed.videoId))
+        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(parsed.requestedAt, now))
+
+        // Exact 30s boundary is fresh; 30s + 1ms is stale
+        assertTrue(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(now - 30_000L, now))
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(now - 30_001L, now))
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isFreshRequest(0L, now))
+
+        // Reject invalid video IDs and null payloads
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidVideoId("bad"))
+        assertFalse(com.teslakey.companion.server.YouTubeStreamResolver.isValidVideoId("aqz-KE-bpK!"))
+        assertNull(TeslaMediaServerClient.parseYtResolveRequestJson("null"))
+    }
+
+    @Test
+    fun buildsInnertubePayloadsAndExtractsHlsOrItag18Streams() {
+        val iosPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
+            "aqz-KE-bpKQ",
+            com.teslakey.companion.server.InnertubeClient.IOS
+        )
+        assertTrue(iosPayload.contains("\"clientName\":\"IOS\""))
+        assertTrue(iosPayload.contains("\"clientVersion\":\"19.29.1\""))
+        assertTrue(iosPayload.contains("\"videoId\":\"aqz-KE-bpKQ\""))
+
+        val androidPayload = com.teslakey.companion.server.YouTubeStreamResolver.buildInnertubePayload(
+            "aqz-KE-bpKQ",
+            com.teslakey.companion.server.InnertubeClient.ANDROID
+        )
+        assertTrue(androidPayload.contains("\"clientName\":\"ANDROID\""))
+        assertTrue(androidPayload.contains("\"videoId\":\"aqz-KE-bpKQ\""))
+
+        // Prefer hlsManifestUrl when present
+        val hlsResponse = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/example.m3u8",
+                "formats": [
+                  {"itag": 18, "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "url": "https://rr1.googlevideo.com/videoplayback?itag=18"}
+                ]
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://manifest.googlevideo.com/api/manifest/hls_variant/example.m3u8",
+            com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(hlsResponse)
+        )
+
+        // Fall back to itag = 18 (video/mp4 + audio) when hlsManifestUrl is absent
+        val mp4Response = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "streamingData": {
+                "formats": [
+                  {"itag": 22, "mimeType": "video/mp4", "url": "https://rr1.googlevideo.com/videoplayback?itag=22"},
+                  {"itag": 18, "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "url": "https://rr1.googlevideo.com/videoplayback?itag=18"}
+                ]
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://rr1.googlevideo.com/videoplayback?itag=18",
+            com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(mp4Response)
+        )
+
+        // Reject insecure http:// URLs or missing streamingData
+        val insecureResponse = """
+            {
+              "streamingData": {
+                "hlsManifestUrl": "http://insecure.example.com/stream.m3u8"
+              }
+            }
+        """.trimIndent()
+        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl(insecureResponse))
+        assertNull(com.teslakey.companion.server.YouTubeStreamResolver.extractPlayableStreamUrl("""{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""))
     }
 }
