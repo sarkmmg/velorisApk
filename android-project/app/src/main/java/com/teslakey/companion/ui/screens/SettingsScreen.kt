@@ -97,8 +97,8 @@ import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyMirrorCard
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
 import com.teslakey.companion.ui.components.VehicleModelPreset
-import com.teslakey.companion.ui.components.VinSpecsCard
-import com.teslakey.companion.ui.components.parsePaintHexOrDefault
+import com.teslakey.companion.ui.components.VehiclePaints
+import com.teslakey.companion.ui.components.VehicleVinDetailsCard
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -180,7 +180,7 @@ fun SettingsScreen(
     var busyDeviceId by remember { mutableStateOf<String?>(null) }
 
     val modelPreset = VehicleModelPreset.resolve(config.vehicleModelId, config.vin)
-    val paintSwatchColor = parsePaintHexOrDefault(config.vehiclePaintHex)
+    val paintSwatchColor = VehiclePaints.colorForHex(config.vehiclePaintHex)
     val isAdmin = SecurePrefsRepository.isAdminUserKey(config.userKey)
 
     LaunchedEffect(config.userKey) {
@@ -189,10 +189,10 @@ fun SettingsScreen(
 
     if (showAppearanceSheet) {
         VehicleAppearanceSheet(
-            selectedModelId = modelPreset.id,
+            vin = config.vin,
+            selectedModel = modelPreset,
             selectedPaintHex = config.vehiclePaintHex,
-            onSelectModel = { newModel -> onSelectAppearance(newModel, config.vehiclePaintHex) },
-            onSelectPaint = { newPaint -> onSelectAppearance(modelPreset.id, newPaint) },
+            onSelectAppearance = onSelectAppearance,
             onDismiss = { showAppearanceSheet = false }
         )
     }
@@ -323,7 +323,7 @@ fun SettingsScreen(
             isMirroring = isMirroring,
             mirrorWidth = mirrorWidth,
             mirrorHeight = mirrorHeight,
-            mirrorFramesSent = mirrorFramesSent,
+            framesSent = mirrorFramesSent,
             isAccessibilityEnabled = isMirrorAccessibilityEnabled,
             onToggleMirroring = onToggleMirroring,
             onOpenAccessibilitySettings = onOpenMirrorAccessibilitySettings,
@@ -402,13 +402,16 @@ fun SettingsScreen(
                 }
 
                 if (config.isLinked) {
+                    val pairCode = remember(config.userKey) {
+                        SecurePrefsRepository.computePairCode(config.userKey)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${stringResource(R.string.pair_code_label)}: ${config.permanentPairCode}",
+                            text = "${stringResource(R.string.pair_code_label)}: $pairCode",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -815,10 +818,7 @@ fun SettingsScreen(
 
                 val decodedVinInfo = remember(vin) { VinUtils.parseVinInfo(vin) }
                 if (decodedVinInfo != null) {
-                    VinSpecsCard(
-                        vinInfo = decodedVinInfo,
-                        initiallyExpanded = false
-                    )
+                    VehicleVinDetailsCard(vinInfo = decodedVinInfo)
                 }
 
                 Button(
