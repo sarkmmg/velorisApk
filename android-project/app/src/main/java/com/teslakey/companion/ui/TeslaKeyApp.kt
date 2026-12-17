@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -92,9 +93,11 @@ import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.data.VehicleGarageEntry
 import com.teslakey.companion.nfc.NfcKeyCardUiState
 import com.teslakey.companion.server.AccountVehicleRecord
+import com.teslakey.companion.server.ActiveBleLinkRecord
 import com.teslakey.companion.server.PairLinkResult
 import com.teslakey.companion.server.QrAccountVehiclesResult
 import com.teslakey.companion.server.RtdbWriteResult
+import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.server.VehicleLocationRecord
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
@@ -186,6 +189,9 @@ fun TeslaKeyApp(
     lastBleError: String?,
     currentRssi: Int?,
     proximityStatus: String?,
+    activeBleLink: ActiveBleLinkRecord? = null,
+    isOnlineRemoteMode: Boolean = false,
+    onlineCommandStatus: String? = null,
     vehicleLocation: VehicleLocationRecord? = null,
     isRefreshingLocation: Boolean = false,
     onRefreshLocation: () -> Unit = {},
@@ -766,6 +772,7 @@ fun TeslaKeyApp(
                                                     )
                                                 }
                                             }
+                                            val canRefreshNow = (bleEnabled || isOnlineRemoteMode) && !isSyncingTelemetry
                                             Surface(
                                                 color = SurfaceCard,
                                                 shape = RoundedCornerShape(10.dp),
@@ -773,22 +780,22 @@ fun TeslaKeyApp(
                                                 modifier = Modifier
                                                     .size(32.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = bleEnabled && !isSyncingTelemetry) {
+                                                    .clickable(enabled = canRefreshNow) {
                                                         onSyncTelemetryNow(true)
                                                     }
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
-                                                    if (isSyncingTelemetry && bleEnabled) {
+                                                    if (isSyncingTelemetry && (bleEnabled || isOnlineRemoteMode)) {
                                                         CircularProgressIndicator(
                                                             modifier = Modifier.size(14.dp),
                                                             strokeWidth = 1.8.dp,
-                                                            color = EmeraldNominal
+                                                            color = if (isOnlineRemoteMode) S3xyCyan else EmeraldNominal
                                                         )
                                                     } else {
                                                         Icon(
                                                             imageVector = Icons.Rounded.Refresh,
                                                             contentDescription = stringResource(R.string.poll_now),
-                                                            tint = if (bleEnabled) TextPrimary else TextSecondary.copy(alpha = 0.45f),
+                                                            tint = if (bleEnabled || isOnlineRemoteMode) TextPrimary else TextSecondary.copy(alpha = 0.45f),
                                                             modifier = Modifier.size(15.dp)
                                                         )
                                                     }
@@ -898,6 +905,90 @@ fun TeslaKeyApp(
                                         )
                                     }
                                 }
+                            } else if (isVehicleConfirmed && config.isCarGatewayMode) {
+                                val remoteBleFresh = TeslaMediaServerClient.isActiveBleLinkFresh(activeBleLink)
+                                val pausedByOtherBle = remoteBleFresh &&
+                                    activeBleLink != null &&
+                                    !activeBleLink.isCarGateway &&
+                                    activeBleLink.deviceId != config.deviceId
+                                val bannerColor = if (pausedByOtherBle) AmberWarning else S3xyCyan
+                                Surface(
+                                    color = bannerColor.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelectDestination(TeslaKeyDestination.SETTINGS) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (pausedByOtherBle) Icons.Rounded.BluetoothConnected else Icons.Rounded.Cloud,
+                                            contentDescription = null,
+                                            tint = bannerColor,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = if (pausedByOtherBle && activeBleLink != null) {
+                                                stringResource(R.string.car_gateway_banner_paused, activeBleLink.deviceLabel)
+                                            } else {
+                                                stringResource(R.string.car_gateway_banner_active)
+                                            },
+                                            color = bannerColor,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            } else if (isVehicleConfirmed && isOnlineRemoteMode) {
+                                val remoteBleFresh = TeslaMediaServerClient.isActiveBleLinkFresh(activeBleLink)
+                                val bannerText = when {
+                                    onlineCommandStatus?.startsWith("sending:") == true ||
+                                        onlineCommandStatus == "syncing" ->
+                                        stringResource(R.string.online_mode_banner_sending)
+                                    onlineCommandStatus?.startsWith("sent:") == true ->
+                                        stringResource(R.string.online_mode_banner_sent)
+                                    remoteBleFresh && activeBleLink != null && activeBleLink.deviceId != config.deviceId ->
+                                        stringResource(R.string.online_mode_banner_active_ble, activeBleLink.deviceLabel)
+                                    else ->
+                                        stringResource(R.string.online_mode_banner)
+                                }
+                                Surface(
+                                    color = S3xyCyan.copy(alpha = 0.13f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSyncTelemetryNow(false) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Cloud,
+                                            contentDescription = null,
+                                            tint = S3xyCyan,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = bannerText,
+                                            color = S3xyCyan,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             }
                             HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f), thickness = 1.dp)
                         }
@@ -925,7 +1016,8 @@ fun TeslaKeyApp(
                                             Triple(TeslaKeyDestination.OVERVIEW, Icons.Rounded.DirectionsCar, stringResource(R.string.nav_key)),
                                             Triple(TeslaKeyDestination.CLIMATE, Icons.Rounded.AcUnit, stringResource(R.string.nav_climate)),
                                             Triple(TeslaKeyDestination.CHARGING, Icons.Rounded.Bolt, stringResource(R.string.nav_charging)),
-                                            Triple(TeslaKeyDestination.LOCATION_CHARGERS, Icons.Rounded.LocationOn, stringResource(R.string.nav_location_chargers))
+                                            Triple(TeslaKeyDestination.LOCATION_CHARGERS, Icons.Rounded.LocationOn, stringResource(R.string.nav_location_chargers)),
+                                            Triple(TeslaKeyDestination.SETTINGS, Icons.Rounded.Settings, stringResource(R.string.nav_settings))
                                         )
                                         bottomTabs.forEach { (dest, icon, label) ->
                                             val selected = effectiveDestination == dest
@@ -946,17 +1038,17 @@ fun TeslaKeyApp(
                                                         imageVector = icon,
                                                         contentDescription = label,
                                                         tint = if (selected) TeslaCrimson else TextSecondary,
-                                                        modifier = Modifier.size(20.dp)
+                                                        modifier = Modifier.size(19.dp)
                                                     )
                                                     Text(
                                                         text = label,
-                                                        fontSize = 9.5.sp,
+                                                        fontSize = 9.sp,
                                                         lineHeight = 11.sp,
                                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                         color = if (selected) TeslaCrimson else TextSecondary,
                                                         maxLines = 1,
                                                         softWrap = false,
-                                                        overflow = TextOverflow.Clip
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
@@ -1144,6 +1236,8 @@ fun TeslaKeyApp(
                                 isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                                 onToggleCarGatewayMode = onToggleCarGatewayMode,
                                 onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
+                                activeBleLink = activeBleLink,
+                                isLocalBleConnected = connectionState == BleConnectionState.CONNECTED,
                                 isMirroring = isMirroring,
                                 mirrorWidth = mirrorWidth,
                                 mirrorHeight = mirrorHeight,

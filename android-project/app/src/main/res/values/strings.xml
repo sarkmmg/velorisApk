@@ -504,4 +504,26 @@
     <string name="nfc_keycard_regenerate_btn">Generate New NFC Key</string>
     <string name="nfc_keycard_regenerate_confirm">Replace Key</string>
     <string name="nfc_keycard_regenerate_cancel">Cancel</string>
+
+    <!-- Settings Sections, Active BLE Link & Automatic Online Mode -->
+    <string name="settings_section_bridge">BRIDGE &amp; KEYS</string>
+    <string name="settings_section_account">ACCOUNT &amp; SYNC</string>
+    <string name="settings_section_vehicle">VEHICLE</string>
+    <string name="settings_section_app">APP &amp; SECURITY</string>
+    <string name="settings_section_advanced">Advanced &amp; Technical</string>
+    <string name="settings_section_advanced_sub">Server URL, BLE PEM key, WebView cache</string>
+    <string name="trusted_devices_count_subtitle">%1$d linked devices · Tap to manage</string>
+    <string name="trusted_devices_empty_subtitle">Tap to view or refresh linked devices</string>
+    <string name="active_ble_device_label">Active BLE connection</string>
+    <string name="active_ble_none">No device connected via BLE</string>
+    <string name="active_ble_this_phone">This phone (live BLE)</string>
+    <string name="car_gateway_yield_status">Paused: %1$s currently holds live BLE — online commands skipped</string>
+    <string name="car_gateway_ready_online_status">Ready for online commands · Proximity auto-unlock/lock disabled</string>
+    <string name="car_gateway_off_online_hint">When away from the car, this phone automatically switches to Online Mode via the Car Bridge.</string>
+    <string name="online_mode_banner">Online Mode · Monitoring &amp; control via Car Bridge</string>
+    <string name="online_mode_banner_sending">Online Mode · Sending command to Car Bridge…</string>
+    <string name="online_mode_banner_sent">Online Mode · Command sent to Car Bridge</string>
+    <string name="online_mode_banner_active_ble">Online Mode · Active BLE: %1$s</string>
+    <string name="car_gateway_banner_active">Car Bridge active · Listening for online commands</string>
+    <string name="car_gateway_banner_paused">Car Bridge standby · Active BLE: %1$s</string>
 </resources>

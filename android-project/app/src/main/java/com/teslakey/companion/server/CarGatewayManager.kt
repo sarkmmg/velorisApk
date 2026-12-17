@@ -224,6 +224,13 @@ class CarGatewayManager(
     }
 
     private suspend fun runPeriodicTelemetryBurst(userKey: String, vin: String) {
+        val cfg = prefs.loadBridgeConfig()
+        val activeLink = serverClient.fetchActiveBleLink(userKey, vin)
+        uploader.updateObservedActiveBleLink(activeLink)
+        if (!TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(activeLink, cfg.deviceId)) {
+            return
+        }
+
         val wakeLock = runCatching {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, GATEWAY_WAKE_LOCK_TAG)?.apply {

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.teslakey.companion.ble.BleConnectionState
 import com.teslakey.companion.ble.TeslaBleEngine
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.server.CarGatewayManager
@@ -78,8 +79,40 @@ class AppContainer(application: Application) {
                 }
             }
         }
+        // Publish active BLE link presence immediately on connect/disconnect + 15s heartbeat while connected
+        appScope.launch {
+            var bleHeartbeatJob: Job? = null
+            var lastPublishedConnected: Boolean? = null
+            bleEngine.connectionState.collect { state ->
+                val isConnected = state == BleConnectionState.CONNECTED
+                if (lastPublishedConnected != isConnected) {
+                    lastPublishedConnected = isConnected
+                    uploader.publishBleLinkStatus(connected = isConnected)
+                    if (!isConnected) {
+                        bleHeartbeatJob?.cancel()
+                        bleHeartbeatJob = null
+                        // Automatically refresh cloud telemetry/link when transitioning away from BLE
+                        runCatching { uploader.refreshCloudVehicleStateNow() }
+                    } else {
+                        bleHeartbeatJob?.cancel()
+                        bleHeartbeatJob = appScope.launch {
+                            while (isActive && bleEngine.connectionState.value == BleConnectionState.CONNECTED) {
+                                delay(BLE_LINK_HEARTBEAT_INTERVAL_MS)
+                                if (bleEngine.connectionState.value == BleConnectionState.CONNECTED) {
+                                    uploader.publishBleLinkStatus(connected = true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         remoteCommandPoller.start()
         carGatewayManager.syncWithConfig()
+    }
+
+    companion object {
+        private const val BLE_LINK_HEARTBEAT_INTERVAL_MS = 15_000L
     }
 }
 

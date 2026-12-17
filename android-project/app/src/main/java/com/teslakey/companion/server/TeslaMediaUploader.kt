@@ -71,22 +71,34 @@ class TeslaMediaUploader(
     private val _isRefreshingLocation = MutableStateFlow(false)
     val isRefreshingLocation: StateFlow<Boolean> = _isRefreshingLocation.asStateFlow()
 
+    private val _activeBleLink = MutableStateFlow<ActiveBleLinkRecord?>(null)
+    val activeBleLink: StateFlow<ActiveBleLinkRecord?> = _activeBleLink.asStateFlow()
+
+    private val _cloudTelemetry = MutableStateFlow<VehicleTelemetryPayload?>(null)
+    val cloudTelemetry: StateFlow<VehicleTelemetryPayload?> = _cloudTelemetry.asStateFlow()
+
+    private val _onlineCommandStatus = MutableStateFlow<String?>(null)
+    val onlineCommandStatus: StateFlow<String?> = _onlineCommandStatus.asStateFlow()
+
     private val queueLock = Mutex()
     @Volatile
     private var latestPending: VehicleTelemetryPayload? = null
     @Volatile
     private var hasLiveBleTelemetry: Boolean = false
+    @Volatile
+    private var isLocalBleConnected: Boolean = false
     private var backoffIndex = 0
     private var nextAllowedAttemptMs = 0L
     private var workerJob: Job? = null
     private var locationPollingJob: Job? = null
+    private var onlineFollowUpJob: Job? = null
     @Volatile
     private var lastLocationScopeKey: String = "${initialConfig.userKey}|${initialConfig.vin}"
 
     init {
         scope.launch {
             bootstrapPermanentSession()
-            runCatching { refreshVehicleLocationNow() }
+            runCatching { refreshCloudVehicleStateNow() }
         }
     }
 
@@ -97,6 +109,8 @@ class TeslaMediaUploader(
         if (scopeChanged) {
             lastLocationScopeKey = newScopeKey
             _vehicleLocation.value = null
+            _cloudTelemetry.value = null
+            _activeBleLink.value = null
         }
         _state.update {
             it.copy(
@@ -532,11 +546,138 @@ class TeslaMediaUploader(
         }
     }
 
+    fun updateObservedActiveBleLink(record: ActiveBleLinkRecord?) {
+        _activeBleLink.value = record
+    }
+
+    /**
+     * Publishes this device's live BLE connection status to `/vehicles/{VIN}/activeBleLink`.
+     * When disconnecting, only clears the node if this device currently owns it so another
+     * phone's active BLE session is never overwritten.
+     */
+    fun publishBleLinkStatus(connected: Boolean) {
+        isLocalBleConnected = connected
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            val cleanVin = SecurePrefsRepository.sanitizeVinKey(cfg.vin)
+            if (!cfg.isLinked || cfg.userKey.isBlank() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            if (!connected) {
+                val existing = client.fetchActiveBleLink(cfg.userKey, cleanVin)
+                if (existing != null &&
+                    existing.connected &&
+                    existing.deviceId.isNotBlank() &&
+                    existing.deviceId != cfg.deviceId
+                ) {
+                    _activeBleLink.value = existing
+                    return@launch
+                }
+            }
+            val label = prefs.defaultDeviceLabel()
+            val result = client.publishActiveBleLink(
+                userKey = cfg.userKey,
+                vin = cleanVin,
+                deviceId = cfg.deviceId,
+                deviceLabel = label,
+                connected = connected,
+                isCarGateway = cfg.isCarGatewayMode,
+                updatedAt = now
+            )
+            if (result is RtdbWriteResult.Success) {
+                _activeBleLink.value = ActiveBleLinkRecord(
+                    deviceId = cfg.deviceId,
+                    deviceLabel = label,
+                    connected = connected,
+                    isCarGateway = cfg.isCarGatewayMode,
+                    updatedAt = now
+                )
+            }
+        }
+    }
+
+    suspend fun refreshCloudVehicleStateNow() {
+        val cfg = prefs.loadBridgeConfig()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(cfg.vin)
+        if (!cfg.isLinked || cfg.userKey.isBlank() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return
+        }
+        runCatching { refreshVehicleLocationNow() }
+        val activeLink = runCatching { client.fetchActiveBleLink(cfg.userKey, cleanVin) }.getOrNull()
+        _activeBleLink.value = activeLink
+        if (!isLocalBleConnected) {
+            val remoteTelemetry = runCatching { client.fetchVehicleTelemetry(cfg.userKey, cleanVin) }.getOrNull()
+            if (remoteTelemetry != null) {
+                _cloudTelemetry.value = remoteTelemetry
+            }
+        }
+    }
+
+    /**
+     * Online Remote Mode command dispatch: enqueues a BLE command into Firebase RTDB so the
+     * in-car Car Bridge phone executes it over BLE and pushes updated telemetry back.
+     */
+    fun sendOnlineCommand(
+        commandId: String,
+        args: Map<String, String> = emptyMap()
+    ) {
+        val remoteCmd = TeslaMediaServerClient.bleCommandToRemoteCommand(commandId, args) ?: return
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            val cleanVin = SecurePrefsRepository.sanitizeVinKey(cfg.vin)
+            if (!cfg.isLinked || cfg.userKey.isBlank() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+                return@launch
+            }
+            _onlineCommandStatus.value = "sending:$commandId"
+            val res = client.enqueueVehicleCommand(
+                userKey = cfg.userKey,
+                vin = cleanVin,
+                command = remoteCmd,
+                sourceDeviceId = cfg.deviceId
+            )
+            if (res is RtdbWriteResult.Success) {
+                _onlineCommandStatus.value = "sent:$commandId"
+                scheduleOnlineTelemetryFollowUp()
+            } else {
+                _onlineCommandStatus.value = "error:${(res as? RtdbWriteResult.Error)?.message.orEmpty()}"
+            }
+        }
+    }
+
+    fun requestOnlineTelemetryRefresh() {
+        scope.launch {
+            val cfg = prefs.loadBridgeConfig()
+            val cleanVin = SecurePrefsRepository.sanitizeVinKey(cfg.vin)
+            if (!cfg.isLinked || cfg.userKey.isBlank() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+                return@launch
+            }
+            _onlineCommandStatus.value = "syncing"
+            client.sendTelemetryRequest(
+                userKey = cfg.userKey,
+                vin = cleanVin,
+                reason = "online_remote"
+            )
+            scheduleOnlineTelemetryFollowUp()
+        }
+    }
+
+    private fun scheduleOnlineTelemetryFollowUp() {
+        onlineFollowUpJob?.cancel()
+        onlineFollowUpJob = scope.launch {
+            delay(2_500L)
+            runCatching { refreshCloudVehicleStateNow() }
+            delay(3_500L)
+            runCatching { refreshCloudVehicleStateNow() }
+            _onlineCommandStatus.value = null
+        }
+    }
+
     fun startLocationTracking() {
         if (locationPollingJob?.isActive == true) return
         locationPollingJob = scope.launch {
             while (isActive) {
-                runCatching { refreshVehicleLocationNow() }
+                runCatching { refreshCloudVehicleStateNow() }
                 delay(LOCATION_POLL_INTERVAL_MS)
             }
         }

@@ -57,10 +57,21 @@ class RemoteCommandPoller(
         val userKey = cfg.userKey.trim()
         val rawVin = cfg.vin.ifBlank { bleEngine.bleTelemetry.value?.vin.orEmpty() }
         val cleanVin = SecurePrefsRepository.sanitizeVinKey(rawVin)
-        if (userKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) return
+        // Strict Car Bridge exclusivity: ONLY a device with Car Bridge enabled listens for
+        // and executes online remote commands and telemetry requests from Firebase RTDB.
+        if (!cfg.isCarGatewayMode || !cfg.isLinked || userKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return
+        }
 
         val now = System.currentTimeMillis()
-        val isGatewayMode = cfg.isCarGatewayMode
+
+        // Arbitrate against live BLE link: if another non-bridge phone currently holds an active
+        // BLE connection to the car, Car Bridge yields and does not execute online commands.
+        val activeLink = serverClient.fetchActiveBleLink(userKey, cleanVin)
+        uploader.updateObservedActiveBleLink(activeLink)
+        if (!TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(activeLink, cfg.deviceId, now)) {
+            return
+        }
 
         // 1. Check /teslamedia/{userKey}/telemetryRequest.json
         val telReq = serverClient.fetchTelemetryRequest(userKey)
@@ -72,7 +83,7 @@ class RemoteCommandPoller(
             } else if (matchesVin && telReq.requestedAt != lastHandledTelemetryRequestAt) {
                 lastHandledTelemetryRequestAt = telReq.requestedAt
                 serverClient.deleteTelemetryRequest(userKey)
-                handleTelemetryRequest(userKey, cleanVin, isGatewayMode)
+                handleTelemetryRequest(userKey, cleanVin, isGatewayMode = true)
             }
         }
 
@@ -104,61 +115,15 @@ class RemoteCommandPoller(
                 continue
             }
 
-            if (isGatewayMode) {
-                handleGatewayCommand(userKey, cleanVin, cmd)
-                continue
+            // Re-verify active BLE arbitration right before executing each command
+            val latestLink = serverClient.fetchActiveBleLink(userKey, cleanVin)
+            uploader.updateObservedActiveBleLink(latestLink)
+            if (!TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(latestLink, cfg.deviceId)) {
+                processedCommandIds.remove(cmd.id)
+                return
             }
 
-            // Standard persistent-BLE mode
-            if (cmd.command.trim().equals("refresh_telemetry", ignoreCase = true)) {
-                serverClient.deleteVehicleCommand(userKey, cleanVin, cmd.id)
-                handleTelemetryRequest(userKey, cleanVin, isGatewayMode = false)
-                continue
-            }
-
-            val closure = bleEngine.closureState.value
-            val telemetry = bleEngine.bleTelemetry.value
-            val snap = bleEngine.controllerState.value.snapshot
-            val isLocked = telemetry?.locked ?: snap.isLocked ?: closure.locked
-            val isClimateOn = telemetry?.climateOn ?: snap.isClimateOn ?: false
-            val isTrunkOpen = telemetry?.trunkOpen ?: snap.isTrunkOpen ?: closure.trunkOpen
-            val isChargePortOpen = telemetry?.chargePortOpen ?: snap.isChargePortOpen ?: closure.chargePortOpen
-            val isSentryOn = telemetry?.sentry ?: snap.isSentryOn ?: false
-
-            val resolved = TeslaMediaServerClient.resolveRemoteBleCommand(
-                remoteCommand = cmd.command,
-                isLocked = isLocked,
-                isClimateOn = isClimateOn,
-                isTrunkOpen = isTrunkOpen,
-                isChargePortOpen = isChargePortOpen,
-                isSentryOn = isSentryOn
-            )
-            if (resolved == null) {
-                serverClient.deleteVehicleCommand(userKey, cleanVin, cmd.id)
-                continue
-            }
-
-            bleEngine.diagnosticsLog.info(
-                "Executing remote browser command ${cmd.id} (${cmd.command} -> BLE ${resolved.commandId} ${resolved.args})"
-            )
-            val executed = bleEngine.executeCommandAwait(resolved.commandId, resolved.args)
-            if (executed) {
-                serverClient.deleteVehicleCommand(userKey, cleanVin, cmd.id)
-                val freshPayload = bleEngine.refreshAfterRemoteCommand(resolved.commandId)
-                if (freshPayload != null) {
-                    uploader.submitSnapshot(freshPayload, immediate = true, fromLiveBle = true)
-                }
-            } else {
-                val errorReason = bleEngine.lastError.value?.takeIf { it.isNotBlank() }
-                    ?: "BLE command execution failed"
-                serverClient.markVehicleCommandError(
-                    userKey = userKey,
-                    vin = cleanVin,
-                    commandId = cmd.id,
-                    errorMessage = errorReason,
-                    updatedAt = System.currentTimeMillis()
-                )
-            }
+            handleGatewayCommand(userKey, cleanVin, cmd)
         }
     }
 

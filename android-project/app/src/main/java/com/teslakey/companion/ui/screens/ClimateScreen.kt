@@ -110,7 +110,7 @@ fun ClimateScreen(
     activityStage: Stage?,
     onExecuteBleCommand: (String, Map<String, String>) -> Unit
 ) {
-    val isClimateOn = vehicleSnapshot.isClimateOn == true
+    val isClimateOn = vehicleSnapshot.isClimateOn ?: (telemetry?.climateOn == true)
     val defrostOn = vehicleSnapshot.isFrontDefrosterOn == true
     val bioweaponOn = vehicleSnapshot.isBioweaponOn == true
     val wheelHeatOn = vehicleSnapshot.isSteeringWheelHeaterOn == true

@@ -1164,6 +1164,149 @@ class QrPairingParserTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `car bridge arbitrates activeBleLink and yields whenever another non-bridge phone holds live BLE`() {
+        val now = 1_750_000_000_000L
+        val bridgeId = "s9_bridge_device"
+        val driverPhoneId = "s22_ultra_driver"
+
+        val parsed = TeslaMediaServerClient.parseActiveBleLinkJson(
+            """{"deviceId":"$driverPhoneId","deviceLabel":"Samsung SM-S908B","connected":true,"isCarGateway":false,"updatedAt":${now - 10_000L}}"""
+        )
+        assertNotNull(parsed)
+        assertEquals(driverPhoneId, parsed!!.deviceId)
+        assertEquals("Samsung SM-S908B", parsed.deviceLabel)
+        assertTrue(parsed.connected)
+        assertFalse(parsed.isCarGateway)
+        assertTrue(TeslaMediaServerClient.isActiveBleLinkFresh(parsed, nowEpochMs = now))
+
+        // Another non-bridge phone holds fresh live BLE -> Car Bridge MUST yield
+        assertFalse(
+            TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(
+                activeLink = parsed,
+                localDeviceId = bridgeId,
+                nowEpochMs = now
+            )
+        )
+
+        // When driver phone disconnects -> Car Bridge resumes online execution
+        assertTrue(
+            TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(
+                activeLink = parsed.copy(connected = false),
+                localDeviceId = bridgeId,
+                nowEpochMs = now
+            )
+        )
+
+        // When link heartbeat is stale (>45s) -> Car Bridge resumes online execution
+        assertTrue(
+            TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(
+                activeLink = parsed.copy(updatedAt = now - 60_000L),
+                localDeviceId = bridgeId,
+                nowEpochMs = now
+            )
+        )
+
+        // When active link is a Car Bridge or the same device -> allowed
+        assertTrue(
+            TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(
+                activeLink = parsed.copy(isCarGateway = true),
+                localDeviceId = bridgeId,
+                nowEpochMs = now
+            )
+        )
+        assertTrue(
+            TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(
+                activeLink = parsed.copy(deviceId = bridgeId),
+                localDeviceId = bridgeId,
+                nowEpochMs = now
+            )
+        )
+        assertTrue(
+            TeslaMediaServerClient.shouldCarBridgeExecuteOnlineCommands(
+                activeLink = null,
+                localDeviceId = bridgeId,
+                nowEpochMs = now
+            )
+        )
+    }
+
+    @Test
+    fun `parses RTDB vehicle telemetry JSON including partial updates and maps online commands round-trip`() {
+        val vin = "7SAYGDEE5PF123456"
+        val sample = com.teslakey.companion.telemetry.VehicleTelemetryPayload(
+            vin = vin,
+            battery = 74,
+            rangeKm = 340,
+            odometerKm = 18250,
+            insideTemp = 21.5,
+            outsideTemp = 12.0,
+            targetTemp = 22.0,
+            climateOn = true,
+            locked = true,
+            sentry = true,
+            frunkOpen = false,
+            trunkOpen = false,
+            chargePortOpen = true,
+            charging = com.teslakey.companion.telemetry.ChargingTelemetry(
+                state = "Charging",
+                powerKw = 11.0,
+                limit = 80,
+                amps = 16,
+                voltage = 230
+            ),
+            tires = com.teslakey.companion.telemetry.TirePressuresBar(2.9, 2.9, 2.8, 2.8),
+            updatedAt = 1_750_000_000_000L
+        )
+        val encoded = com.teslakey.companion.telemetry.TelemetryMapper.encodeCleanRtdbTelemetryPatchJson(sample, vin)
+        val decoded = TeslaMediaServerClient.parseVehicleTelemetryJson(encoded, fallbackVin = vin)
+        assertNotNull(decoded)
+        assertEquals(74, decoded!!.battery)
+        assertEquals(340, decoded.rangeKm)
+        assertEquals(true, decoded.climateOn)
+        assertEquals(true, decoded.locked)
+        assertEquals(80, decoded.charging?.limit)
+        assertEquals(2.9, decoded.tires?.fl!!, 0.01)
+
+        // Partial telemetry without battery should still parse cleanly
+        val partial = TeslaMediaServerClient.parseVehicleTelemetryJson(
+            """{"locked":false,"insideTemp":23.0,"climateOn":true,"updatedAt":1750000001000}""",
+            fallbackVin = vin
+        )
+        assertNotNull(partial)
+        assertEquals(false, partial!!.locked)
+        assertEquals(true, partial.climateOn)
+        assertEquals(23.0, partial.insideTemp!!, 0.01)
+
+        // Online Mode command round-trip: local BLE command -> RTDB string -> Car Bridge BLE command
+        val tempRemote = TeslaMediaServerClient.bleCommandToRemoteCommand(
+            "climate-set-temp",
+            mapOf("TEMP" to "21.5", "PASSENGER_TEMP" to "21.5")
+        )
+        assertEquals("climate_set_temp:21.5", tempRemote)
+        val tempResolved = TeslaMediaServerClient.resolveRemoteBleCommand(
+            remoteCommand = tempRemote!!,
+            isLocked = true,
+            isClimateOn = false,
+            isTrunkOpen = false,
+            isChargePortOpen = false
+        )
+        assertEquals("climate-set-temp", tempResolved?.commandId)
+        assertEquals("21.5", tempResolved?.args?.get("TEMP"))
+
+        val limitRemote = TeslaMediaServerClient.bleCommandToRemoteCommand("charging-set-limit", mapOf("PERCENT" to "90"))
+        val limitResolved = TeslaMediaServerClient.resolveRemoteBleCommand(limitRemote!!, true, false, false, false)
+        assertEquals("charging-set-limit", limitResolved?.commandId)
+        assertEquals("90", limitResolved?.args?.get("PERCENT"))
+
+        val lockRemote = TeslaMediaServerClient.bleCommandToRemoteCommand("lock")
+        assertEquals("lock", TeslaMediaServerClient.resolveRemoteBleCommand(lockRemote!!, false, false, false, false)?.commandId)
+
+        val frunkRemote = TeslaMediaServerClient.bleCommandToRemoteCommand("frunk-open")
+        assertEquals("frunk-open", TeslaMediaServerClient.resolveRemoteBleCommand(frunkRemote!!, true, false, false, false)?.commandId)
+    }
 }
+
 
 

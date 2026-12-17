@@ -131,6 +131,38 @@ private data class RtdbCommandErrorPatchBody(
 )
 
 @Serializable
+private data class RtdbEnqueueCommandBody(
+    val command: String,
+    val status: String = "pending",
+    val sourceDeviceId: String = "",
+    val createdAt: Long
+)
+
+@Serializable
+private data class RtdbTelemetryRequestBody(
+    val requestedAt: Long,
+    val vin: String,
+    val reason: String = "online_remote"
+)
+
+data class ActiveBleLinkRecord(
+    val deviceId: String,
+    val deviceLabel: String,
+    val connected: Boolean,
+    val isCarGateway: Boolean,
+    val updatedAt: Long
+)
+
+@Serializable
+private data class RtdbActiveBleLinkBody(
+    val deviceId: String,
+    val deviceLabel: String,
+    val connected: Boolean,
+    val isCarGateway: Boolean,
+    val updatedAt: Long
+)
+
+@Serializable
 private data class RtdbPairIndexBody(
     val userKey: String,
     val email: String,
@@ -591,6 +623,110 @@ class TeslaMediaServerClient(
         )
     }
 
+    suspend fun fetchActiveBleLink(
+        userKey: String,
+        vin: String
+    ): ActiveBleLinkRecord? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext null
+        }
+        val raw = getRaw("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/activeBleLink")
+        parseActiveBleLinkJson(raw)
+    }
+
+    suspend fun publishActiveBleLink(
+        userKey: String,
+        vin: String,
+        deviceId: String,
+        deviceLabel: String,
+        connected: Boolean,
+        isCarGateway: Boolean,
+        updatedAt: Long = System.currentTimeMillis()
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext RtdbWriteResult.Error("Missing userKey or valid VIN for activeBleLink")
+        }
+        val body = json.encodeToString(
+            RtdbActiveBleLinkBody.serializer(),
+            RtdbActiveBleLinkBody(
+                deviceId = deviceId.trim(),
+                deviceLabel = deviceLabel.trim().ifBlank { "Android" },
+                connected = connected,
+                isCarGateway = isCarGateway,
+                updatedAt = updatedAt
+            )
+        )
+        putJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/activeBleLink", body)
+    }
+
+    suspend fun fetchVehicleTelemetry(
+        userKey: String,
+        vin: String
+    ): VehicleTelemetryPayload? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext null
+        }
+        val raw = getRaw("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/telemetry")
+        parseVehicleTelemetryJson(raw, fallbackVin = cleanVin)
+    }
+
+    suspend fun enqueueVehicleCommand(
+        userKey: String,
+        vin: String,
+        command: String,
+        sourceDeviceId: String,
+        createdAt: Long = System.currentTimeMillis()
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        val cleanCmd = command.trim()
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin) || cleanCmd.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey, valid VIN, or command")
+        }
+        val entryId = "app_${createdAt}_${(createdAt % 1000L).toString().padStart(3, '0')}"
+        val body = json.encodeToString(
+            RtdbEnqueueCommandBody.serializer(),
+            RtdbEnqueueCommandBody(
+                command = cleanCmd,
+                status = "pending",
+                sourceDeviceId = sourceDeviceId.trim(),
+                createdAt = createdAt
+            )
+        )
+        putJson(
+            "${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/commands/${encodeSegment(entryId)}",
+            body
+        )
+    }
+
+    suspend fun sendTelemetryRequest(
+        userKey: String,
+        vin: String,
+        reason: String = "online_remote",
+        requestedAt: Long = System.currentTimeMillis()
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext RtdbWriteResult.Error("Missing userKey or valid VIN for telemetryRequest")
+        }
+        val body = json.encodeToString(
+            RtdbTelemetryRequestBody.serializer(),
+            RtdbTelemetryRequestBody(
+                requestedAt = requestedAt,
+                vin = cleanVin,
+                reason = reason
+            )
+        )
+        putJson("${encodeSegment(cleanKey)}/telemetryRequest", body)
+    }
+
     suspend fun updateMirrorState(
         userKey: String,
         active: Boolean,
@@ -743,11 +879,123 @@ class TeslaMediaServerClient(
         const val SERVER_BASE = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL
         const val RTDB_BASE_URL = SecurePrefsRepository.RTDB_BASE_URL
         const val PENDING_COMMAND_MAX_AGE_MS = 60_000L
+        const val ACTIVE_BLE_LINK_FRESH_MS = 45_000L
         private const val MAX_FUTURE_CLOCK_SKEW_MS = 60_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val JPEG_MEDIA_TYPE = "image/jpeg".toMediaType()
         private val SIX_DIGIT_CODE_REGEX = Regex("^\\d{6}$")
         private val parserJson = Json { ignoreUnknownKeys = true }
+
+        fun parseActiveBleLinkJson(rawJson: String?): ActiveBleLinkRecord? {
+            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return null
+            val obj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return null
+            val deviceId = obj["deviceId"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (deviceId.isEmpty()) return null
+            val deviceLabel = obj["deviceLabel"]?.jsonPrimitive?.content?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: deviceId
+            val connected = obj["connected"]?.jsonPrimitive?.booleanOrNull ?: false
+            val isCarGateway = obj["isCarGateway"]?.jsonPrimitive?.booleanOrNull ?: false
+            val updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            return ActiveBleLinkRecord(
+                deviceId = deviceId,
+                deviceLabel = deviceLabel,
+                connected = connected,
+                isCarGateway = isCarGateway,
+                updatedAt = updatedAt
+            )
+        }
+
+        /**
+         * Car Bridge arbitration rule:
+         * A Car Bridge phone executes online commands / periodic telemetry ONLY when no other
+         * non-bridge device currently holds a fresh active BLE connection to the vehicle.
+         */
+        fun shouldCarBridgeExecuteOnlineCommands(
+            activeLink: ActiveBleLinkRecord?,
+            localDeviceId: String,
+            nowEpochMs: Long = System.currentTimeMillis(),
+            maxAgeMs: Long = ACTIVE_BLE_LINK_FRESH_MS
+        ): Boolean {
+            if (activeLink == null || !activeLink.connected) return true
+            if (activeLink.isCarGateway) return true
+            if (activeLink.deviceId.isBlank() || activeLink.deviceId == localDeviceId) return true
+            if (activeLink.updatedAt <= 0L) return true
+            val ageMs = nowEpochMs - activeLink.updatedAt
+            if (ageMs > maxAgeMs || ageMs < -MAX_FUTURE_CLOCK_SKEW_MS) return true
+            return false
+        }
+
+        fun isActiveBleLinkFresh(
+            activeLink: ActiveBleLinkRecord?,
+            nowEpochMs: Long = System.currentTimeMillis(),
+            maxAgeMs: Long = ACTIVE_BLE_LINK_FRESH_MS
+        ): Boolean {
+            if (activeLink == null || !activeLink.connected || activeLink.updatedAt <= 0L) return false
+            val ageMs = nowEpochMs - activeLink.updatedAt
+            return ageMs in -MAX_FUTURE_CLOCK_SKEW_MS..maxAgeMs
+        }
+
+        fun parseVehicleTelemetryJson(
+            rawJson: String?,
+            fallbackVin: String = ""
+        ): VehicleTelemetryPayload? {
+            if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return null
+            val obj = runCatching { parserJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return null
+            val chargingObj = obj["charging"]?.let { runCatching { it.jsonObject }.getOrNull() }
+            val tiresObj = obj["tires"]?.let { runCatching { it.jsonObject }.getOrNull() }
+            val charging = chargingObj?.let { ch ->
+                com.teslakey.companion.telemetry.ChargingTelemetry(
+                    state = ch["state"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" },
+                    powerKw = ch["powerKw"]?.jsonPrimitive?.doubleOrNull,
+                    minutesToFull = ch["minutesToFull"]?.jsonPrimitive?.longOrNull?.toInt(),
+                    limit = ch["limit"]?.jsonPrimitive?.longOrNull?.toInt(),
+                    amps = ch["amps"]?.jsonPrimitive?.longOrNull?.toInt(),
+                    voltage = ch["voltage"]?.jsonPrimitive?.longOrNull?.toInt(),
+                    energyAddedKwh = ch["energyAddedKwh"]?.jsonPrimitive?.doubleOrNull
+                )
+            }
+            val tires = tiresObj?.let { t ->
+                val fl = t["fl"]?.jsonPrimitive?.doubleOrNull
+                val fr = t["fr"]?.jsonPrimitive?.doubleOrNull
+                val rl = t["rl"]?.jsonPrimitive?.doubleOrNull
+                val rr = t["rr"]?.jsonPrimitive?.doubleOrNull
+                if (fl != null || fr != null || rl != null || rr != null) {
+                    com.teslakey.companion.telemetry.TirePressuresBar(fl = fl, fr = fr, rl = rl, rr = rr)
+                } else {
+                    null
+                }
+            }
+            val vin = obj["vin"]?.jsonPrimitive?.content?.trim()
+                ?.takeIf { it.isNotEmpty() && it != "null" }
+                ?: fallbackVin.takeIf { it.isNotBlank() }
+            val payload = VehicleTelemetryPayload(
+                vin = vin,
+                gear = obj["gear"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" } ?: "P",
+                speed = obj["speed"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                battery = obj["battery"]?.jsonPrimitive?.longOrNull?.toInt(),
+                rangeKm = obj["rangeKm"]?.jsonPrimitive?.longOrNull?.toInt(),
+                odometerKm = obj["odometerKm"]?.jsonPrimitive?.longOrNull?.toInt(),
+                charging = charging,
+                insideTemp = obj["insideTemp"]?.jsonPrimitive?.doubleOrNull,
+                outsideTemp = obj["outsideTemp"]?.jsonPrimitive?.doubleOrNull,
+                targetTemp = obj["targetTemp"]?.jsonPrimitive?.doubleOrNull,
+                climateOn = obj["climateOn"]?.jsonPrimitive?.booleanOrNull,
+                locked = obj["locked"]?.jsonPrimitive?.booleanOrNull,
+                sentry = obj["sentry"]?.jsonPrimitive?.booleanOrNull,
+                frunkOpen = obj["frunkOpen"]?.jsonPrimitive?.booleanOrNull,
+                trunkOpen = obj["trunkOpen"]?.jsonPrimitive?.booleanOrNull,
+                chargePortOpen = obj["chargePortOpen"]?.jsonPrimitive?.booleanOrNull,
+                windowsOpen = obj["windowsOpen"]?.jsonPrimitive?.booleanOrNull,
+                asleep = obj["asleep"]?.jsonPrimitive?.booleanOrNull,
+                tires = tires,
+                software = obj["software"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" },
+                updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull
+                    ?: obj["timestamp"]?.jsonPrimitive?.longOrNull
+            )
+            return if (TelemetryMapper.isPlaceholderTelemetry(payload)) null else payload
+        }
 
         fun parseVehicleCommandsJson(
             rawJson: String?,
@@ -948,6 +1196,56 @@ class TeslaMediaServerClient(
             else -> ""
         }
 
+        fun bleCommandToRemoteCommand(
+            commandId: String,
+            args: Map<String, String> = emptyMap()
+        ): String? {
+            val clean = commandId.trim().lowercase(java.util.Locale.US)
+            if (clean.isEmpty()) return null
+            return when (clean) {
+                "lock" -> "lock"
+                "unlock" -> "unlock"
+                "trunk-open" -> "trunk_open"
+                "trunk-close" -> "trunk_close"
+                "frunk-open" -> "open_frunk"
+                "climate-on" -> "climate_on"
+                "climate-off" -> "climate_off"
+                "climate-set-temp" -> {
+                    val temp = args["TEMP"] ?: args["DRIVER_TEMP"] ?: "21.0"
+                    "climate_set_temp:$temp"
+                }
+                "climate-defrost" -> "climate_defrost:${args["STATE"] ?: "on"}"
+                "climate-keeper" -> "climate_keeper:${args["MODE"] ?: "keep"}"
+                "bioweapon-mode" -> "bioweapon:${args["STATE"] ?: "on"}"
+                "steering-wheel-heater" -> "wheel_heater:${args["STATE"] ?: "on"}"
+                "seat-heater" -> "seat_heater:${args["SEAT"] ?: "front-left"}:${args["LEVEL"] ?: "1"}"
+                "charge-port-open" -> "charge_port_open"
+                "charge-port-close" -> "charge_port_close"
+                "charge-port-heater" -> "port_heater:${args["STATE"] ?: "on"}"
+                "charging-start" -> "charging_start"
+                "charging-stop" -> "charging_stop"
+                "charging-set-limit" -> {
+                    val pct = args["PERCENT"] ?: args["LIMIT"] ?: "80"
+                    "charging_set_limit:$pct"
+                }
+                "charging-set-amps" -> {
+                    val amps = args["AMPS"] ?: "16"
+                    "charging_set_amps:$amps"
+                }
+                "sentry-mode" -> "sentry:${args["STATE"] ?: "on"}"
+                "windows-vent" -> "windows_vent"
+                "windows-close" -> "windows_close"
+                "mirrors-fold" -> "mirrors_fold"
+                "mirrors-unfold" -> "mirrors_unfold"
+                "wake" -> "wake"
+                "flash-lights" -> "flash_lights"
+                "honk", "honk-horn" -> "honk"
+                "drive", "remote-start" -> "remote_start"
+                "refresh_telemetry" -> "refresh_telemetry"
+                else -> "ble:$clean"
+            }
+        }
+
         fun resolveRemoteBleCommand(
             remoteCommand: String,
             isLocked: Boolean,
@@ -955,26 +1253,83 @@ class TeslaMediaServerClient(
             isTrunkOpen: Boolean,
             isChargePortOpen: Boolean,
             isSentryOn: Boolean = false
-        ): ResolvedRemoteBleCommand? = when (remoteCommand.trim().lowercase(java.util.Locale.US)) {
-            "toggle_lock" -> ResolvedRemoteBleCommand(if (isLocked) "unlock" else "lock")
-            "lock" -> ResolvedRemoteBleCommand("lock")
-            "unlock" -> ResolvedRemoteBleCommand("unlock")
-            "toggle_climate" -> ResolvedRemoteBleCommand(if (isClimateOn) "climate-off" else "climate-on")
-            "climate_on" -> ResolvedRemoteBleCommand("climate-on")
-            "climate_off" -> ResolvedRemoteBleCommand("climate-off")
-            "open_frunk" -> ResolvedRemoteBleCommand("frunk-open")
-            "toggle_trunk" -> ResolvedRemoteBleCommand(if (isTrunkOpen) "trunk-close" else "trunk-open")
-            "toggle_charge_port" -> ResolvedRemoteBleCommand(if (isChargePortOpen) "charge-port-close" else "charge-port-open")
-            "toggle_sentry" -> ResolvedRemoteBleCommand(
-                commandId = "sentry-mode",
-                args = mapOf("STATE" to if (isSentryOn) "off" else "on")
-            )
-            "wake" -> ResolvedRemoteBleCommand("wake")
-            "refresh_telemetry", "telemetry", "refresh" -> ResolvedRemoteBleCommand("refresh_telemetry")
-            "flash_lights" -> ResolvedRemoteBleCommand("flash-lights")
-            "honk" -> ResolvedRemoteBleCommand("honk")
-            "remote_start", "drive", "start" -> ResolvedRemoteBleCommand("drive")
-            else -> null
+        ): ResolvedRemoteBleCommand? {
+            val normalized = remoteCommand.trim().lowercase(java.util.Locale.US)
+            if (normalized.isEmpty()) return null
+            if (normalized.startsWith("climate_set_temp:")) {
+                val temp = normalized.substringAfter(':').trim()
+                if (temp.isNotEmpty()) {
+                    return ResolvedRemoteBleCommand(
+                        commandId = "climate-set-temp",
+                        args = mapOf("TEMP" to temp, "PASSENGER_TEMP" to temp)
+                    )
+                }
+            }
+            if (normalized.startsWith("climate_defrost:")) {
+                return ResolvedRemoteBleCommand("climate-defrost", mapOf("STATE" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("climate_keeper:")) {
+                return ResolvedRemoteBleCommand("climate-keeper", mapOf("MODE" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("bioweapon:")) {
+                return ResolvedRemoteBleCommand("bioweapon-mode", mapOf("STATE" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("wheel_heater:")) {
+                return ResolvedRemoteBleCommand("steering-wheel-heater", mapOf("STATE" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("seat_heater:")) {
+                val parts = normalized.split(':')
+                if (parts.size >= 3) {
+                    return ResolvedRemoteBleCommand("seat-heater", mapOf("SEAT" to parts[1], "LEVEL" to parts[2]))
+                }
+            }
+            if (normalized.startsWith("port_heater:")) {
+                return ResolvedRemoteBleCommand("charge-port-heater", mapOf("STATE" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("charging_set_limit:")) {
+                return ResolvedRemoteBleCommand("charging-set-limit", mapOf("PERCENT" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("charging_set_amps:")) {
+                return ResolvedRemoteBleCommand("charging-set-amps", mapOf("AMPS" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("sentry:")) {
+                return ResolvedRemoteBleCommand("sentry-mode", mapOf("STATE" to normalized.substringAfter(':')))
+            }
+            if (normalized.startsWith("ble:")) {
+                val rawBle = normalized.substringAfter(':').trim()
+                if (rawBle.isNotEmpty()) return ResolvedRemoteBleCommand(rawBle)
+            }
+            return when (normalized) {
+                "toggle_lock" -> ResolvedRemoteBleCommand(if (isLocked) "unlock" else "lock")
+                "lock" -> ResolvedRemoteBleCommand("lock")
+                "unlock" -> ResolvedRemoteBleCommand("unlock")
+                "toggle_climate" -> ResolvedRemoteBleCommand(if (isClimateOn) "climate-off" else "climate-on")
+                "climate_on" -> ResolvedRemoteBleCommand("climate-on")
+                "climate_off" -> ResolvedRemoteBleCommand("climate-off")
+                "open_frunk" -> ResolvedRemoteBleCommand("frunk-open")
+                "trunk_open" -> ResolvedRemoteBleCommand("trunk-open")
+                "trunk_close" -> ResolvedRemoteBleCommand("trunk-close")
+                "toggle_trunk" -> ResolvedRemoteBleCommand(if (isTrunkOpen) "trunk-close" else "trunk-open")
+                "charge_port_open" -> ResolvedRemoteBleCommand("charge-port-open")
+                "charge_port_close" -> ResolvedRemoteBleCommand("charge-port-close")
+                "toggle_charge_port" -> ResolvedRemoteBleCommand(if (isChargePortOpen) "charge-port-close" else "charge-port-open")
+                "charging_start" -> ResolvedRemoteBleCommand("charging-start")
+                "charging_stop" -> ResolvedRemoteBleCommand("charging-stop")
+                "windows_vent" -> ResolvedRemoteBleCommand("windows-vent")
+                "windows_close" -> ResolvedRemoteBleCommand("windows-close")
+                "mirrors_fold" -> ResolvedRemoteBleCommand("mirrors-fold")
+                "mirrors_unfold" -> ResolvedRemoteBleCommand("mirrors-unfold")
+                "toggle_sentry" -> ResolvedRemoteBleCommand(
+                    commandId = "sentry-mode",
+                    args = mapOf("STATE" to if (isSentryOn) "off" else "on")
+                )
+                "wake" -> ResolvedRemoteBleCommand("wake")
+                "refresh_telemetry", "telemetry", "refresh" -> ResolvedRemoteBleCommand("refresh_telemetry")
+                "flash_lights" -> ResolvedRemoteBleCommand("flash-lights")
+                "honk" -> ResolvedRemoteBleCommand("honk")
+                "remote_start", "drive", "start" -> ResolvedRemoteBleCommand("drive")
+                else -> null
+            }
         }
 
         fun resolveRemoteBleCommandId(

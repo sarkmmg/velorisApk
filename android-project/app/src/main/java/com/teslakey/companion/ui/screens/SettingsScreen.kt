@@ -1,30 +1,55 @@
 package com.teslakey.companion.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,14 +67,17 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teslakey.companion.BuildConfig
@@ -57,19 +86,19 @@ import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.data.TrustedDeviceRecord
 import com.teslakey.companion.nfc.NfcKeyCardUiState
+import com.teslakey.companion.server.ActiveBleLinkRecord
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.ui.components.CarGatewayModeCard
 import com.teslakey.companion.ui.components.NfcKeyCardCard
 import com.teslakey.companion.ui.components.S3xyCyan
-import com.teslakey.companion.ui.components.S3xyDriveWordmark
 import com.teslakey.companion.ui.components.S3xyMirrorCard
-import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
 import com.teslakey.companion.ui.components.VehicleModelPreset
-import com.teslakey.companion.ui.components.VehiclePaints
-import com.teslakey.companion.ui.components.VehicleVinDetailsCard
+import com.teslakey.companion.ui.components.VinSpecsCard
+import com.teslakey.companion.ui.components.parsePaintHexOrDefault
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -81,6 +110,8 @@ import com.teslakey.companion.ui.theme.TextSecondary
 import com.teslakey.companion.update.AppUpdateUiState
 import com.teslakey.companion.update.ManualUpdateCheckStatus
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -105,6 +136,8 @@ fun SettingsScreen(
     isIgnoringBatteryOptimizations: Boolean = false,
     onToggleCarGatewayMode: (Boolean) -> Unit = {},
     onRequestIgnoreBatteryOptimizations: () -> Unit = {},
+    activeBleLink: ActiveBleLinkRecord? = null,
+    isLocalBleConnected: Boolean = false,
     isMirroring: Boolean = false,
     mirrorWidth: Int = 0,
     mirrorHeight: Int = 0,
@@ -126,22 +159,29 @@ fun SettingsScreen(
     onRegenerateNfcKey: () -> Unit = {},
     onOpenNfcSettings: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val clipboardManager = LocalClipboardManager.current
-    var vehicleId by remember(config.vehicleId) { mutableStateOf(config.vehicleId) }
     var vin by remember(config.vin) { mutableStateOf(config.vin) }
     var serverBaseUrl by remember(config.serverBaseUrl) { mutableStateOf(config.serverBaseUrl) }
-    var tpmsSliderValue by remember(config.vin, config.tpmsMinBar) { mutableFloatStateOf(config.tpmsMinBar.toFloat()) }
-    var requireBiometric by remember(config.requireBiometricConfirmation) { mutableStateOf(config.requireBiometricConfirmation) }
-    var cacheCleared by remember { mutableStateOf(false) }
-    var keyCopied by remember { mutableStateOf(false) }
+    var requireBiometric by remember(config.requireBiometricConfirmation) {
+        mutableStateOf(config.requireBiometricConfirmation)
+    }
+    var tpmsSliderBar by remember(config.tpmsMinBar) {
+        mutableFloatStateOf(config.tpmsMinBar.toFloat())
+    }
     var savedBanner by remember { mutableStateOf(false) }
+    var copiedBanner by remember { mutableStateOf(false) }
+    var cacheBanner by remember { mutableStateOf(false) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
-    var adminExpanded by remember { mutableStateOf(false) }
-    var adminStatusMsg by remember { mutableStateOf<String?>(null) }
+    var showTrustedDevicesDialog by remember { mutableStateOf(false) }
+    var showAdvancedSection by rememberSaveable { mutableStateOf(false) }
+    var showAdminDialog by remember { mutableStateOf(false) }
+    var adminStatusText by remember { mutableStateOf<String?>(null) }
+    var busyDeviceId by remember { mutableStateOf<String?>(null) }
 
     val modelPreset = VehicleModelPreset.resolve(config.vehicleModelId, config.vin)
-    val decodedVinInfo = remember(vin) { VinUtils.parseVinInfo(vin) }
+    val paintSwatchColor = parsePaintHexOrDefault(config.vehiclePaintHex)
+    val isAdmin = SecurePrefsRepository.isAdminUserKey(config.userKey)
 
     LaunchedEffect(config.userKey) {
         onRefreshTrustedDevices()
@@ -149,11 +189,104 @@ fun SettingsScreen(
 
     if (showAppearanceSheet) {
         VehicleAppearanceSheet(
-            vin = config.vin,
-            selectedModel = modelPreset,
+            selectedModelId = modelPreset.id,
             selectedPaintHex = config.vehiclePaintHex,
-            onSelectAppearance = onSelectAppearance,
+            onSelectModel = { newModel -> onSelectAppearance(newModel, config.vehiclePaintHex) },
+            onSelectPaint = { newPaint -> onSelectAppearance(modelPreset.id, newPaint) },
             onDismiss = { showAppearanceSheet = false }
+        )
+    }
+
+    if (showTrustedDevicesDialog) {
+        TrustedDevicesDialog(
+            devices = uploadState.trustedDevices,
+            localDeviceId = config.deviceId,
+            busyDeviceId = busyDeviceId,
+            onRefresh = { scope.launch { onRefreshTrustedDevices() } },
+            onDisconnectDevice = { deviceId ->
+                scope.launch {
+                    busyDeviceId = deviceId
+                    onDisconnectTrustedDevice(deviceId)
+                    busyDeviceId = null
+                }
+            },
+            onDismiss = { showTrustedDevicesDialog = false }
+        )
+    }
+
+    if (showAdminDialog && isAdmin) {
+        AlertDialog(
+            onDismissRequest = { showAdminDialog = false },
+            containerColor = SurfaceCard,
+            title = {
+                Text(
+                    text = stringResource(R.string.admin_panel_button),
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.admin_global_theme_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "/teslamedia/_globalConfig/defaultTheme = \"${config.globalDefaultTheme}\"",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = S3xyCyan
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    adminStatusText = when (val res = onAdminWriteGlobalTheme(SecurePrefsRepository.THEME_S3XY)) {
+                                        is RtdbWriteResult.Success -> "Saved global defaultTheme = \"s3xy\""
+                                        is RtdbWriteResult.Error -> res.message
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("s3xy", color = TextPrimary, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    adminStatusText = when (val res = onAdminWriteGlobalTheme(SecurePrefsRepository.THEME_CLASSIC)) {
+                                        is RtdbWriteResult.Success -> "Saved global defaultTheme = \"classic\""
+                                        is RtdbWriteResult.Error -> res.message
+                                    }
+                                }
+                            },
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("classic", color = TextPrimary, maxLines = 1)
+                        }
+                    }
+                    adminStatusText?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldNominal
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAdminDialog = false }) {
+                    Text(stringResource(R.string.done_action), color = TextPrimary)
+                }
+            }
         )
     }
 
@@ -161,21 +294,52 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = stringResource(R.string.settings_title),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary
+        // ============================================================
+        // SECTION 1: BRIDGE, NFC KEY & SCREEN MIRRORING
+        // ============================================================
+        SettingsSectionHeader(stringResource(R.string.settings_section_bridge))
+
+        CarGatewayModeCard(
+            isCarGatewayMode = config.isCarGatewayMode,
+            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+            onToggleCarGatewayMode = onToggleCarGatewayMode,
+            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
+            activeBleLink = activeBleLink,
+            localDeviceId = config.deviceId,
+            isLocalBleConnected = isLocalBleConnected
         )
 
-        // Permanent Firebase RTDB Namespace & Google Sign-In Card
+        NfcKeyCardCard(
+            state = nfcKeyCardState,
+            onToggleEnabled = onToggleNfcKeyCard,
+            onRegenerateKey = onRegenerateNfcKey,
+            onOpenNfcSettings = onOpenNfcSettings
+        )
+
+        S3xyMirrorCard(
+            isMirroring = isMirroring,
+            mirrorWidth = mirrorWidth,
+            mirrorHeight = mirrorHeight,
+            mirrorFramesSent = mirrorFramesSent,
+            isAccessibilityEnabled = isMirrorAccessibilityEnabled,
+            onToggleMirroring = onToggleMirroring,
+            onOpenAccessibilitySettings = onOpenMirrorAccessibilitySettings,
+            onOpenAppInfo = onOpenAppInfo
+        )
+
+        // ============================================================
+        // SECTION 2: ACCOUNT, CLOUD SYNC & TRUSTED DEVICES (DIALOG)
+        // ============================================================
+        SettingsSectionHeader(stringResource(R.string.settings_section_account))
+
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f))
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -186,163 +350,179 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = stringResource(R.string.rtdb_namespace_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountCircle,
+                            contentDescription = null,
+                            tint = if (config.isLinked) EmeraldNominal else S3xyCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = config.googleAccountEmail.ifBlank {
+                                    if (config.isLinked) config.userKey else stringResource(R.string.rtdb_namespace_title)
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "/teslamedia/${config.userKey}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = S3xyCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     Surface(
-                        color = EmeraldNominal.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f))
+                        color = if (config.isLinked) EmeraldNominal.copy(alpha = 0.16f) else AmberWarning.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = stringResource(R.string.status_connected),
+                            text = if (config.isLinked) {
+                                stringResource(R.string.status_connected)
+                            } else {
+                                stringResource(R.string.status_not_connected)
+                            },
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.SemiBold,
-                            color = EmeraldNominal,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            color = if (config.isLinked) EmeraldNominal else AmberWarning,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
 
-                Text(
-                    text = "/teslamedia/${config.userKey}",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = S3xyCyan
-                )
-
-                if (config.googleAccountEmail.isNotBlank()) {
-                    Text(
-                        text = config.googleAccountEmail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                } else {
-                    Text(
-                        text = stringResource(R.string.rtdb_guest_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                }
-
-                if (!googleAuthError.isNullOrBlank()) {
-                    Surface(
-                        color = TeslaCrimson.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
+                if (config.isLinked) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = googleAuthError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            modifier = Modifier.padding(10.dp)
+                            text = "${stringResource(R.string.pair_code_label)}: ${config.permanentPairCode}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextSecondary
+                        )
+                        val lastSyncText = if (uploadState.lastSuccessEpochMs > 0L) {
+                            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(uploadState.lastSuccessEpochMs))
+                        } else {
+                            stringResource(R.string.last_upload_never)
+                        }
+                        Text(
+                            text = lastSyncText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = TextSecondary
                         )
                     }
+                }
+
+                googleAuthError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TeslaCrimson
+                    )
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = onSignInWithGoogle,
-                        enabled = !isSigningInGoogle,
-                        colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).height(42.dp)
-                    ) {
-                        if (isSigningInGoogle) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = TextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Login,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                    if (config.googleAccountEmail.isBlank()) {
+                        Button(
+                            onClick = onSignInWithGoogle,
+                            enabled = !isSigningInGoogle,
+                            colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f).height(42.dp)
+                        ) {
+                            if (isSigningInGoogle) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = TextPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = null,
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.google_signin_btn),
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onSignInWithGoogle,
+                            enabled = !isSigningInGoogle,
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f).height(42.dp)
+                        ) {
                             Text(
-                                text = stringResource(
-                                    if (config.googleAccountEmail.isNotBlank()) R.string.google_switch_account_btn
-                                    else R.string.google_signin_btn
-                                ),
+                                text = stringResource(R.string.google_switch_account_btn),
+                                color = TextPrimary,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(start = 6.dp)
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                    if (config.googleAccountEmail.isNotBlank() || config.linkedUserKey.isNotBlank()) {
                         OutlinedButton(
                             onClick = onSignOutAccount,
-                            enabled = !isSigningInGoogle,
+                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.6f)),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.height(42.dp)
+                            modifier = Modifier.weight(1f).height(42.dp)
                         ) {
-                            Text(stringResource(R.string.google_signout_btn), color = TextSecondary, fontSize = 12.sp)
+                            Text(
+                                text = stringResource(R.string.google_signout_btn),
+                                color = TeslaCrimson,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.last_upload_label),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                    Text(
-                        text = stringResource(
-                            if (uploadState.lastSuccessEpochMs > 0L) R.string.status_connected
-                            else R.string.last_upload_never
-                        ),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = if (uploadState.lastSuccessEpochMs > 0L) EmeraldNominal else TextSecondary
-                    )
-                }
-
-                if (!uploadState.lastError.isNullOrBlank()) {
-                    Surface(
-                        color = TeslaCrimson.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = uploadState.lastError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
+                HorizontalDivider(color = HairlineBorder)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(
                             text = stringResource(R.string.upload_telemetry_toggle),
                             style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
                             color = TextPrimary
                         )
                         Text(
                             text = stringResource(R.string.upload_telemetry_desc),
                             style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
                             color = TextSecondary
                         )
                     }
@@ -355,176 +535,233 @@ fun SettingsScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = onSendNow,
-                        enabled = !uploadState.isUploading,
-                        colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(44.dp)
-                    ) {
-                        Text(stringResource(R.string.send_now), fontWeight = FontWeight.SemiBold)
-                    }
                     OutlinedButton(
                         onClick = onOpenQrPairing,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(44.dp)
+                        border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).height(40.dp)
                     ) {
-                        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextPrimary)
-                        Text(stringResource(R.string.link_new_device_btn), color = TextPrimary, modifier = Modifier.padding(start = 6.dp), fontSize = 12.sp)
+                        Icon(
+                            imageVector = Icons.Rounded.QrCode2,
+                            contentDescription = null,
+                            tint = S3xyCyan,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.link_new_device_btn),
+                            color = S3xyCyan,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 5.dp)
+                        )
                     }
+                    OutlinedButton(
+                        onClick = onSendNow,
+                        enabled = !uploadState.isUploading,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).height(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = TextPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.send_now),
+                            color = TextPrimary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 5.dp)
+                        )
+                    }
+                }
+
+                uploadState.lastError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TeslaCrimson
+                    )
                 }
             }
         }
 
-        // Car Gateway Mode (24/7 In-Car Phone Bridge — Galaxy S8 Android 9+)
-        CarGatewayModeCard(
-            isCarGatewayMode = config.isCarGatewayMode,
-            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
-            onToggleCarGatewayMode = onToggleCarGatewayMode,
-            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
-        )
-
-        // S3XY Mirror (Screen Mirroring + Remote Touch Control)
-        S3xyMirrorCard(
-            isMirroring = isMirroring,
-            mirrorWidth = mirrorWidth,
-            mirrorHeight = mirrorHeight,
-            framesSent = mirrorFramesSent,
-            isAccessibilityEnabled = isMirrorAccessibilityEnabled,
-            onToggleMirroring = onToggleMirroring,
-            onOpenAccessibilitySettings = onOpenMirrorAccessibilitySettings,
-            onOpenAppInfo = onOpenAppInfo
-        )
-
-        // Tesla NFC Key Card (HCE — Host Card Emulation)
-        NfcKeyCardCard(
-            state = nfcKeyCardState,
-            onToggleEnabled = onToggleNfcKeyCard,
-            onRegenerateKey = onRegenerateNfcKey,
-            onOpenNfcSettings = onOpenNfcSettings
-        )
-
-        // Trusted Devices Card (/teslamedia/{userKey}/devices/{deviceId})
+        // Compact clickable Trusted Devices card — opens clean scrollable Dialog instead of long inline list
+        val trustedCount = uploadState.trustedDevices.size
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HairlineBorder)
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable {
+                    scope.launch { onRefreshTrustedDevices() }
+                    showTrustedDevicesDialog = true
+                }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = S3xyCyan.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Devices,
+                                contentDescription = null,
+                                tint = S3xyCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.trusted_devices_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (trustedCount > 0) {
+                                stringResource(R.string.trusted_devices_count_subtitle, trustedCount)
+                            } else {
+                                stringResource(R.string.trusted_devices_empty_subtitle)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (trustedCount > 0) {
+                        Surface(
+                            color = SurfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, HairlineBorder)
+                        ) {
+                            Text(
+                                text = trustedCount.toString(),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = S3xyCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // ============================================================
+        // SECTION 3: VEHICLE (APPEARANCE, TPMS, VIN)
+        // ============================================================
+        SettingsSectionHeader(stringResource(R.string.settings_section_vehicle))
+
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showAppearanceSheet = true }
                 ) {
-                    Icon(Icons.Rounded.Devices, contentDescription = null, tint = S3xyCyan, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = stringResource(R.string.trusted_devices_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.trusted_devices_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-                if (uploadState.trustedDevices.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.trusted_devices_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                } else {
-                    uploadState.trustedDevices.forEach { device ->
-                        val isThisPhone = device.deviceId == config.deviceId
-                        Surface(
-                            color = SurfaceElevated,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, if (isThisPhone) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder),
-                            modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(
-                                        text = if (isThisPhone) "${device.label} (${stringResource(R.string.this_device_tag)})" else device.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TextPrimary
-                                    )
-                                    Text(
-                                        text = device.deviceId,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        color = TextSecondary
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch { onDisconnectTrustedDevice(device.deviceId) }
-                                    },
-                                    border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.7f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = TeslaCrimson, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = stringResource(R.string.disconnect_server),
-                                        color = TeslaCrimson,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(start = 4.dp)
-                                    )
-                                }
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = TeslaCrimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.customize_vehicle),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = modelPreset.displayName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
                             }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(paintSwatchColor)
+                                    .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
-            }
-        }
 
-        // Personal Theme, Per-VIN TPMS Threshold, Language, VIN & BLE Key Settings
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HairlineBorder)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.theme_personal_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = TextSecondary
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = config.effectiveTheme == SecurePrefsRepository.THEME_S3XY,
-                        onClick = { onChangePersonalTheme(SecurePrefsRepository.THEME_S3XY) },
-                        label = { Text(stringResource(R.string.theme_s3xy_label)) }
-                    )
-                    FilterChip(
-                        selected = config.effectiveTheme == SecurePrefsRepository.THEME_CLASSIC,
-                        onClick = { onChangePersonalTheme(SecurePrefsRepository.THEME_CLASSIC) },
-                        label = { Text(stringResource(R.string.theme_classic_label)) }
-                    )
-                }
-
-                HorizontalDivider(color = HairlineBorder)
-
-                // Per-VIN TPMS Threshold (stored strictly under /vehicles/{VIN}/settings)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // TPMS Low-Pressure Alert Slider
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -536,35 +773,127 @@ fun SettingsScreen(
                             color = TextPrimary
                         )
                         Text(
-                            text = String.format(Locale.US, "%.1f bar", tpmsSliderValue),
+                            text = String.format(Locale.US, "%.1f bar", tpmsSliderBar),
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
                             color = S3xyCyan
                         )
                     }
-                    Text(
-                        text = stringResource(
-                            R.string.tpms_per_vin_scope,
-                            config.vin.ifBlank { "DEFAULT_VEHICLE" }
-                        ),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = TextSecondary
-                    )
                     Slider(
-                        value = tpmsSliderValue,
+                        value = tpmsSliderBar,
                         onValueChange = { raw ->
-                            val rounded = (raw * 10f).roundToInt() / 10f
-                            tpmsSliderValue = rounded
+                            tpmsSliderBar = ((raw * 10f).roundToInt() / 10f).coerceIn(2.0f, 3.2f)
                         },
                         onValueChangeFinished = {
-                            onUpdateTpmsMinBar(tpmsSliderValue.toDouble())
+                            onUpdateTpmsMinBar(tpmsSliderBar.toDouble())
                         },
-                        valueRange = 1.8f..3.5f,
-                        steps = 16,
+                        valueRange = 2.0f..3.2f,
+                        steps = 11,
                         colors = SliderDefaults.colors(
                             thumbColor = S3xyCyan,
-                            activeTrackColor = S3xyCyan
+                            activeTrackColor = S3xyCyan,
+                            inactiveTrackColor = SurfaceElevated
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = HairlineBorder)
+
+                OutlinedTextField(
+                    value = vin,
+                    onValueChange = {
+                        vin = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17)
+                        savedBanner = false
+                    },
+                    label = { Text(stringResource(R.string.vin_label)) },
+                    placeholder = { Text(stringResource(R.string.vin_hint)) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val decodedVinInfo = remember(vin) { VinUtils.parseVinInfo(vin) }
+                if (decodedVinInfo != null) {
+                    VinSpecsCard(
+                        vinInfo = decodedVinInfo,
+                        initiallyExpanded = false
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        onSaveConfig(
+                            config.copy(
+                                vin = vin.trim().uppercase(),
+                                serverBaseUrl = SecurePrefsRepository.normalizeServerBaseUrl(serverBaseUrl),
+                                requireBiometricConfirmation = requireBiometric
+                            )
+                        )
+                        savedBanner = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) {
+                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = stringResource(R.string.save_settings),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+
+                if (savedBanner) {
+                    Text(
+                        text = stringResource(R.string.settings_saved_banner),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = EmeraldNominal
+                    )
+                }
+            }
+        }
+
+        // ============================================================
+        // SECTION 4: APP & SECURITY (THEME, LANGUAGE, BIOMETRIC)
+        // ============================================================
+        SettingsSectionHeader(stringResource(R.string.settings_section_app))
+
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.theme_personal_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilterChip(
+                        selected = config.effectiveTheme == SecurePrefsRepository.THEME_S3XY,
+                        onClick = { onChangePersonalTheme(SecurePrefsRepository.THEME_S3XY) },
+                        label = { Text(stringResource(R.string.theme_s3xy_label), maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TeslaCrimson.copy(alpha = 0.22f),
+                            selectedLabelColor = TextPrimary
+                        )
+                    )
+                    FilterChip(
+                        selected = config.effectiveTheme == SecurePrefsRepository.THEME_CLASSIC,
+                        onClick = { onChangePersonalTheme(SecurePrefsRepository.THEME_CLASSIC) },
+                        label = { Text(stringResource(R.string.theme_classic_label), maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TeslaCrimson.copy(alpha = 0.22f),
+                            selectedLabelColor = TextPrimary
                         )
                     )
                 }
@@ -576,97 +905,31 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelLarge,
                     color = TextSecondary
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     FilterChip(
                         selected = currentLanguage == LocaleHelper.LANG_KA,
                         onClick = { onChangeLanguage(LocaleHelper.LANG_KA) },
-                        label = { Text("ქართული (KA)") }
+                        label = { Text("ქართული", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TeslaCrimson.copy(alpha = 0.22f),
+                            selectedLabelColor = TextPrimary
+                        )
                     )
                     FilterChip(
                         selected = currentLanguage == LocaleHelper.LANG_EN,
                         onClick = { onChangeLanguage(LocaleHelper.LANG_EN) },
-                        label = { Text("English (EN)") }
+                        label = { Text("English", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TeslaCrimson.copy(alpha = 0.22f),
+                            selectedLabelColor = TextPrimary
+                        )
                     )
                 }
 
-                // Vehicle Appearance selector row
-                OutlinedButton(
-                    onClick = { showAppearanceSheet = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(stringResource(R.string.customize_vehicle), color = TextPrimary)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = VehiclePaints.colorForHex(config.vehiclePaintHex),
-                                border = BorderStroke(1.dp, HairlineBorder),
-                                modifier = Modifier.size(14.dp)
-                            ) {}
-                            Text(
-                                text = decodedVinInfo?.shortTitle?.takeIf { it.isNotBlank() } ?: modelPreset.displayName,
-                                color = TextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = vin,
-                    onValueChange = {
-                        vin = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17)
-                        savedBanner = false
-                    },
-                    label = { Text(stringResource(R.string.vin_label)) },
-                    placeholder = { Text(stringResource(R.string.vin_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (decodedVinInfo != null) {
-                    VehicleVinDetailsCard(vinInfo = decodedVinInfo)
-                }
-
-                // Editable Car Browser Base URL (default https://teslamedia.onrender.com)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = serverBaseUrl,
-                        onValueChange = {
-                            serverBaseUrl = it
-                            savedBanner = false
-                        },
-                        label = { Text(stringResource(R.string.server_base_url_label)) },
-                        placeholder = { Text(stringResource(R.string.server_base_url_hint)) },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (serverBaseUrl.trim() != SecurePrefsRepository.DEFAULT_SERVER_BASE_URL) {
-                        OutlinedButton(
-                            onClick = {
-                                serverBaseUrl = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL
-                                savedBanner = false
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.server_base_url_reset),
-                                fontSize = 11.sp,
-                                color = TextSecondary
-                            )
-                        }
-                    }
-                }
+                HorizontalDivider(color = HairlineBorder)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -681,141 +944,202 @@ fun SettingsScreen(
                     )
                     Switch(
                         checked = requireBiometric,
-                        onCheckedChange = {
-                            requireBiometric = it
-                            savedBanner = false
+                        onCheckedChange = { checked ->
+                            requireBiometric = checked
+                            onSaveConfig(
+                                config.copy(
+                                    vin = vin.trim().uppercase(),
+                                    serverBaseUrl = SecurePrefsRepository.normalizeServerBaseUrl(serverBaseUrl),
+                                    requireBiometricConfirmation = checked
+                                )
+                            )
                         },
                         colors = SwitchDefaults.colors(checkedTrackColor = TeslaCrimson)
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        val normalized = SecurePrefsRepository.normalizeServerBaseUrl(serverBaseUrl)
-                        serverBaseUrl = normalized
-                        onSaveConfig(
-                            config.copy(
-                                vehicleId = vehicleId.trim(),
-                                vin = vin.trim().uppercase(),
-                                serverBaseUrl = normalized,
-                                requireBiometricConfirmation = requireBiometric
-                            )
-                        )
-                        savedBanner = true
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Text(
-                        text = if (savedBanner) stringResource(R.string.settings_saved_banner)
-                        else stringResource(R.string.save_settings),
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
-                    )
-                }
-
-                if (!publicKeyPem.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = {
-                            clipboardManager.setText(AnnotatedString(publicKeyPem))
-                            keyCopied = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(44.dp)
-                    ) {
-                        Text(
-                            text = if (keyCopied) stringResource(R.string.public_key_copied)
-                            else stringResource(R.string.copy_public_key_pem),
-                            color = TextPrimary
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onResetBleKey,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(44.dp)
-                ) {
-                    Text(stringResource(R.string.reset_ble_key), color = TextPrimary)
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        onClearWebCache()
-                        cacheCleared = true
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(44.dp)
-                ) {
-                    Text(
-                        text = if (cacheCleared) stringResource(R.string.cache_cleared_notice)
-                        else stringResource(R.string.clear_cache_button),
-                        color = TextPrimary
                     )
                 }
             }
         }
 
-        // Admin Section — STRICTLY visible ONLY when userKey == "sarkmmg"
-        if (config.isAdmin) {
-            Surface(
-                color = SurfaceCard,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+        // ============================================================
+        // SECTION 5: ADVANCED & TECHNICAL (COLLAPSED BY DEFAULT)
+        // ============================================================
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showAdvancedSection = !showAdvancedSection }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = { adminExpanded = !adminExpanded },
-                        colors = ButtonDefaults.buttonColors(containerColor = AmberWarning.copy(alpha = 0.22f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = stringResource(R.string.admin_panel_button),
-                            color = AmberWarning,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(start = 8.dp)
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
-                    }
-
-                    if (adminExpanded) {
-                        Text(
-                            text = stringResource(R.string.admin_global_theme_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = uploadState.globalDefaultTheme == SecurePrefsRepository.THEME_S3XY,
-                                onClick = {
-                                    scope.launch {
-                                        val res = onAdminWriteGlobalTheme(SecurePrefsRepository.THEME_S3XY)
-                                        adminStatusMsg = if (res is RtdbWriteResult.Success) "defaultTheme = s3xy" else (res as RtdbWriteResult.Error).message
-                                    }
-                                },
-                                label = { Text("Global: S3XY") }
+                        Column {
+                            Text(
+                                text = stringResource(R.string.settings_section_advanced),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
                             )
-                            FilterChip(
-                                selected = uploadState.globalDefaultTheme == SecurePrefsRepository.THEME_CLASSIC,
-                                onClick = {
-                                    scope.launch {
-                                        val res = onAdminWriteGlobalTheme(SecurePrefsRepository.THEME_CLASSIC)
-                                        adminStatusMsg = if (res is RtdbWriteResult.Success) "defaultTheme = classic" else (res as RtdbWriteResult.Error).message
-                                    }
-                                },
-                                label = { Text("Global: Classic") }
+                            Text(
+                                text = stringResource(R.string.settings_section_advanced_sub),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (!adminStatusMsg.isNullOrBlank()) {
+                    }
+                    Icon(
+                        imageVector = if (showAdvancedSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = showAdvancedSection) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(color = HairlineBorder)
+
+                        OutlinedTextField(
+                            value = serverBaseUrl,
+                            onValueChange = {
+                                serverBaseUrl = it.trim()
+                                savedBanner = false
+                            },
+                            label = { Text(stringResource(R.string.server_base_url_label)) },
+                            placeholder = { Text(stringResource(R.string.server_base_url_hint)) },
+                            singleLine = true,
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = {
+                                        serverBaseUrl = SecurePrefsRepository.DEFAULT_SERVER_BASE_URL
+                                        savedBanner = false
+                                    }
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.server_base_url_reset),
+                                        color = S3xyCyan,
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = {
+                                onSaveConfig(
+                                    config.copy(
+                                        vin = vin.trim().uppercase(),
+                                        serverBaseUrl = SecurePrefsRepository.normalizeServerBaseUrl(serverBaseUrl),
+                                        requireBiometricConfirmation = requireBiometric
+                                    )
+                                )
+                                savedBanner = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                        ) {
+                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(
-                                text = adminStatusMsg.orEmpty(),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                text = stringResource(R.string.save_settings),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+
+                        if (!publicKeyPem.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("S3XY Drive BLE Public Key", publicKeyPem))
+                                    copiedBanner = true
+                                },
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().height(42.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = stringResource(R.string.copy_public_key_pem),
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                            }
+                            if (copiedBanner) {
+                                Text(
+                                    text = stringResource(R.string.public_key_copied),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldNominal
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onResetBleKey,
+                            border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                        ) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = stringResource(R.string.reset_ble_key),
+                                color = AmberWarning,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onClearWebCache()
+                                cacheBanner = true
+                            },
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = stringResource(R.string.clear_cache_button),
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+                        if (cacheBanner) {
+                            Text(
+                                text = stringResource(R.string.cache_cleared_notice),
+                                style = MaterialTheme.typography.labelSmall,
                                 color = EmeraldNominal
                             )
                         }
@@ -824,119 +1148,302 @@ fun SettingsScreen(
             }
         }
 
-        // About & App Updates Section with Disclaimer
+        // Strict Admin-only panel (visible ONLY when userKey == "sarkmmg")
+        if (isAdmin) {
+            OutlinedButton(
+                onClick = {
+                    adminStatusText = null
+                    showAdminDialog = true
+                },
+                border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = S3xyCyan, modifier = Modifier.size(18.dp))
+                Text(
+                    text = stringResource(R.string.admin_panel_button),
+                    color = S3xyCyan,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+        }
+
+        // About & In-App Update Card
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HairlineBorder)
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TeslaMediaLogo(size = 32.dp, drawOuterBackground = true)
-                    Column {
-                        S3xyDriveWordmark(fontSize = 15.sp)
-                        Text(
-                            text = stringResource(
-                                R.string.app_version_label,
-                                BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
-                            ),
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.about_section_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = stringResource(R.string.app_version_label, BuildConfig.VERSION_NAME),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        color = TextSecondary
+                    )
                 }
 
-                val isCheckingUpdates = updateUiState.manualCheckStatus == ManualUpdateCheckStatus.CHECKING
+                val isCheckingUpdate = updateUiState.manualCheckStatus == ManualUpdateCheckStatus.CHECKING
                 OutlinedButton(
                     onClick = onCheckForUpdates,
-                    enabled = !isCheckingUpdates && !updateUiState.isDownloading,
-                    border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.55f)),
+                    enabled = !isCheckingUpdate && !updateUiState.isDownloading,
+                    border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.65f)),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
                 ) {
-                    if (isCheckingUpdates) {
+                    if (isCheckingUpdate) {
                         CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = S3xyCyan,
-                            modifier = Modifier.size(16.dp)
+                            color = S3xyCyan
                         )
                         Text(
                             text = stringResource(R.string.update_checking_label),
-                            color = TextPrimary,
+                            color = S3xyCyan,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 8.dp)
                         )
                     } else {
                         Text(
                             text = stringResource(R.string.update_check_button),
-                            color = TextPrimary,
+                            color = S3xyCyan,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
 
-                if (updateUiState.manualCheckStatus == ManualUpdateCheckStatus.UP_TO_DATE) {
-                    Surface(
-                        color = EmeraldNominal.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                when (updateUiState.manualCheckStatus) {
+                    ManualUpdateCheckStatus.UP_TO_DATE -> {
                         Text(
-                            text = stringResource(
-                                R.string.update_up_to_date,
-                                BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
-                            ),
+                            text = stringResource(R.string.update_up_to_date, BuildConfig.VERSION_NAME),
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = EmeraldNominal,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            color = EmeraldNominal
                         )
                     }
-                } else if (updateUiState.manualCheckStatus == ManualUpdateCheckStatus.ERROR && !updateUiState.manualCheckError.isNullOrBlank()) {
-                    Surface(
-                        color = TeslaCrimson.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    ManualUpdateCheckStatus.ERROR -> {
                         Text(
-                            text = updateUiState.manualCheckError,
+                            text = updateUiState.manualCheckError ?: stringResource(R.string.update_check_failed),
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            color = TeslaCrimson
                         )
                     }
+                    else -> Unit
                 }
 
                 Text(
-                    text = stringResource(R.string.app_description),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextPrimary
-                )
-                HorizontalDivider(color = HairlineBorder)
-                Text(
                     text = stringResource(R.string.about_disclaimer),
                     style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
                     color = TextSecondary
                 )
             }
         }
 
+        // Wipe Data & Reset
         OutlinedButton(
             onClick = onResetAll,
-            border = BorderStroke(1.dp, TeslaCrimson),
+            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.6f)),
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().height(48.dp)
+            modifier = Modifier.fillMaxWidth().height(44.dp)
         ) {
-            Text(stringResource(R.string.sign_out), color = TeslaCrimson, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = stringResource(R.string.sign_out),
+                color = TeslaCrimson,
+                fontWeight = FontWeight.SemiBold
+            )
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
     }
+}
+
+@Composable
+private fun SettingsSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.9.sp,
+        color = TextSecondary,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+    )
+}
+
+@Composable
+private fun TrustedDevicesDialog(
+    devices: List<TrustedDeviceRecord>,
+    localDeviceId: String,
+    busyDeviceId: String?,
+    onRefresh: () -> Unit,
+    onDisconnectDevice: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Devices,
+                        contentDescription = null,
+                        tint = S3xyCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "${stringResource(R.string.trusted_devices_title)} (${devices.size})",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.send_now),
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.trusted_devices_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                if (devices.isEmpty()) {
+                    Surface(
+                        color = SurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.trusted_devices_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                } else {
+                    devices.forEach { device ->
+                        val isCurrentDevice = device.deviceId == localDeviceId
+                        val seenStr = if (device.lastSeen > 0L) {
+                            SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(device.lastSeen))
+                        } else {
+                            "—"
+                        }
+                        Surface(
+                            color = SurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCurrentDevice) EmeraldNominal.copy(alpha = 0.55f) else HairlineBorder
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = if (isCurrentDevice) {
+                                            "${device.label} · ${stringResource(R.string.this_device_tag)}"
+                                        } else {
+                                            device.label
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isCurrentDevice) EmeraldNominal else TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${device.deviceId.take(10)} · $seenStr",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.5.sp,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onDisconnectDevice(device.deviceId) },
+                                    enabled = busyDeviceId == null,
+                                    border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LinkOff,
+                                        contentDescription = null,
+                                        tint = TeslaCrimson,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.disconnect_server),
+                                        color = TeslaCrimson,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(start = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.done_action), color = TextPrimary)
+            }
+        }
+    )
 }

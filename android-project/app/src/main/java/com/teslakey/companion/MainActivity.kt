@@ -28,6 +28,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.teslakey.companion.auth.FirebaseGoogleAuthHelper
 import com.teslakey.companion.auth.GoogleAuthUser
+import com.teslakey.companion.ble.BleConnectionState
 import com.teslakey.companion.ble.TeslaBleEngine
 import com.teslakey.companion.ble.TeslaBleForegroundService
 import com.teslakey.companion.ble.VinUtils
@@ -299,6 +300,9 @@ class MainActivity : FragmentActivity() {
             val uploadState by uploader.state.collectAsState()
             val vehicleLocation by uploader.vehicleLocation.collectAsState()
             val isRefreshingLocation by uploader.isRefreshingLocation.collectAsState()
+            val activeBleLink by uploader.activeBleLink.collectAsState()
+            val cloudTelemetry by uploader.cloudTelemetry.collectAsState()
+            val onlineCommandStatus by uploader.onlineCommandStatus.collectAsState()
             val isMirroring by MirrorStateHolder.isMirroring.collectAsState()
             val mirrorWidth by MirrorStateHolder.mirrorWidth.collectAsState()
             val mirrorHeight by MirrorStateHolder.mirrorHeight.collectAsState()
@@ -307,6 +311,34 @@ class MainActivity : FragmentActivity() {
             val nfcKeyCardState by nfcKeyCardStore.state.collectAsState()
             val keyManagerStatus by bleEngine.keyManager.status.collectAsState()
             val hasLocalBleKey = keyManagerStatus == io.github.teslablecontrol.keys.KeyManager.Status.READY
+
+            val isOnlineRemoteMode = !bridgeConfig.isCarGatewayMode &&
+                connectionState != BleConnectionState.CONNECTED &&
+                bridgeConfig.isLinked &&
+                SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)
+
+            val effectiveTelemetry = if (connectionState == BleConnectionState.CONNECTED && bleTelemetry != null) {
+                bleTelemetry
+            } else {
+                cloudTelemetry ?: bleTelemetry
+            }
+
+            val effectiveLastUpdatedEpochMs = if (connectionState == BleConnectionState.CONNECTED && lastUpdatedEpochMs != null) {
+                lastUpdatedEpochMs
+            } else {
+                cloudTelemetry?.updatedAt ?: lastUpdatedEpochMs
+            }
+
+            val effectiveClosureState = if (connectionState == BleConnectionState.CONNECTED || cloudTelemetry == null) {
+                closureState
+            } else {
+                closureState.copy(
+                    locked = cloudTelemetry?.locked ?: closureState.locked,
+                    frunkOpen = cloudTelemetry?.frunkOpen ?: closureState.frunkOpen,
+                    trunkOpen = cloudTelemetry?.trunkOpen ?: closureState.trunkOpen,
+                    chargePortOpen = cloudTelemetry?.chargePortOpen ?: closureState.chargePortOpen
+                )
+            }
 
             LaunchedEffect(sessionReady, bridgeConfig.vin) {
                 if (sessionReady) {
@@ -399,22 +431,25 @@ class MainActivity : FragmentActivity() {
                     nearbyBleCount = nearbyBleCount,
                     nearbyBleDevices = nearbyBleDevices,
                     enrollmentState = enrollmentState,
-                    closureState = closureState,
+                    closureState = effectiveClosureState,
                     activityStage = activityState?.stage,
                     vehicleSnapshot = controllerState.snapshot,
-                    bleTelemetry = bleTelemetry,
-                    lastUpdatedEpochMs = lastUpdatedEpochMs,
+                    bleTelemetry = effectiveTelemetry,
+                    lastUpdatedEpochMs = effectiveLastUpdatedEpochMs,
                     confirmationState = confirmationState,
                     headlightsLit = headlightsLit,
                     remoteStartActive = remoteStartActive,
                     lastBleError = lastBleError,
                     currentRssi = currentRssi,
                     proximityStatus = proximityStatus,
+                    activeBleLink = activeBleLink,
+                    isOnlineRemoteMode = isOnlineRemoteMode,
+                    onlineCommandStatus = onlineCommandStatus,
                     vehicleLocation = vehicleLocation,
                     isRefreshingLocation = isRefreshingLocation,
                     onRefreshLocation = {
                         lifecycleScope.launch {
-                            uploader.refreshVehicleLocationNow()
+                            uploader.refreshCloudVehicleStateNow()
                         }
                     },
                     sessionReady = sessionReady,
@@ -626,33 +661,33 @@ class MainActivity : FragmentActivity() {
                         bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(bridgeConfig.vin, false)
                     },
                     onLock = {
-                        bleEngine.executeCommand("lock")
+                        dispatchVehicleCommand("lock")
                     },
                     onUnlockWithBiometric = {
                         executeProtectedCommand {
-                            bleEngine.executeCommand("unlock")
+                            dispatchVehicleCommand("unlock")
                         }
                     },
                     onTrunkWithBiometric = {
                         executeProtectedCommand {
-                            bleEngine.executeCommand("trunk-open")
+                            dispatchVehicleCommand("trunk-open")
                         }
                     },
                     onFrunkWithBiometric = {
                         executeProtectedCommand {
-                            bleEngine.executeCommand("frunk-open")
+                            dispatchVehicleCommand("frunk-open")
                         }
                     },
                     onRemoteStartWithBiometric = {
                         executeProtectedCommand {
-                            bleEngine.executeCommand("drive")
+                            dispatchVehicleCommand("drive")
                         }
                     },
                     onWakeVehicle = {
-                        bleEngine.executeCommand("wake")
+                        dispatchVehicleCommand("wake")
                     },
                     onExecuteBleCommand = { cmd, args ->
-                        bleEngine.executeCommand(cmd, args)
+                        dispatchVehicleCommand(cmd, args)
                     },
                     onTogglePassivePhoneKey = { enabled ->
                         bridgeConfig = bridgeConfig.copy(passivePhoneKeyEnabled = enabled)
@@ -665,6 +700,7 @@ class MainActivity : FragmentActivity() {
                         bridgeConfig = bridgeConfig.copy(isCarGatewayMode = enabled)
                         prefsRepository.setCarGatewayMode(enabled)
                         bleEngine.setCarGatewayMode(enabled)
+                        uploader.publishBleLinkStatus(connected = bleEngine.connectionState.value == BleConnectionState.CONNECTED)
                         carGatewayManager.syncWithConfig()
                         if (enabled && !CarGatewayManager.hasLocationPermission(this)) {
                             runCatching {
@@ -1127,6 +1163,26 @@ class MainActivity : FragmentActivity() {
         runCatching { prompt.authenticate(promptInfo) }
     }
 
+    private fun dispatchVehicleCommand(
+        commandId: String,
+        args: Map<String, String> = emptyMap()
+    ) {
+        val isLocalBleReady = bleEngine.bleEnabled.value &&
+            bleEngine.connectionState.value == BleConnectionState.CONNECTED
+        if (isLocalBleReady) {
+            bleEngine.executeCommand(commandId, args)
+            return
+        }
+        val canUseOnlineRemote = !bridgeConfig.isCarGatewayMode &&
+            bridgeConfig.isLinked &&
+            SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)
+        if (canUseOnlineRemote) {
+            uploader.sendOnlineCommand(commandId, args)
+            return
+        }
+        bleEngine.executeCommand(commandId, args)
+    }
+
     private fun syncTelemetryOnce(wake: Boolean) {
         (application as TeslaMediaApplication).container.appScope.launch {
             runOnUiThread {
@@ -1134,7 +1190,17 @@ class MainActivity : FragmentActivity() {
                 telemetryError = null
             }
             try {
-                if (bridgeConfig.effectiveBleKey.isNotBlank()) {
+                val isLocalBleReady = bleEngine.bleEnabled.value &&
+                    bleEngine.connectionState.value == BleConnectionState.CONNECTED
+                val canUseOnlineRemote = !isLocalBleReady &&
+                    !bridgeConfig.isCarGatewayMode &&
+                    bridgeConfig.isLinked &&
+                    SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)
+
+                if (canUseOnlineRemote) {
+                    uploader.requestOnlineTelemetryRefresh()
+                    uploader.refreshCloudVehicleStateNow()
+                } else if (bridgeConfig.effectiveBleKey.isNotBlank()) {
                     when (val outcome = bleEngine.refreshTelemetryNow(wake)) {
                         is CommandOutcome.Success -> {
                             runOnUiThread { isAsleep = false }

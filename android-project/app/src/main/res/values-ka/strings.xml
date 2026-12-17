@@ -504,4 +504,26 @@
     <string name="nfc_keycard_regenerate_btn">ახალი NFC გასაღების გენერაცია</string>
     <string name="nfc_keycard_regenerate_confirm">შეცვლა</string>
     <string name="nfc_keycard_regenerate_cancel">გაუქმება</string>
+
+    <!-- პარამეტრების სექციები, აქტიური BLE სტატუსი და ონლაინ რეჟიმი -->
+    <string name="settings_section_bridge">ხიდი, გასაღები და ეკრანი</string>
+    <string name="settings_section_account">ანგარიში და სინქრონიზაცია</string>
+    <string name="settings_section_vehicle">ავტომობილი</string>
+    <string name="settings_section_app">აპლიკაცია და უსაფრთხოება</string>
+    <string name="settings_section_advanced">გაფართოებული პარამეტრები</string>
+    <string name="settings_section_advanced_sub">სერვერის URL, BLE PEM გასაღები, ქეში</string>
+    <string name="trusted_devices_count_subtitle">დაკავშირებულია %1$d მოწყობილობა · დააჭირეთ სანახავად</string>
+    <string name="trusted_devices_empty_subtitle">დააჭირეთ მოწყობილობების სანახავად</string>
+    <string name="active_ble_device_label">აქტიური BLE კავშირი</string>
+    <string name="active_ble_none">BLE-ით არცერთი მოწყობილობა არ არის მიერთებული</string>
+    <string name="active_ble_this_phone">ეს ტელეფონი (პირდაპირი BLE)</string>
+    <string name="car_gateway_yield_status">პაუზაზეა: %1$s დაკავშირებულია BLE-ით — ონლაინ ბრძანებები შეჩერებულია</string>
+    <string name="car_gateway_ready_online_status">მზადაა ონლაინ ბრძანებებისთვის · დისტანციაზე გაღება/ჩაკეტვა შეზღუდულია</string>
+    <string name="car_gateway_off_online_hint">მანქანისგან მოშორებისას ეს ტელეფონი ავტომატურად გადავა ონლაინ რეჟიმში და იმართება მანქანის ხიდის მეშვეობით.</string>
+    <string name="online_mode_banner">ონლაინ რეჟიმი · მართვა და მონაცემები მანქანის ხიდით</string>
+    <string name="online_mode_banner_sending">ონლაინ რეჟიმი · ბრძანება იგზავნება მანქანის ხიდზე…</string>
+    <string name="online_mode_banner_sent">ონლაინ რეჟიმი · ბრძანება გაიგზავნა მანქანის ხიდზე</string>
+    <string name="online_mode_banner_active_ble">ონლაინ რეჟიმი · აქტიური BLE: %1$s</string>
+    <string name="car_gateway_banner_active">მანქანის ხიდი აქტიურია · ელოდება ონლაინ ბრძანებებს</string>
+    <string name="car_gateway_banner_paused">მანქანის ხიდი პაუზაზეა · აქტიური BLE: %1$s</string>
 </resources>
