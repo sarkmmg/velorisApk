@@ -78,6 +78,7 @@ export const PaintedVehicleCanvas: React.FC<PaintedVehicleCanvasProps> = ({
     }
 
     let cancelled = false;
+    setResolvedSrc(src);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -91,6 +92,9 @@ export const PaintedVehicleCanvas: React.FC<PaintedVehicleCanvasProps> = ({
         shadedUrlCache.set(cacheKey, shaded);
         setResolvedSrc(shaded);
       }
+    };
+    img.onerror = () => {
+      if (!cancelled) setResolvedSrc(src);
     };
     img.src = src;
 

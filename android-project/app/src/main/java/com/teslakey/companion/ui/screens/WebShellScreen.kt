@@ -149,10 +149,24 @@ fun WebShellScreen(
         pendingWebPermission = null
         if (req != null) {
             if (results.values.all { it }) {
-                req.grant(req.resources)
+                req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
             } else {
                 req.deny()
             }
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            pendingWebPermission?.deny()
+            pendingWebPermission = null
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = null
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
         }
     }
 
@@ -335,7 +349,14 @@ fun WebShellScreen(
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onPermissionRequest(request: PermissionRequest) {
-                                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources) {
+                                val allowedHost = runCatching {
+                                    Uri.parse(latestResolvedUrl).host
+                                }.getOrNull() ?: TESLAMEDIA_HOST
+                                val reqHost = request.origin?.host
+                                if (reqHost.equals(allowedHost, ignoreCase = true) &&
+                                    PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources
+                                ) {
+                                    pendingWebPermission?.deny()
                                     pendingWebPermission = request
                                     cameraPermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
                                 } else {
@@ -499,7 +520,11 @@ internal fun buildMediaWebShellUrl(
     val basePart = if (queryIndex >= 0) withoutHash.substring(0, queryIndex) else withoutHash
     val existingQuery = if (queryIndex >= 0) withoutHash.substring(queryIndex + 1) else ""
 
-    val normalizedBase = if (basePart.endsWith("/")) basePart else "$basePart/"
+    val schemeEnd = basePart.indexOf("://").let { if (it >= 0) it + 3 else 0 }
+    val pathStart = basePart.indexOf('/', schemeEnd)
+    val lastSegment = if (pathStart >= 0) basePart.substringAfterLast('/') else ""
+    val isFilePath = pathStart >= 0 && lastSegment.contains('.')
+    val normalizedBase = if (basePart.endsWith("/") || isFilePath) basePart else "$basePart/"
 
     val cleanShare = shareText?.trim().orEmpty()
     val preservedParams = existingQuery

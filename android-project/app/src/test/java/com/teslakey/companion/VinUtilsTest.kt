@@ -40,7 +40,7 @@ class VinUtilsTest {
         assertFalse(modelY2020.usesWirelessChargerNfc)
 
         val modelY2025 = VinUtils.parseVinInfo("7SAYGDEF1SF000001")!!
-        assertEquals("Model Y", modelY2025.modelName)
+        assertEquals("Model Y Juniper", modelY2025.modelName)
         assertEquals(2025, modelY2025.modelYear)
         assertTrue(modelY2025.isBlePhoneKeySupported)
         assertTrue(modelY2025.usesWirelessChargerNfc)

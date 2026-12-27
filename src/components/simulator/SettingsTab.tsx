@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronRight,
@@ -16,7 +16,6 @@ import {
   Shield,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Trash2,
   Unplug,
 } from 'lucide-react';
@@ -49,7 +48,6 @@ interface SettingsTabProps {
   onSetGlobalDefaultTheme: (theme: AppThemeMode) => void;
   onSaveServerBaseUrl: (url: string) => void;
   onSignInGoogle: () => void;
-  onQuickSignInAccount: (email: string, displayName: string) => void;
   onSignOutGoogle: () => void;
   onDisconnectTrustedDevice: (deviceId: string) => void;
   onOpenQrPair: () => void;
@@ -72,7 +70,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onSetGlobalDefaultTheme,
   onSaveServerBaseUrl,
   onSignInGoogle,
-  onQuickSignInAccount,
   onSignOutGoogle,
   onDisconnectTrustedDevice,
   onOpenQrPair,
@@ -85,6 +82,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [draftUrl, setDraftUrl] = useState(simState.serverBaseUrl);
   const [urlSavedFlash, setUrlSavedFlash] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  const urlFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isAdmin = isAdminUserKey(simState.userKey);
   const isCurrentTrusted = simState.trustedDevices.some(
@@ -101,12 +99,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
   }, [isAdmin, adminOpen]);
 
+  useEffect(() => {
+    return () => {
+      if (urlFlashTimerRef.current) clearTimeout(urlFlashTimerRef.current);
+    };
+  }, []);
+
   const handleSaveUrl = () => {
     const normalized = normalizeServerBaseUrl(draftUrl);
     setDraftUrl(normalized);
     onSaveServerBaseUrl(normalized);
     setUrlSavedFlash(true);
-    setTimeout(() => setUrlSavedFlash(false), 1800);
+    if (urlFlashTimerRef.current) clearTimeout(urlFlashTimerRef.current);
+    urlFlashTimerRef.current = setTimeout(() => setUrlSavedFlash(false), 1800);
   };
 
   return (
@@ -179,14 +184,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             >
               <LogIn className="w-3.5 h-3.5" />
               <span>{t.googleSignInBtn}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onQuickSignInAccount('sarkmmg@gmail.com', 'sarkmmg')}
-              className="w-full min-h-[34px] rounded-xl border border-zinc-800 bg-[#0c0c10] hover:border-zinc-600 px-3 py-1.5 text-[10.5px] font-mono text-zinc-300 flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <Sparkles className="w-3 h-3 text-cyan-400" />
-              <span>Sign in as sarkmmg@gmail.com</span>
             </button>
           </div>
         )}

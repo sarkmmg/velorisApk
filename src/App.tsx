@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { AppLocale, STRINGS } from './lib/i18n';
 import {
-  ADMIN_USER_KEY,
   AppThemeMode,
   buildRtdbPaths,
   computePairCode,
@@ -79,13 +78,6 @@ const STORAGE_SERVER_URL_KEY = 's3xy_server_base_url_v1';
 const STORAGE_PERSONAL_THEME_KEY = 's3xy_personal_theme_v2';
 const STORAGE_VEHICLES_KEY = 's3xy_vehicles_garage_v2';
 
-const DEFAULT_PREVIEW_GOOGLE_ACCOUNT = {
-  uid: `google_${ADMIN_USER_KEY}`,
-  email: 'sarkmmg@gmail.com',
-  displayName: 'sarkmmg',
-  photoURL: null,
-};
-
 function loadOrCreateDeviceId(): string {
   try {
     const existing = localStorage.getItem(STORAGE_DEVICE_ID_KEY);
@@ -106,14 +98,6 @@ function loadLinkedUserKey(): string | null {
     return raw && raw.trim() ? raw.trim().toLowerCase() : null;
   } catch {
     return null;
-  }
-}
-
-function loadSignedOutFlag(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_SIGNED_OUT_KEY) === '1';
-  } catch {
-    return false;
   }
 }
 
@@ -176,13 +160,9 @@ function loadCachedVehicles(): VehicleGarageEntry[] {
 function createInitialState(): SimulatorState {
   const deviceId = loadOrCreateDeviceId();
   const linkedUserKey = loadLinkedUserKey();
-  const signedOut = loadSignedOutFlag();
 
-  // Preview defaults to signed-in `sarkmmg` unless user explicitly logged out into Guest mode
-  const googleAccount = !signedOut && !linkedUserKey ? DEFAULT_PREVIEW_GOOGLE_ACCOUNT : null;
-  const userKey = googleAccount
-    ? deriveUserKey(googleAccount.email, deviceId)
-    : linkedUserKey || deriveUserKey(null, deviceId);
+  const googleAccount = null;
+  const userKey = linkedUserKey || deriveUserKey(null, deviceId);
 
   const vehicles = loadCachedVehicles();
   const active = vehicles[0];
@@ -304,7 +284,7 @@ export default function App() {
   const [activeScreen, setActiveScreen] = useState<PhoneScreen>('vehicle');
   const [simState, setSimState] = useState<SimulatorState>(() => createInitialState());
   const [telemetry, setTelemetry] = useState<VehicleTelemetryPayload>(() =>
-    createInitialTelemetry(INITIAL_VIN, Date.now())
+    createInitialTelemetry(simState.vin, Date.now())
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [authBusy, setAuthBusy] = useState(false);
@@ -340,11 +320,17 @@ export default function App() {
   const [confirmation, setConfirmation] = useState<CommandConfirmationState | null>(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearConfirmRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashLightsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const simStateRef = useRef(simState);
+  const telemetryRef = useRef(telemetry);
 
   useEffect(() => {
     simStateRef.current = simState;
   }, [simState]);
+
+  useEffect(() => {
+    telemetryRef.current = telemetry;
+  }, [telemetry]);
 
   const effectiveTheme: AppThemeMode =
     simState.personalTheme ?? simState.globalDefaultTheme ?? 's3xy';
@@ -519,7 +505,19 @@ export default function App() {
   // Subscribe to Firebase Google Auth state -> derive permanent /teslamedia/{userKey}
   useEffect(() => {
     const unsub = subscribeAuthState((user) => {
-      if (!user) return;
+      if (!user) {
+        const snap = simStateRef.current;
+        if (snap.googleAccount) {
+          const fallbackKey = snap.linkedUserKey || deriveUserKey(null, snap.deviceId);
+          setSimState((prev) => ({
+            ...prev,
+            googleAccount: null,
+            userKey: fallbackKey,
+          }));
+          setTelemetry((prev) => ({ ...prev, account: null }));
+        }
+        return;
+      }
       const derivedKey = deriveUserKey(user.email, simStateRef.current.deviceId);
       const accountObj = {
         uid: user.uid,
@@ -564,6 +562,7 @@ export default function App() {
     return () => {
       if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
       if (clearConfirmRef.current) clearTimeout(clearConfirmRef.current);
+      if (flashLightsTimerRef.current) clearTimeout(flashLightsTimerRef.current);
     };
   }, []);
 
@@ -596,6 +595,8 @@ export default function App() {
     // Local phone button taps execute directly over BLE only; never pollute /commands in Firebase.
   };
 
+  const canSendBleCommand = () => bleAppEnabled && bluetoothEnabled;
+
   const appendBleFrameLog = (command: string, rawPayloadBytes: number[]) => {
     const framed = encodeBleFrame(new Uint8Array(rawPayloadBytes));
     const chunks = fragmentForMtu(framed, 247);
@@ -619,41 +620,44 @@ export default function App() {
   const updateTelemetryAndUpload = (
     updater: (prev: VehicleTelemetryPayload) => VehicleTelemetryPayload
   ) => {
-    setTelemetry((prev) => {
-      const next = { ...updater(prev), updatedAt: Date.now() };
-      maybeSyncTelemetryToRtdb(next);
-      return next;
-    });
+    const next = { ...updater(telemetryRef.current), updatedAt: Date.now() };
+    telemetryRef.current = next;
+    setTelemetry(next);
+    maybeSyncTelemetryToRtdb(next);
   };
 
   const handleUpdateSimState = (patch: Partial<SimulatorState>) => {
-    setSimState((prev) => {
-      const next = { ...prev, ...patch };
-      // Keep active vehicle record in garage synchronized with modelId, paintId, vin
-      if (patch.modelId !== undefined || patch.paintId !== undefined || patch.vin !== undefined) {
-        const updatedVehicles = prev.vehicles.map((v) =>
-          v.vin === prev.vin
-            ? {
-                ...v,
-                vin: next.vin || v.vin,
-                modelId: next.modelId,
-                paintId: next.paintId,
-                tpmsMinBar: next.tpmsMinBar,
-              }
-            : v
-        );
-        next.vehicles = updatedVehicles;
-        persistVehicles(updatedVehicles);
-        void syncRtdbVehicleSettings(next.userKey, next.vin, {
-          model: next.modelId,
-          paintColor: next.paintId,
-          tpmsMinBar: next.tpmsMinBar,
-        }).then((res) => appendRtdbLog(res, `model=${next.modelId} paint=${next.paintId}`));
-      }
-      return next;
-    });
+    const prev = simStateRef.current;
+    const next: SimulatorState = { ...prev, ...patch };
+    let shouldSyncVehicle = false;
+    // Keep active vehicle record in garage synchronized with modelId, paintId, vin
+    if (patch.modelId !== undefined || patch.paintId !== undefined || patch.vin !== undefined) {
+      const updatedVehicles = prev.vehicles.map((v) =>
+        v.vin === prev.vin
+          ? {
+              ...v,
+              vin: next.vin || v.vin,
+              modelId: next.modelId,
+              paintId: next.paintId,
+              tpmsMinBar: next.tpmsMinBar,
+            }
+          : v
+      );
+      next.vehicles = updatedVehicles;
+      persistVehicles(updatedVehicles);
+      shouldSyncVehicle = true;
+    }
+    simStateRef.current = next;
+    setSimState(next);
+    if (shouldSyncVehicle) {
+      void syncRtdbVehicleSettings(next.userKey, next.vin, {
+        model: next.modelId,
+        paintColor: next.paintId,
+        tpmsMinBar: next.tpmsMinBar,
+      }).then((res) => appendRtdbLog(res, `model=${next.modelId} paint=${next.paintId}`));
+    }
     if (typeof patch.vin === 'string') {
-      setTelemetry((prev) => ({ ...prev, vin: patch.vin || null }));
+      setTelemetry((prevTel) => ({ ...prevTel, vin: patch.vin || null }));
     }
   };
 
@@ -796,36 +800,6 @@ export default function App() {
     }
   };
 
-  const handleQuickSignInAccount = (email: string, displayName: string) => {
-    const derivedKey = deriveUserKey(email, simStateRef.current.deviceId);
-    const accountObj = {
-      uid: `google_${derivedKey}`,
-      email,
-      displayName,
-    };
-    try {
-      localStorage.removeItem(STORAGE_LINKED_USER_KEY);
-      localStorage.removeItem(STORAGE_SIGNED_OUT_KEY);
-    } catch {
-      // Ignore
-    }
-    setSimState((prev) => ({
-      ...prev,
-      googleAccount: accountObj,
-      userKey: derivedKey,
-      linkedUserKey: null,
-    }));
-    setTelemetry((prev) => ({
-      ...prev,
-      account: accountObj,
-    }));
-    void syncUserNamespaceBootstrap(derivedKey, email, {
-      ...simStateRef.current,
-      googleAccount: accountObj,
-      userKey: derivedKey,
-    });
-  };
-
   const handleSignInGoogle = async () => {
     setAuthBusy(true);
     try {
@@ -855,11 +829,7 @@ export default function App() {
         userKey: derivedKey,
       });
     } catch (err) {
-      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
-      // If browser popup is blocked/unsupported in embedded Preview iframe, sign into preview account cleanly
-      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        handleQuickSignInAccount('sarkmmg@gmail.com', 'sarkmmg');
-      }
+      console.warn('Google sign-in failed:', err instanceof Error ? err.message : String(err));
     } finally {
       setAuthBusy(false);
     }
@@ -1024,20 +994,19 @@ export default function App() {
       hazardsOn: boolean;
     }>
   ) => {
-    setSimState((prev) => {
-      const next = { ...prev, ...patch };
-      updateTelemetryAndUpload((tPrev) => ({
-        ...tPrev,
-        lighting: {
-          headlights: next.headlightsOn,
-          fogLights: next.fogLightsOn,
-          taillights: next.taillightsOn,
-          brakeLights: next.brakePressed,
-          hazards: next.hazardsOn,
-        },
-      }));
-      return next;
-    });
+    const next = { ...simStateRef.current, ...patch };
+    simStateRef.current = next;
+    setSimState(next);
+    updateTelemetryAndUpload((tPrev) => ({
+      ...tPrev,
+      lighting: {
+        headlights: next.headlightsOn,
+        fogLights: next.fogLightsOn,
+        taillights: next.taillightsOn,
+        brakeLights: next.brakePressed,
+        hazards: next.hazardsOn,
+      },
+    }));
   };
 
   const handleSetWindowPosition = (pct: number) => {
@@ -1061,7 +1030,8 @@ export default function App() {
   };
 
   const handleToggleMirrors = () => {
-    const next = !simState.mirrorsFolded;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.mirrorsFolded;
     setSimState((prev) => ({ ...prev, mirrorsFolded: next }));
     appendBleFrameLog(
       `CarServer.VehicleControlFoldMirrors(${next ? 'FOLD' : 'UNFOLD'})`,
@@ -1071,7 +1041,8 @@ export default function App() {
   };
 
   const handleToggleFogLights = () => {
-    const next = !simState.fogLightsOn;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.fogLightsOn;
     handleSetLighting({ fogLightsOn: next });
     appendBleFrameLog(
       `CarServer.ExteriorLighting.fogLights(${next ? 'ON' : 'OFF'})`,
@@ -1097,7 +1068,7 @@ export default function App() {
   };
 
   const handleStartScan = (useVinFilter = false) => {
-    if (!bleAppEnabled) return;
+    if (!canSendBleCommand()) return;
     setBleScanning(true);
     const hasValidVin = isValidVin(simState.vin);
     const vinTargetName = hasValidVin ? vinToBleLocalName(simState.vin) : 'S8a4f2c19d0e17b3aC';
@@ -1132,7 +1103,7 @@ export default function App() {
   };
 
   const handleConnectDevice = (localName: string) => {
-    if (!bleAppEnabled) return;
+    if (!canSendBleCommand()) return;
     setBleScanning(false);
     setBleConnected(true);
     appendBleFrameLog(
@@ -1147,6 +1118,7 @@ export default function App() {
   };
 
   const handleStartEnroll = () => {
+    if (!canSendBleCommand()) return;
     setEnrollmentStep('tap_card');
     setEnrolledFingerprint('EC-P256 · StrongBox · 04:a9:3e:..:7f');
     appendBleFrameLog(
@@ -1156,17 +1128,20 @@ export default function App() {
   };
 
   const handleConfirmCardTap = () => {
+    if (!canSendBleCommand()) return;
     setEnrollmentStep('enrolled');
     appendBleFrameLog('FromVCSEC.whitelistOperationStatus(COMPLETE)', [0x10, 0x01, 0x18, 0x00]);
   };
 
   const handleLock = () => {
+    if (!canSendBleCommand()) return;
     appendBleFrameLog('RKEAction_E.RKE_ACTION_LOCK', [0x32, 0x02, 0x52, 0x02, 0x10, 0x01]);
     setSimState((prev) => ({ ...prev, mirrorsFolded: true }));
     updateTelemetryAndUpload((prev) => ({ ...prev, locked: true, mirrorsFolded: true }));
   };
 
   const handleExecuteBiometricCommand = (cmd: 'unlock' | 'trunk' | 'frunk') => {
+    if (!canSendBleCommand()) return;
     if (cmd === 'unlock') {
       appendBleFrameLog('RKEAction_E.RKE_ACTION_UNLOCK', [0x32, 0x02, 0x52, 0x02, 0x10, 0x00]);
       setSimState((prev) => ({ ...prev, mirrorsFolded: false }));
@@ -1181,7 +1156,8 @@ export default function App() {
   };
 
   const handleToggleClimate = () => {
-    const nextOn = !simState.climateOn;
+    if (!canSendBleCommand()) return;
+    const nextOn = !simStateRef.current.climateOn;
     setSimState((prev) => ({ ...prev, climateOn: nextOn }));
     appendBleFrameLog(
       `CarServer.HvacAutoAction(power=${nextOn})`,
@@ -1191,6 +1167,7 @@ export default function App() {
   };
 
   const handleCommitTargetTemp = (tempC: number) => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({ ...prev, targetTempC: tempC, climateOn: true }));
     const byteTemp = Math.round(tempC * 2);
     appendBleFrameLog(
@@ -1201,21 +1178,21 @@ export default function App() {
   };
 
   const handleCycleSeatHeater = (seat: SeatPosition) => {
-    setSimState((prev) => {
-      const nextLevel = (prev.seatHeaters[seat] + 1) % 4;
-      appendBleFrameLog(
-        `CarServer.HvacSeatHeaterActions(${seat.toUpperCase()}=${nextLevel})`,
-        [0x32, 0x03, 0x6a, 0x03, 0x08, nextLevel]
-      );
-      return {
-        ...prev,
-        seatHeaters: { ...prev.seatHeaters, [seat]: nextLevel },
-      };
-    });
+    if (!canSendBleCommand()) return;
+    const nextLevel = (simStateRef.current.seatHeaters[seat] + 1) % 4;
+    setSimState((prev) => ({
+      ...prev,
+      seatHeaters: { ...prev.seatHeaters, [seat]: nextLevel },
+    }));
+    appendBleFrameLog(
+      `CarServer.HvacSeatHeaterActions(${seat.toUpperCase()}=${nextLevel})`,
+      [0x32, 0x03, 0x6a, 0x03, 0x08, nextLevel]
+    );
   };
 
   const handleToggleSteeringWheel = () => {
-    const next = !simState.steeringWheelHeat;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.steeringWheelHeat;
     setSimState((prev) => ({ ...prev, steeringWheelHeat: next }));
     appendBleFrameLog(
       `CarServer.HvacSteeringWheelHeaterAction(${next ? 'ON' : 'OFF'})`,
@@ -1224,7 +1201,8 @@ export default function App() {
   };
 
   const handleToggleDefrost = () => {
-    const next = !simState.defrostOn;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.defrostOn;
     setSimState((prev) => ({ ...prev, defrostOn: next, climateOn: next || prev.climateOn }));
     appendBleFrameLog(
       `CarServer.HvacSetPreconditioningMaxAction(${next ? 'ON' : 'OFF'})`,
@@ -1233,7 +1211,8 @@ export default function App() {
   };
 
   const handleToggleBioweapon = () => {
-    const next = !simState.bioweaponOn;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.bioweaponOn;
     setSimState((prev) => ({ ...prev, bioweaponOn: next }));
     appendBleFrameLog(
       `CarServer.HvacBioweaponModeAction(${next ? 'ON' : 'OFF'})`,
@@ -1242,6 +1221,7 @@ export default function App() {
   };
 
   const handleSetKeeperMode = (mode: ClimateKeeperMode) => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({ ...prev, climateKeeper: mode, climateOn: mode !== 'off' }));
     appendBleFrameLog(
       `CarServer.HvacClimateKeeperAction(${mode.toUpperCase()})`,
@@ -1250,6 +1230,7 @@ export default function App() {
   };
 
   const handleSetCabinOverheat = (mode: CabinOverheatMode) => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({ ...prev, cabinOverheat: mode }));
     const modeByte = mode === 'off' ? 0x00 : mode === 'no_ac' ? 0x01 : 0x02;
     appendBleFrameLog(
@@ -1277,6 +1258,7 @@ export default function App() {
   };
 
   const handleStartCharging = () => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({ ...prev, gear: 'P', speedKmh: 0 }));
     appendBleFrameLog('CarServer.ChargingStartStopAction(START)', [0x32, 0x03, 0x32, 0x02, 0x12, 0x00]);
     updateTelemetryAndUpload((prev) => ({
@@ -1286,14 +1268,15 @@ export default function App() {
       charging: {
         ...prev.charging,
         state: 'Charging',
-        powerKw: Math.round(((simState.chargeAmps * 232) / 1000) * 10) / 10,
-        currentA: simState.chargeAmps,
+        powerKw: Math.round(((simStateRef.current.chargeAmps * 232) / 1000) * 10) / 10,
+        currentA: simStateRef.current.chargeAmps,
         voltage: 232,
       },
     }));
   };
 
   const handleStopCharging = () => {
+    if (!canSendBleCommand()) return;
     appendBleFrameLog('CarServer.ChargingStartStopAction(STOP)', [0x32, 0x03, 0x32, 0x02, 0x1a, 0x00]);
     updateTelemetryAndUpload((prev) => ({
       ...prev,
@@ -1307,7 +1290,8 @@ export default function App() {
   };
 
   const handleToggleChargePort = () => {
-    const next = !simState.chargePortOpen;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.chargePortOpen;
     setSimState((prev) => ({ ...prev, chargePortOpen: next }));
     appendBleFrameLog(
       `CarServer.ChargePortDoor(${next ? 'OPEN' : 'CLOSE'})`,
@@ -1317,7 +1301,8 @@ export default function App() {
   };
 
   const handleToggleChargePortHeater = () => {
-    const next = !simState.chargePortHeaterOn;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.chargePortHeaterOn;
     setSimState((prev) => ({ ...prev, chargePortHeaterOn: next }));
     appendBleFrameLog(
       `CarServer.ChargePortHeaterAction(${next ? 'ON' : 'OFF'})`,
@@ -1326,6 +1311,7 @@ export default function App() {
   };
 
   const handleCommitChargeLimit = (limitPct: number) => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({ ...prev, chargeLimitPct: limitPct }));
     appendBleFrameLog(
       `CarServer.ChargingSetLimitAction(${limitPct}%)`,
@@ -1338,6 +1324,7 @@ export default function App() {
   };
 
   const handleCommitChargeAmps = (amps: number) => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({ ...prev, chargeAmps: amps }));
     appendBleFrameLog(
       `CarServer.SetChargingAmpsAction(${amps}A)`,
@@ -1357,6 +1344,7 @@ export default function App() {
   };
 
   const handleUpdateSchedule = (enabled: boolean, time: string) => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({
       ...prev,
       scheduledChargeEnabled: enabled,
@@ -1369,7 +1357,8 @@ export default function App() {
   };
 
   const handleToggleWindows = () => {
-    const nextOpen = simState.windowPositionPct === 0;
+    if (!canSendBleCommand()) return;
+    const nextOpen = simStateRef.current.windowPositionPct === 0;
     const nextPct = nextOpen ? 30 : 0;
     setSimState((prev) => ({
       ...prev,
@@ -1388,7 +1377,8 @@ export default function App() {
   };
 
   const handleToggleHazards = () => {
-    const next = !simState.hazardsOn;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.hazardsOn;
     handleSetLighting({ hazardsOn: next });
     appendBleFrameLog(
       `CarServer.VehicleControlFlashLightsAction(hazards=${next})`,
@@ -1397,24 +1387,29 @@ export default function App() {
   };
 
   const handleFlashLights = () => {
+    if (!canSendBleCommand()) return;
     setSimState((prev) => ({ ...prev, lightsFlashing: true }));
     appendBleFrameLog('CarServer.VehicleControlFlashLightsAction()', [0x32, 0x03, 0x52, 0x02, 0x08, 0x01]);
-    setTimeout(() => {
+    if (flashLightsTimerRef.current) clearTimeout(flashLightsTimerRef.current);
+    flashLightsTimerRef.current = setTimeout(() => {
       setSimState((prev) => ({ ...prev, lightsFlashing: false }));
     }, 1200);
   };
 
   const handleWakeVehicle = () => {
+    if (!canSendBleCommand()) return;
     appendBleFrameLog('RKEAction_E.RKE_ACTION_WAKE_VEHICLE', [0x32, 0x02, 0x52, 0x02, 0x10, 0x1e]);
     updateTelemetryAndUpload((prev) => ({ ...prev, asleep: false }));
   };
 
   const handleHonkHorn = () => {
+    if (!canSendBleCommand()) return;
     appendBleFrameLog('CarServer.VehicleControlHonkHornAction()', [0x32, 0x03, 0x56, 0x02, 0x08, 0x01]);
   };
 
   const handleToggleSentry = () => {
-    const next = !simState.sentryOn;
+    if (!canSendBleCommand()) return;
+    const next = !simStateRef.current.sentryOn;
     setSimState((prev) => ({ ...prev, sentryOn: next }));
     appendBleFrameLog(
       `CarServer.VehicleControlSetSentryModeAction(${next ? 'ON' : 'OFF'})`,
@@ -1424,6 +1419,7 @@ export default function App() {
   };
 
   const handleRefreshTelemetry = () => {
+    if (!canSendBleCommand()) return;
     appendBleFrameLog(
       'CarServer.GetVehicleData(charge+climate+closures+drive)',
       [0x32, 0x03, 0x12, 0x04, 0x0a, 0x02, 0x08, 0x01]
@@ -1431,7 +1427,7 @@ export default function App() {
     updateTelemetryAndUpload((prev) => {
       const nextBattery =
         prev.charging.state === 'Charging'
-          ? Math.min(simState.chargeLimitPct, (prev.battery ?? 41) + 1)
+          ? Math.min(simStateRef.current.chargeLimitPct, (prev.battery ?? 41) + 1)
           : prev.battery ?? 41;
       return {
         ...prev,
@@ -1442,10 +1438,13 @@ export default function App() {
   };
 
   const handleSendNow = () => {
-    maybeSyncTelemetryToRtdb(telemetry, true);
+    maybeSyncTelemetryToRtdb(telemetryRef.current, true);
   };
 
   const handleWipeReset = () => {
+    void signOutGoogleAccount().catch(() => {
+      // Ignore sign-out errors during local wipe
+    });
     setBleConnected(false);
     setBleScanning(false);
     setDiscoveredDevices([]);
@@ -1457,18 +1456,25 @@ export default function App() {
       localStorage.removeItem(STORAGE_QUICK_ORDER_KEY);
       localStorage.removeItem(STORAGE_SERVER_URL_KEY);
       localStorage.removeItem(STORAGE_LINKED_USER_KEY);
+      localStorage.removeItem(STORAGE_SIGNED_OUT_KEY);
       localStorage.removeItem(STORAGE_PERSONAL_THEME_KEY);
       localStorage.removeItem(STORAGE_VEHICLES_KEY);
+      localStorage.removeItem(STORAGE_DEVICE_ID_KEY);
     } catch {
       // Ignore storage error
     }
     const fresh = createInitialState();
-    setSimState({
+    const nextState: SimulatorState = {
       ...fresh,
       quickControlsOrder: [...DEFAULT_QUICK_CONTROLS_ORDER],
       serverBaseUrl: TESLAMEDIA_BASE_URL,
       lastUploadAt: null,
-    });
+    };
+    simStateRef.current = nextState;
+    setSimState(nextState);
+    const freshTel = createInitialTelemetry(nextState.vin, Date.now());
+    telemetryRef.current = freshTel;
+    setTelemetry(freshTel);
   };
 
   return (
@@ -1714,7 +1720,6 @@ export default function App() {
                 onReorderQuickControls={handleReorderQuickControls}
                 onSaveServerBaseUrl={handleSaveServerBaseUrl}
                 onSignInGoogle={handleSignInGoogle}
-                onQuickSignInAccount={handleQuickSignInAccount}
                 onSignOutGoogle={handleSignOutGoogle}
                 authBusy={authBusy}
                 onWakeVehicle={handleWakeVehicle}

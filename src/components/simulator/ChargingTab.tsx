@@ -494,10 +494,27 @@ export const ChargingTab: React.FC<ChargingTabProps> = ({
           step={1}
           value={draftAmps}
           aria-label={t.chargeAmps}
-          onChange={(e) => setDraftAmps(Number(e.target.value))}
-          onMouseUp={(e) => onCommitChargeAmps(Number((e.target as HTMLInputElement).value))}
-          onTouchEnd={(e) => onCommitChargeAmps(Number((e.target as HTMLInputElement).value))}
-          onKeyUp={(e) => onCommitChargeAmps(Number((e.target as HTMLInputElement).value))}
+          onChange={(e) => {
+            if (ampsTimer.current) {
+              clearTimeout(ampsTimer.current);
+              ampsTimer.current = null;
+            }
+            setDraftAmps(Number(e.target.value));
+          }}
+          onPointerUp={(e) => {
+            if (ampsTimer.current) {
+              clearTimeout(ampsTimer.current);
+              ampsTimer.current = null;
+            }
+            onCommitChargeAmps(Number((e.target as HTMLInputElement).value));
+          }}
+          onKeyUp={(e) => {
+            if (ampsTimer.current) {
+              clearTimeout(ampsTimer.current);
+              ampsTimer.current = null;
+            }
+            onCommitChargeAmps(Number((e.target as HTMLInputElement).value));
+          }}
           className="w-full accent-emerald-500 cursor-pointer"
         />
       </div>

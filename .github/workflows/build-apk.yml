@@ -21,18 +21,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Restore google-services.json from Secret
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            mkdir -p android-project/app
-            printf "%s\n" "$GOOGLE_SERVICES_JSON" > android-project/app/google-services.json
-            echo "Loaded google-services.json from GOOGLE_SERVICES_JSON secret."
-          else
-            echo "WARNING: GOOGLE_SERVICES_JSON secret is not set."
-          fi
-
       - name: Setup Permanent Debug Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -61,14 +49,15 @@ jobs:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ -f "android-project/app/google-services.json" ]; then
-            echo "Using committed android-project/app/google-services.json"
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+          mkdir -p android-project/app
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > android-project/app/google-services.json
             echo "Loaded android-project/app/google-services.json from GOOGLE_SERVICES_JSON secret."
           elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             echo "$GOOGLE_SERVICES_JSON_BASE64" | tr -d "\r\n " | base64 -d > android-project/app/google-services.json
             echo "Loaded android-project/app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          elif [ -f "android-project/app/google-services.json" ]; then
+            echo "Using committed android-project/app/google-services.json"
           else
             echo "::warning::android-project/app/google-services.json is missing! Add it to the repo or set GOOGLE_SERVICES_JSON secret for Google Sign-In."
           fi
@@ -76,16 +65,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Run Unit Tests & Build Debug APK
         working-directory: ./android-project
         run: |
           V_CODE="${{ github.run_number }}"
           V_NAME="1.0.${{ github.run_number }}"
           if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug -PappVersionCode="$V_CODE" -PappVersionName="$V_NAME" --no-daemon --stacktrace
+            ./gradlew testDebugUnitTest assembleDebug -PappVersionCode="$V_CODE" -PappVersionName="$V_NAME" --no-daemon --stacktrace
           else
-            gradle assembleDebug -PappVersionCode="$V_CODE" -PappVersionName="$V_NAME" --no-daemon --stacktrace
+            gradle testDebugUnitTest assembleDebug -PappVersionCode="$V_CODE" -PappVersionName="$V_NAME" --no-daemon --stacktrace
           fi
 
       - name: Prepare APK file

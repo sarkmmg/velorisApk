@@ -349,7 +349,7 @@ class AppUpdater(
 
             val archiveSigners = extractSignerSha256Set(archiveInfo)
             val installedSigners = extractSignerSha256Set(installedInfo)
-            if (archiveSigners.isNotEmpty() && installedSigners.isNotEmpty() && archiveSigners.intersect(installedSigners).isEmpty()) {
+            if (archiveSigners.isEmpty() || installedSigners.isEmpty() || archiveSigners.intersect(installedSigners).isEmpty()) {
                 return "APK სხვა ხელმოწერითაა აწყობილი (Signature mismatch) — განახლებისთვის ჯერ წაშალეთ ძველი აპი და დააყენეთ ახალი APK, ხოლო მომავალი განახლებებისთვის GitHub Secrets-ში დაამატეთ მუდმივი KEYSTORE_BASE64."
             }
         }
@@ -579,10 +579,18 @@ class AppUpdater(
             .writeTimeout(30L, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addNetworkInterceptor { chain ->
+                val url = chain.request().url.toString()
+                if (!isTrustedGithubDownloadUrl(url)) {
+                    throw IOException("Blocked redirect to untrusted host: ${chain.request().url.host}")
+                }
+                chain.proceed(chain.request())
+            }
             .build()
 
         internal fun buildDirectApkDownloadUrl(tag: String): String {
-            return "https://github.com/$REPO_SLUG/releases/download/$tag/$TARGET_APK_NAME"
+            val encodedTag = java.net.URLEncoder.encode(tag.trim(), "UTF-8").replace("+", "%20")
+            return "https://github.com/$REPO_SLUG/releases/download/$encodedTag/$TARGET_APK_NAME"
         }
 
         internal fun formatShortNetworkError(error: Throwable): String {

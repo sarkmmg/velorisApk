@@ -348,6 +348,7 @@ class TeslaMediaUploader(
         val res = client.removeTrustedDevice(cfg.userKey, targetDeviceId)
         val remaining = _state.value.trustedDevices.filterNot { it.deviceId == targetDeviceId }
         if (targetDeviceId == cfg.deviceId) {
+            runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() }
             val fallbackCfg = prefs.signOutAccount()
             _state.update {
                 it.copy(
@@ -688,63 +689,79 @@ class TeslaMediaUploader(
         locationPollingJob = null
     }
 
+    private val workerStartLock = Any()
+
     private fun triggerUploadLoop(immediate: Boolean) {
         if (immediate) {
             nextAllowedAttemptMs = 0L
         }
-        if (workerJob?.isActive == true) return
-        workerJob = scope.launch {
-            while (true) {
-                val cfg = prefs.loadBridgeConfig()
-                if (!cfg.uploadTelemetryEnabled || !hasLiveBleTelemetry) break
+        synchronized(workerStartLock) {
+            if (workerJob?.isActive == true) return
+            workerJob = scope.launch {
+                try {
+                    while (true) {
+                        val cfg = prefs.loadBridgeConfig()
+                        if (!cfg.uploadTelemetryEnabled || !hasLiveBleTelemetry) break
 
-                val now = System.currentTimeMillis()
-                if (now < nextAllowedAttemptMs) {
-                    delay((nextAllowedAttemptMs - now).coerceAtMost(MAX_BACKOFF_MS))
-                    continue
-                }
-
-                val snapshot = queueLock.withLock {
-                    latestPending.also { latestPending = null }
-                } ?: break
-
-                val targetVin = SecurePrefsRepository.sanitizeVinKey(snapshot.vin ?: cfg.vin)
-                if (!SecurePrefsRepository.isAllowedLiveVin(targetVin) || TelemetryMapper.isPlaceholderTelemetry(snapshot)) {
-                    continue
-                }
-
-                _state.update { it.copy(isUploading = true, userKey = cfg.userKey, activeVin = targetVin) }
-                val res = client.uploadVehicleTelemetry(
-                    userKey = cfg.userKey,
-                    vin = targetVin,
-                    payload = snapshot
-                )
-                _state.update { it.copy(isUploading = false) }
-
-                when (res) {
-                    is RtdbWriteResult.Success -> {
-                        val okAt = System.currentTimeMillis()
-                        backoffIndex = 0
-                        nextAllowedAttemptMs = 0L
-                        prefs.recordUploadSuccess(okAt)
-                        _state.update {
-                            it.copy(
-                                lastSuccessEpochMs = okAt,
-                                lastError = null
-                            )
+                        val now = System.currentTimeMillis()
+                        if (now < nextAllowedAttemptMs) {
+                            delay((nextAllowedAttemptMs - now).coerceAtMost(MAX_BACKOFF_MS))
+                            continue
                         }
-                    }
-                    is RtdbWriteResult.Error -> {
-                        queueLock.withLock {
-                            if (latestPending == null) {
-                                latestPending = snapshot
+
+                        val snapshot = queueLock.withLock {
+                            latestPending.also { latestPending = null }
+                        } ?: break
+
+                        val targetVin = SecurePrefsRepository.sanitizeVinKey(snapshot.vin ?: cfg.vin)
+                        if (!SecurePrefsRepository.isAllowedLiveVin(targetVin) || TelemetryMapper.isPlaceholderTelemetry(snapshot)) {
+                            continue
+                        }
+
+                        _state.update { it.copy(isUploading = true, userKey = cfg.userKey, activeVin = targetVin) }
+                        val res = client.uploadVehicleTelemetry(
+                            userKey = cfg.userKey,
+                            vin = targetVin,
+                            payload = snapshot
+                        )
+                        _state.update { it.copy(isUploading = false) }
+
+                        when (res) {
+                            is RtdbWriteResult.Success -> {
+                                val okAt = System.currentTimeMillis()
+                                backoffIndex = 0
+                                nextAllowedAttemptMs = 0L
+                                prefs.recordUploadSuccess(okAt)
+                                _state.update {
+                                    it.copy(
+                                        lastSuccessEpochMs = okAt,
+                                        lastError = null
+                                    )
+                                }
+                            }
+                            is RtdbWriteResult.Error -> {
+                                queueLock.withLock {
+                                    if (latestPending == null) {
+                                        latestPending = snapshot
+                                    }
+                                }
+                                val delayMs = BACKOFF_STEPS_MS[backoffIndex.coerceAtMost(BACKOFF_STEPS_MS.lastIndex)]
+                                backoffIndex = (backoffIndex + 1).coerceAtMost(BACKOFF_STEPS_MS.lastIndex)
+                                nextAllowedAttemptMs = System.currentTimeMillis() + delayMs
+                                prefs.recordUploadError(res.message)
+                                _state.update { it.copy(lastError = res.message) }
+                                delay(delayMs)
                             }
                         }
-                        val delayMs = BACKOFF_STEPS_MS[backoffIndex.coerceAtMost(BACKOFF_STEPS_MS.lastIndex)]
-                        backoffIndex = (backoffIndex + 1).coerceAtMost(BACKOFF_STEPS_MS.lastIndex)
-                        nextAllowedAttemptMs = System.currentTimeMillis() + delayMs
-                        prefs.recordUploadError(res.message)
-                        _state.update { it.copy(lastError = res.message) }
+                    }
+                } finally {
+                    _state.update { it.copy(isUploading = false) }
+                    val hasMore = queueLock.withLock { latestPending != null }
+                    if (hasMore && hasLiveBleTelemetry) {
+                        synchronized(workerStartLock) {
+                            workerJob = null
+                        }
+                        triggerUploadLoop(immediate = false)
                     }
                 }
             }

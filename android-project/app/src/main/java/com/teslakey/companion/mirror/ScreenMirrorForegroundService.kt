@@ -92,8 +92,13 @@ class ScreenMirrorForegroundService : Service() {
     @Volatile
     private var activeDeviceId: String = ""
 
+    private val pipelineLock = Any()
+
     @Volatile
     private var activeServerBase: String = TeslaMediaServerClient.SERVER_BASE
+
+    @Volatile
+    private var activeMirrorToken: String = ""
 
     @Volatile
     private var isContentVisible: Boolean = true
@@ -177,6 +182,7 @@ class ScreenMirrorForegroundService : Service() {
         activeUserKey = cfg?.userKey?.trim().orEmpty()
         activeDeviceId = cfg?.deviceId?.trim().orEmpty()
         activeServerBase = resolveServerBaseUrl(cfg?.serverBaseUrl)
+        activeMirrorToken = MirrorProtocol.generateSessionToken()
 
         if (activeUserKey.isEmpty()) {
             Log.e(TAG, "Cannot start mirroring: userKey is blank")
@@ -281,7 +287,7 @@ class ScreenMirrorForegroundService : Service() {
         height: Int,
         densityDpi: Int,
         handler: Handler
-    ): Boolean {
+    ): Boolean = synchronized(pipelineLock) {
         captureWidth = width
         captureHeight = height
 
@@ -307,7 +313,7 @@ class ScreenMirrorForegroundService : Service() {
             null
         }
         virtualDisplay = display
-        return display != null
+        display != null
     }
 
     /**
@@ -320,29 +326,31 @@ class ScreenMirrorForegroundService : Service() {
         densityDpi: Int,
         handler: Handler
     ) {
-        val display = virtualDisplay ?: return
-        val oldReader = imageReader
+        synchronized(pipelineLock) {
+            val display = virtualDisplay ?: return
+            val oldReader = imageReader
 
-        captureWidth = newWidth
-        captureHeight = newHeight
-        lastEncodedJpeg = null
+            captureWidth = newWidth
+            captureHeight = newHeight
+            lastEncodedJpeg = null
 
-        val newReader = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
-        newReader.setOnImageAvailableListener({ r ->
-            onImageAvailable(r, newWidth, newHeight)
-        }, handler)
-        imageReader = newReader
+            val newReader = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES)
+            newReader.setOnImageAvailableListener({ r ->
+                onImageAvailable(r, newWidth, newHeight)
+            }, handler)
+            imageReader = newReader
 
-        runCatching {
-            display.resize(newWidth, newHeight, densityDpi)
-            display.surface = newReader.surface
-        }.onFailure { e ->
-            Log.e(TAG, "VirtualDisplay resize/setSurface failed", e)
-        }
+            runCatching {
+                display.resize(newWidth, newHeight, densityDpi)
+                display.surface = newReader.surface
+            }.onFailure { e ->
+                Log.e(TAG, "VirtualDisplay resize/setSurface failed", e)
+            }
 
-        if (oldReader != null) {
-            runCatching { oldReader.setOnImageAvailableListener(null, null) }
-            runCatching { oldReader.close() }
+            if (oldReader != null) {
+                runCatching { oldReader.setOnImageAvailableListener(null, null) }
+                runCatching { oldReader.close() }
+            }
         }
 
         MirrorStateHolder.setMirroring(true, newWidth, newHeight)
@@ -350,8 +358,13 @@ class ScreenMirrorForegroundService : Service() {
     }
 
     private fun onImageAvailable(reader: ImageReader, width: Int, height: Int) {
-        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
+        val image = synchronized(pipelineLock) {
+            if (imageReader !== reader) return
+            runCatching { reader.acquireLatestImage() }.getOrNull()
+        } ?: return
         var handoffToUploader = false
+        var rawBitmap: Bitmap? = null
+        var finalBitmap: Bitmap? = null
         try {
             if (!isContentVisible) return
             val nowMs = System.currentTimeMillis()
@@ -375,24 +388,21 @@ class ScreenMirrorForegroundService : Service() {
             val rowPadding = rowStride - pixelStride * width
             val paddedWidth = width + if (pixelStride > 0) rowPadding / pixelStride else 0
 
-            val rawBitmap = Bitmap.createBitmap(
+            rawBitmap = Bitmap.createBitmap(
                 paddedWidth.coerceAtLeast(width),
                 height,
                 Bitmap.Config.ARGB_8888
             )
             rawBitmap.copyPixelsFromBuffer(buffer)
 
-            val finalBitmap = if (paddedWidth > width) {
-                Bitmap.createBitmap(rawBitmap, 0, 0, width, height).also {
-                    rawBitmap.recycle()
-                }
+            finalBitmap = if (paddedWidth > width) {
+                Bitmap.createBitmap(rawBitmap, 0, 0, width, height)
             } else {
                 rawBitmap
             }
 
             val baos = ByteArrayOutputStream(32 * 1024)
             finalBitmap.compress(Bitmap.CompressFormat.JPEG, MirrorProtocol.DEFAULT_JPEG_QUALITY, baos)
-            finalBitmap.recycle()
             val jpegBytes = baos.toByteArray()
 
             if (jpegBytes.isEmpty()) {
@@ -412,6 +422,12 @@ class ScreenMirrorForegroundService : Service() {
                 isUploading.set(false)
             }
         } finally {
+            if (finalBitmap != null && finalBitmap !== rawBitmap && !finalBitmap.isRecycled) {
+                runCatching { finalBitmap.recycle() }
+            }
+            if (rawBitmap != null && !rawBitmap.isRecycled) {
+                runCatching { rawBitmap.recycle() }
+            }
             runCatching { image.close() }
         }
     }
@@ -419,8 +435,9 @@ class ScreenMirrorForegroundService : Service() {
     private fun dispatchFrameUpload(width: Int, height: Int, jpegBytes: ByteArray): Boolean {
         val userKey = activeUserKey
         val serverBase = activeServerBase
+        val token = activeMirrorToken
         val container = (applicationContext as? TeslaMediaApplication)?.container
-        if (container == null || userKey.isEmpty()) {
+        if (container == null || userKey.isEmpty() || token.isEmpty()) {
             return false
         }
         serviceScope.launch(Dispatchers.IO) {
@@ -430,7 +447,8 @@ class ScreenMirrorForegroundService : Service() {
                     width = width,
                     height = height,
                     jpegBytes = jpegBytes,
-                    serverBase = serverBase
+                    serverBase = serverBase,
+                    mirrorToken = token
                 )
                 if (ok) {
                     MirrorStateHolder.incrementFramesSent()
@@ -475,8 +493,9 @@ class ScreenMirrorForegroundService : Service() {
             while (isActive) {
                 val userKey = activeUserKey
                 val deviceId = activeDeviceId
+                val token = activeMirrorToken
                 val container = (applicationContext as? TeslaMediaApplication)?.container
-                if (container != null && userKey.isNotEmpty()) {
+                if (container != null && userKey.isNotEmpty() && token.isNotEmpty()) {
                     runCatching {
                         container.serverClient.updateMirrorState(
                             userKey = userKey,
@@ -484,7 +503,8 @@ class ScreenMirrorForegroundService : Service() {
                             width = captureWidth,
                             height = captureHeight,
                             updatedAt = System.currentTimeMillis(),
-                            deviceId = deviceId.ifEmpty { null }
+                            deviceId = deviceId.ifEmpty { null },
+                            token = token
                         )
                     }
                 }
@@ -496,6 +516,7 @@ class ScreenMirrorForegroundService : Service() {
     private fun pushMirrorStateNow(active: Boolean, width: Int?, height: Int?) {
         val userKey = activeUserKey
         val deviceId = activeDeviceId
+        val token = activeMirrorToken
         val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
         if (userKey.isEmpty()) return
         MirrorStateHolder.mirrorScope.launch {
@@ -506,7 +527,8 @@ class ScreenMirrorForegroundService : Service() {
                     width = width,
                     height = height,
                     updatedAt = System.currentTimeMillis(),
-                    deviceId = if (active) deviceId.ifEmpty { null } else null
+                    deviceId = if (active) deviceId.ifEmpty { null } else null,
+                    token = if (active) token.ifEmpty { null } else null
                 )
             }
         }
@@ -527,10 +549,18 @@ class ScreenMirrorForegroundService : Service() {
         val container = app.container
         val userKey = activeUserKey.ifBlank { container.prefsRepository.loadBridgeConfig().userKey.trim() }
         val serverBase = activeServerBase
+        val token = activeMirrorToken
+        activeMirrorToken = ""
         if (userKey.isEmpty()) return
 
         MirrorStateHolder.mirrorScope.launch {
-            runCatching { container.serverClient.postMirrorStop(userKey = userKey, serverBase = serverBase) }
+            runCatching {
+                container.serverClient.postMirrorStop(
+                    userKey = userKey,
+                    serverBase = serverBase,
+                    mirrorToken = token
+                )
+            }
             runCatching { container.serverClient.updateMirrorState(userKey = userKey, active = false) }
         }
     }
@@ -542,43 +572,52 @@ class ScreenMirrorForegroundService : Service() {
         staticKeepAliveJob?.cancel()
         staticKeepAliveJob = null
 
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
+        val thread: HandlerThread?
+        synchronized(pipelineLock) {
+            runCatching { virtualDisplay?.release() }
+            virtualDisplay = null
 
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { imageReader?.close() }
-        imageReader = null
+            runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+            runCatching { imageReader?.close() }
+            imageReader = null
 
-        val projection = mediaProjection
-        mediaProjection = null
-        if (projection != null) {
-            runCatching { projection.unregisterCallback(projectionCallback) }
-            runCatching { projection.stop() }
+            val projection = mediaProjection
+            mediaProjection = null
+            if (projection != null) {
+                runCatching { projection.unregisterCallback(projectionCallback) }
+                runCatching { projection.stop() }
+            }
+
+            thread = captureThread
+            captureThread = null
+            captureHandler = null
         }
-
-        val thread = captureThread
-        captureThread = null
-        captureHandler = null
         runCatching { thread?.quitSafely() }
         lastEncodedJpeg = null
         isUploading.set(false)
     }
 
     private fun getRealScreenMetrics(): Triple<Int, Int, Int> {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val density = resources.displayMetrics.densityDpi.coerceAtLeast(DisplayMetrics.DENSITY_DEFAULT)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            Triple(bounds.width().coerceAtLeast(2), bounds.height().coerceAtLeast(2), density)
-        } else {
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay?.getRealMetrics(dm)
-            val w = if (dm.widthPixels > 0) dm.widthPixels else resources.displayMetrics.widthPixels
-            val h = if (dm.heightPixels > 0) dm.heightPixels else resources.displayMetrics.heightPixels
-            val d = if (dm.densityDpi > 0) dm.densityDpi else density
-            Triple(w.coerceAtLeast(2), h.coerceAtLeast(2), d)
+        val resDm = resources.displayMetrics
+        val fallbackDensity = resDm.densityDpi.coerceAtLeast(DisplayMetrics.DENSITY_DEFAULT)
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val display = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        if (display != null) {
+            val mode = display.mode
+            if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+                val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val shortSide = minOf(mode.physicalWidth, mode.physicalHeight)
+                val longSide = maxOf(mode.physicalWidth, mode.physicalHeight)
+                val w = if (isLandscape) longSide else shortSide
+                val h = if (isLandscape) shortSide else longSide
+                return Triple(w.coerceAtLeast(2), h.coerceAtLeast(2), fallbackDensity)
+            }
         }
+        return Triple(
+            resDm.widthPixels.coerceAtLeast(2),
+            resDm.heightPixels.coerceAtLeast(2),
+            fallbackDensity
+        )
     }
 
     private fun resolveServerBaseUrl(raw: String?): String {

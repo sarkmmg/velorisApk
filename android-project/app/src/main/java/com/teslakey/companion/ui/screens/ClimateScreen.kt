@@ -928,7 +928,12 @@ fun ClimateScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(enabled = activityStage == null) {
                                     overheatMode = key
-                                    onExecuteBleCommand("cabin-overheat-protection", mapOf("MODE" to key))
+                                    val copArgs = when (key) {
+                                        "off" -> mapOf("STATE" to "off", "FAN_ONLY" to "off")
+                                        "no_ac" -> mapOf("STATE" to "on", "FAN_ONLY" to "on")
+                                        else -> mapOf("STATE" to "on", "FAN_ONLY" to "off")
+                                    }
+                                    onExecuteBleCommand("cabin-overheat-protection", copArgs)
                                 }
                         ) {
                             Box(contentAlignment = Alignment.Center) {

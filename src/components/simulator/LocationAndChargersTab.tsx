@@ -255,9 +255,15 @@ const InnerMapController: React.FC<MapInnerProps> = ({
     map.setZoom(focusZoom);
   }, [map, focusSeq, focusLat, focusLng, focusZoom]);
 
-  // Fit both Car and User when switching into Location mode
+  const didFitLocationRef = useRef(false);
+  // Fit both Car and User when switching into Location mode (do not override subsequent GPS focus)
   useEffect(() => {
-    if (!map || mode !== 'location') return;
+    if (!map || mode !== 'location') {
+      didFitLocationRef.current = false;
+      return;
+    }
+    if (didFitLocationRef.current) return;
+    didFitLocationRef.current = true;
     const bounds = new google.maps.LatLngBounds();
     bounds.extend(vehicleLocation);
     bounds.extend(userLocation);
@@ -296,7 +302,7 @@ const InnerMapController: React.FC<MapInnerProps> = ({
   useEffect(() => {
     if (mode !== 'chargers' || !placesLib) return;
 
-    const requestKey = `ev-chargers-v3:${regionId}:${customCenterKey}:${normalizedKeyword}:${networkFilter}:${locale}:${retrySeq}`;
+    const requestKey = `ev-chargers-v3:${regionId}:${customCenterKey}:${normalizedKeyword}:${networkFilter}:${retrySeq}`;
     if (lastPlacesKeyRef.current === requestKey) return;
 
     let cancelled = false;
@@ -486,7 +492,7 @@ const InnerMapController: React.FC<MapInnerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [mode, regionId, customCenterKey, normalizedKeyword, networkFilter, locale, retrySeq, placesLib, map]);
+  }, [mode, regionId, customCenterKey, normalizedKeyword, networkFilter, retrySeq, placesLib, map]);
 
   // Modern Routes API computation using routesLib.Route.computeRoutes
   const routeOriginKey = routeTarget
@@ -1036,7 +1042,7 @@ export const LocationAndChargersTab: React.FC<LocationAndChargersTabProps> = ({
                   <span>{locale === 'ka' ? 'მარშრუტის გამოთვლა...' : 'Computing route...'}</span>
                 </span>
               ) : routeError ? (
-                <span className="text-amber-300 truncate">{routeError}</span>
+                <span role="alert" className="text-amber-300 truncate">{routeError}</span>
               ) : routeSummary ? (
                 <div className="min-w-0">
                   <p className="font-semibold text-zinc-100 truncate">{routeSummary.targetLabel}</p>
@@ -1317,7 +1323,7 @@ export const LocationAndChargersTab: React.FC<LocationAndChargersTabProps> = ({
           )}
 
           {!placesLoading && placesError && (
-            <div className="rounded-2xl border border-amber-500/40 bg-amber-950/30 p-3.5 space-y-2 text-xs text-amber-200">
+            <div role="alert" className="rounded-2xl border border-amber-500/40 bg-amber-950/30 p-3.5 space-y-2 text-xs text-amber-200">
               <p className="leading-snug">{placesError}</p>
               <button
                 type="button"

@@ -4,6 +4,7 @@ import path from 'path';
 export interface ZipEntryInput {
   relativePath: string;
   content: Buffer;
+  executable?: boolean;
 }
 
 const CRC_TABLE = (() => {
@@ -26,6 +27,15 @@ function crc32(buf: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+function sanitizeZipPath(raw: string): string {
+  const normalized = raw.replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = normalized.split('/').filter((part) => part.length > 0 && part !== '.');
+  if (parts.length === 0 || parts.some((part) => part === '..' || part.includes('\0'))) {
+    throw new Error(`Unsafe ZIP entry path: ${raw}`);
+  }
+  return parts.join('/');
+}
+
 /**
  * Builds a standard PKZIP (Store / method 0) buffer from in-memory entries.
  * Zero external dependencies; opens cleanly in Android Studio, macOS Archive Utility, Windows, and unzip.
@@ -36,9 +46,12 @@ export function buildZipBuffer(entries: ZipEntryInput[]): Buffer {
   let offset = 0;
 
   for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.relativePath.replace(/\\/g, '/'), 'utf8');
+    const safePath = sanitizeZipPath(entry.relativePath);
+    const nameBuf = Buffer.from(safePath, 'utf8');
     const data = entry.content;
     const crc = crc32(data);
+    const unixMode = entry.executable ? 0o100755 : 0o100644;
+    const externalAttr = (unixMode << 16) >>> 0;
 
     // Local file header (30 bytes + filename)
     const localHeader = Buffer.alloc(30);
@@ -59,7 +72,7 @@ export function buildZipBuffer(entries: ZipEntryInput[]): Buffer {
     // Central directory header (46 bytes + filename)
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4); // version made by
+    centralHeader.writeUInt16LE(0x0314, 4); // version made by: Unix (3) + ZIP 2.0 (20)
     centralHeader.writeUInt16LE(20, 6); // version needed
     centralHeader.writeUInt16LE(0x0800, 8); // UTF-8
     centralHeader.writeUInt16LE(0, 10); // store
@@ -73,7 +86,7 @@ export function buildZipBuffer(entries: ZipEntryInput[]): Buffer {
     centralHeader.writeUInt16LE(0, 32);
     centralHeader.writeUInt16LE(0, 34);
     centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(externalAttr, 38);
     centralHeader.writeUInt32LE(offset, 42);
 
     centralParts.push(centralHeader, nameBuf);
@@ -95,61 +108,100 @@ export function buildZipBuffer(entries: ZipEntryInput[]): Buffer {
 }
 
 const BINARY_EXTENSIONS = new Set(['.keystore', '.jks', '.p12', '.pfx', '.png', '.webp', '.jpg', '.jpeg', '.jar', '.aar']);
+const BLOCKED_DIRS = new Set(['build', '.gradle', '.git', '.idea', 'node_modules']);
+const BLOCKED_FILENAMES = new Set(['google-services.json', 'local.properties', '.ds_store']);
+const BLOCKED_EXTENSIONS = new Set(['.keystore', '.jks', '.p12', '.pfx', '.pem', '.key']);
+
+function isBlockedFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (BLOCKED_FILENAMES.has(lower)) return true;
+  if (lower.startsWith('.env')) return true;
+  return BLOCKED_EXTENSIONS.has(path.extname(lower));
+}
+
+function isContainedRealPath(realRoot: string, targetPath: string): string | null {
+  try {
+    const realTarget = fs.realpathSync(targetPath);
+    const rel = path.relative(realRoot, realTarget);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      return realTarget;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export function collectProjectFiles(rootDir: string): { path: string; content: string }[] {
   const results: { path: string; content: string }[] = [];
   if (!fs.existsSync(rootDir)) return results;
+  const realRoot = fs.realpathSync(rootDir);
 
   function walk(dir: string) {
     const items = fs.readdirSync(dir, { withFileTypes: true });
     items.sort((a, b) => a.name.localeCompare(b.name));
     for (const item of items) {
+      if (item.isSymbolicLink()) continue;
       const fullPath = path.join(dir, item.name);
+      const realFull = isContainedRealPath(realRoot, fullPath);
+      if (!realFull) continue;
+
       if (item.isDirectory()) {
-        walk(fullPath);
-      } else {
-        const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+        if (BLOCKED_DIRS.has(item.name.toLowerCase())) continue;
+        walk(realFull);
+      } else if (item.isFile()) {
+        if (isBlockedFile(item.name)) continue;
+        const rel = path.relative(realRoot, realFull).replace(/\\/g, '/');
         const ext = path.extname(item.name).toLowerCase();
         if (BINARY_EXTENSIONS.has(ext)) {
           results.push({
             path: rel,
-            content: `[binary file: ${fs.statSync(fullPath).size} bytes]`,
+            content: `[binary file: ${fs.statSync(realFull).size} bytes]`,
           });
         } else {
           results.push({
             path: rel,
-            content: fs.readFileSync(fullPath, 'utf8'),
+            content: fs.readFileSync(realFull, 'utf8'),
           });
         }
       }
     }
   }
 
-  walk(rootDir);
+  walk(realRoot);
   return results;
 }
 
-export function collectProjectZipEntries(rootDir: string, rootPrefix = 'TeslaMedia'): ZipEntryInput[] {
+export function collectProjectZipEntries(rootDir: string, rootPrefix = 'S3XY-Drive-Android'): ZipEntryInput[] {
   const results: ZipEntryInput[] = [];
   if (!fs.existsSync(rootDir)) return results;
+  const realRoot = fs.realpathSync(rootDir);
+  const safePrefix = sanitizeZipPath(rootPrefix);
 
   function walk(dir: string) {
     const items = fs.readdirSync(dir, { withFileTypes: true });
     items.sort((a, b) => a.name.localeCompare(b.name));
     for (const item of items) {
+      if (item.isSymbolicLink()) continue;
       const fullPath = path.join(dir, item.name);
+      const realFull = isContainedRealPath(realRoot, fullPath);
+      if (!realFull) continue;
+
       if (item.isDirectory()) {
-        walk(fullPath);
-      } else {
-        const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+        if (BLOCKED_DIRS.has(item.name.toLowerCase())) continue;
+        walk(realFull);
+      } else if (item.isFile()) {
+        if (isBlockedFile(item.name)) continue;
+        const rel = path.relative(realRoot, realFull).replace(/\\/g, '/');
         results.push({
-          relativePath: `${rootPrefix}/${rel}`,
-          content: fs.readFileSync(fullPath),
+          relativePath: sanitizeZipPath(`${safePrefix}/${rel}`),
+          content: fs.readFileSync(realFull),
+          executable: item.name === 'gradlew' || item.name.endsWith('.sh'),
         });
       }
     }
   }
 
-  walk(rootDir);
+  walk(realRoot);
   return results;
 }

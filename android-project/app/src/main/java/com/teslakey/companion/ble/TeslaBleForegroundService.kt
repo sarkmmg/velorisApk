@@ -48,28 +48,14 @@ class TeslaBleForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        val notification = buildNotification()
         val container = (applicationContext as? TeslaMediaApplication)?.container
         val cfg = container?.prefsRepository?.loadBridgeConfig()
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                if (BlePermissions.canConnect(this)) {
-                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                }
-                if (cfg?.isCarGatewayMode == true && CarGatewayManager.hasLocationPermission(this)) {
-                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                }
-                startForeground(NOTIFICATION_ID, notification, serviceType)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            isServiceRunning = true
-        } catch (_: Exception) {
+        if (!startOrUpdateForeground(cfg?.isCarGatewayMode == true)) {
             isServiceRunning = false
             stopSelf()
             return
         }
+        isServiceRunning = true
 
         registerScreenOnReceiver()
         // Pre-load ECDSA P-256 PrivateKey, public key bytes, and VCSEC SessionInfo counter in RAM
@@ -90,6 +76,7 @@ class TeslaBleForegroundService : Service() {
         }
         val container = (applicationContext as? TeslaMediaApplication)?.container
         val cfg = container?.prefsRepository?.loadBridgeConfig()
+        startOrUpdateForeground(cfg?.isCarGatewayMode == true)
         container?.bleEngine?.preloadCryptoAndSessionInRam()
         container?.remoteCommandPoller?.start()
         container?.carGatewayManager?.syncWithConfig()
@@ -101,6 +88,45 @@ class TeslaBleForegroundService : Service() {
             startBackgroundPollLoop()
         }
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        isServiceRunning = false
+        backgroundPollJob?.cancel()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
+        stopSelf(startId)
+    }
+
+    private fun startOrUpdateForeground(wantsLocation: Boolean): Boolean {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return runCatching { startForeground(NOTIFICATION_ID, notification) }.isSuccess
+        }
+        val canConnect = BlePermissions.canConnect(this)
+        val hasFineLoc = CarGatewayManager.hasLocationPermission(this)
+        val baseType = if (canConnect) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+        val desiredType = if (wantsLocation && hasFineLoc) {
+            baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        } else {
+            baseType
+        }
+        return runCatching {
+            startForeground(NOTIFICATION_ID, notification, desiredType)
+        }.recoverCatching {
+            // Fallback without location if background location restriction rejects LOCATION FGS type
+            startForeground(NOTIFICATION_ID, notification, baseType)
+        }.isSuccess
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

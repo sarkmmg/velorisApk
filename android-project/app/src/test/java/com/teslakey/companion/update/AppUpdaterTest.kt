@@ -103,4 +103,14 @@ class AppUpdaterTest {
         assertEquals("timeout", AppUpdater.formatShortNetworkError(java.net.SocketTimeoutException("Read timed out")))
         assertEquals("DNS / offline", AppUpdater.formatShortNetworkError(java.net.UnknownHostException("api.github.com")))
     }
+
+    @Test
+    fun `shouldPostFallbackNotification always enables fallback on Android 14+ or launch failure`() {
+        assertFalse(AppUpdateReplacedReceiver.shouldPostFallbackNotification(sdkInt = 31, directLaunchSucceeded = true))
+        assertFalse(AppUpdateReplacedReceiver.shouldPostFallbackNotification(sdkInt = 33, directLaunchSucceeded = true))
+        assertTrue(AppUpdateReplacedReceiver.shouldPostFallbackNotification(sdkInt = 33, directLaunchSucceeded = false))
+        assertTrue(AppUpdateReplacedReceiver.shouldPostFallbackNotification(sdkInt = 34, directLaunchSucceeded = true))
+        assertTrue(AppUpdateReplacedReceiver.shouldPostFallbackNotification(sdkInt = 35, directLaunchSucceeded = true))
+        assertTrue(AppUpdateReplacedReceiver.shouldPostFallbackNotification(sdkInt = 35, directLaunchSucceeded = false))
+    }
 }

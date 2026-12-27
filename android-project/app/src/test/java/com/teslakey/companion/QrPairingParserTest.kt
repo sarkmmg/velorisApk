@@ -299,8 +299,8 @@ class QrPairingParserTest {
                 isDriving = false, isRemoteStartActive = false, nowMs = t
             )
         )
-        repeat(12) {
-            t += 400L // 12 * 400ms = 4.4s elapsed since first sample below -86 dBm
+        repeat(13) {
+            t += 400L // 13 samples -> 12 * 400ms = 4.8s elapsed since first sample below -86 dBm
             d = engine.evaluate(
                 com.teslakey.companion.ble.ProximityInput(
                     connected = true, rssiDbm = -87, isLocked = false,
@@ -311,7 +311,7 @@ class QrPairingParserTest {
             assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
         }
 
-        // Next 400ms tick crosses 5,000ms continuously below -86 dBm -> Walk-Away Auto-Lock!
+        // Next 400ms tick crosses 5,000ms (5.2s) continuously below -86 dBm -> Walk-Away Auto-Lock!
         t += 400L
         d = engine.evaluate(
             com.teslakey.companion.ble.ProximityInput(
@@ -827,10 +827,19 @@ class QrPairingParserTest {
             assertTrue(selectResult.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_OK))
         }
 
-        // Unknown AID -> 6A 82
+        // Unknown AID -> 6A 82 and clears selected applet state
         val unknownAid = processor.processCommand(buildSelectApdu("A0000000031010"))
         assertEquals(com.teslakey.companion.nfc.NfcTapEvent.ERROR, unknownAid.event)
         assertTrue(unknownAid.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_FILE_NOT_FOUND))
+
+        // CLA 0x80 commands without an active Tesla AID selection must fail (69 85)
+        val unselectedRes = processor.processCommand(byteArrayOf(0x80.toByte(), 0x04, 0x00, 0x00))
+        assertEquals(com.teslakey.companion.nfc.NfcTapEvent.ERROR, unselectedRes.event)
+        assertTrue(unselectedRes.response.contentEquals(com.teslakey.companion.nfc.TeslaNfcApduProcessor.SW_CONDITIONS_NOT_SATISFIED))
+
+        // Re-select supported Tesla AID before reading public key & authenticating
+        val reselect = processor.processCommand(buildSelectApdu(com.teslakey.companion.nfc.TeslaNfcApduProcessor.AID_TESLA_PHONE_KEY_HEX))
+        assertEquals(com.teslakey.companion.nfc.NfcTapEvent.AID_SELECTED, reselect.event)
 
         // 2. GET_PUBLIC_KEY (80 04 00 00) -> 65-byte uncompressed P-256 public key + 90 00
         val getPubKeyRes = processor.processCommand(byteArrayOf(0x80.toByte(), 0x04, 0x00, 0x00))

@@ -125,7 +125,11 @@ class Args(
         val nanos = parseGoDuration(string(name)) ?: throw invalid(
             name, "valid times are <n><unit> where <unit> is s, m or h, e.g. 2h or 10m",
         )
-        return (nanos / 1_000_000_000L).toInt()
+        val secs = nanos / 1_000_000_000L
+        if (secs < 0L || secs > Int.MAX_VALUE.toLong()) {
+            throw invalid(name, "duration out of range")
+        }
+        return secs.toInt()
     }
 
     fun publicKey(name: String): ByteArray = try {
@@ -139,7 +143,7 @@ class Args(
         val text = string(name).trim()
         val unit = text.lastOrNull()?.lowercaseChar()
         val number = if (unit == 'c' || unit == 'f') text.dropLast(1).trim() else text
-        val degrees = number.toFloatOrNull() ?: throw invalid(name, "format as 22C or 72F")
+        val degrees = number.toFloatOrNull()?.takeIf { it.isFinite() } ?: throw invalid(name, "format as 22C or 72F")
         return if (unit == 'f') (degrees - 32f) * 5f / 9f else degrees
     }
 
@@ -174,7 +178,10 @@ class Args(
             var position = 0
             for (match in DURATION_PART.findAll(trimmed)) {
                 if (match.range.first != position) return null
-                total += match.groupValues[1].toDouble() * DURATION_UNITS.getValue(match.groupValues[2])
+                val part = match.groupValues[1].toDoubleOrNull() ?: return null
+                if (!part.isFinite()) return null
+                total += part * DURATION_UNITS.getValue(match.groupValues[2])
+                if (!total.isFinite() || total > Long.MAX_VALUE.toDouble()) return null
                 position = match.range.last + 1
             }
             if (position != trimmed.length || position == 0) return null

@@ -347,7 +347,7 @@
     <!-- In-App Auto-Update (GitHub Releases) -->
     <string name="update_available_title">🚀 New version available (%1$s)</string>
     <string name="update_version_transition">Installed: v%1$s  →  New: %2$s</string>
-    <string name="update_notes_label">What\'s new</string>
+    <string name="update_notes_label">Changes &amp; improvements</string>
     <string name="update_action_now">Update</string>
     <string name="update_action_later">Later</string>
     <string name="update_action_install_now">Install Now</string>
@@ -360,6 +360,9 @@
     <string name="update_check_failed">Could not check for updates. Check your internet connection.</string>
     <string name="update_check_failed_with_reason">Could not check for updates. Check your internet connection (%1$s).</string>
     <string name="update_download_failed">Download failed. Please try again.</string>
+    <string name="update_complete_channel_name">App updates</string>
+    <string name="update_complete_notification_title">S3XY Drive updated (v%1$s)</string>
+    <string name="update_complete_notification_body">Update complete — tap to open</string>
 
     <!-- BLE Recovery, Power Switch & Key Rename Tip -->
     <string name="ble_remembered_vehicle_title">Remembered BLE Vehicle</string>

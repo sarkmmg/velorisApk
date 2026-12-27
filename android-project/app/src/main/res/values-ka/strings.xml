@@ -347,7 +347,7 @@
     <!-- ავტომატური განახლება (GitHub Releases) -->
     <string name="update_available_title">🚀 ხელმისაწვდომია ახალი ვერსია (%1$s)</string>
     <string name="update_version_transition">ამჟამინდელი: v%1$s  →  ახალი: %2$s</string>
-    <string name="update_notes_label">ცვლილებები</string>
+    <string name="update_notes_label">ცვლილებები და გაუმჯობესებები</string>
     <string name="update_action_now">განახლება</string>
     <string name="update_action_later">მოგვიანებით</string>
     <string name="update_action_install_now">დაინსტალირება</string>
@@ -360,6 +360,9 @@
     <string name="update_check_failed">განახლების შემოწმება ვერ მოხერხდა. შეამოწმეთ ინტერნეტი.</string>
     <string name="update_check_failed_with_reason">განახლების შემოწმება ვერ მოხერხდა. შეამოწმეთ ინტერნეტი (%1$s).</string>
     <string name="update_download_failed">გადმოწერა ვერ მოხერხდა. სცადეთ ხელახლა.</string>
+    <string name="update_complete_channel_name">აპის განახლება</string>
+    <string name="update_complete_notification_title">S3XY Drive განახლდა (v%1$s)</string>
+    <string name="update_complete_notification_body">განახლება დასრულდა — შეეხეთ გასახსნელად</string>
 
     <!-- BLE აღდგენა, გათიშვის ღილაკი და გასაღების სახელი -->
     <string name="ble_remembered_vehicle_title">დამახსოვრებული BLE მანქანა</string>

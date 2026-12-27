@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Check,
@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { AppLocale, STRINGS } from '../../lib/i18n';
 import {
-  ADMIN_USER_KEY,
   buildPermanentPairQrUrl,
   computePairCode,
   parsePairingInput,
@@ -24,6 +23,7 @@ interface QrPairTabProps {
   locale: AppLocale;
   isLinked: boolean;
   userKey: string;
+  serverBaseUrl?: string;
   googleAccount: SyncedGoogleAccount | null;
   authBusy?: boolean;
   onLinkByQrOrCode: (rawInput: string) => Promise<{ ok: boolean; error?: string }>;
@@ -35,18 +35,19 @@ interface QrPairTabProps {
  * Strict Host vs. Guest Pairing Screen:
  *
  * State A (`isLinked == true`):
- * - Automatically displays the permanent QR code (`https://teslamedia.onrender.com/?pairKey={userKey}`),
+ * - Automatically displays the permanent QR code (`{serverBaseUrl}/?pairKey={userKey}`),
  *   the deterministic FNV-1a 6-digit code (`computePairCode(userKey)`), and Logout.
  * - Strictly hides any code input, link button, QR scanner, or generate button.
  *
  * State B (`isLinked == false`, Guest):
  * - Strictly hides QR code and 6-digit code (Guests never get a QR code).
- * - Displays ONLY: (1) Scan QR Code, (2) Enter 6-Digit Code + Link button, (3) Sign in with Google.
+ * - Displays ONLY: (1) Scan/Paste QR Link, (2) Enter 6-Digit Code + Link button, (3) Sign in with Google.
  */
 export const QrPairTab: React.FC<QrPairTabProps> = ({
   locale,
   isLinked,
   userKey,
+  serverBaseUrl,
   googleAccount,
   authBusy = false,
   onLinkByQrOrCode,
@@ -55,18 +56,26 @@ export const QrPairTab: React.FC<QrPairTabProps> = ({
 }) => {
   const t = STRINGS[locale];
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrLinkInput, setQrLinkInput] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const permanentQrUrl = isLinked ? buildPermanentPairQrUrl(userKey) : '';
+  const permanentQrUrl = isLinked ? buildPermanentPairQrUrl(userKey, serverBaseUrl) : '';
   const permanentPairCode = isLinked ? computePairCode(userKey) : '';
   const formattedPairCode =
     permanentPairCode.length === 6
       ? `${permanentPairCode.slice(0, 3)} ${permanentPairCode.slice(3)}`
       : permanentPairCode;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,14 +108,15 @@ export const QrPairTab: React.FC<QrPairTabProps> = ({
     } catch {
       // Clipboard unavailable in non-secure context
     }
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     if (target === 'code') {
       setCopiedCode(true);
       setCopiedLink(false);
-      setTimeout(() => setCopiedCode(false), 1800);
+      copyTimerRef.current = setTimeout(() => setCopiedCode(false), 1800);
     } else {
       setCopiedLink(true);
       setCopiedCode(false);
-      setTimeout(() => setCopiedLink(false), 1800);
+      copyTimerRef.current = setTimeout(() => setCopiedLink(false), 1800);
     }
   };
 
@@ -271,25 +281,32 @@ export const QrPairTab: React.FC<QrPairTabProps> = ({
             </p>
           )}
 
-          {/* Option 1: Scan QR Code (?pairKey=...) */}
+          {/* Option 1: Scan or Paste QR Link (?pairKey=...) */}
           <div className="rounded-2xl border border-zinc-800 bg-[#0d0d11] p-3.5 space-y-2.5">
             <div className="flex items-center gap-2">
               <ScanLine className="w-4 h-4 text-cyan-400 shrink-0" />
-              <p className="text-xs font-bold text-zinc-100">{t.qrScanTitle}</p>
+              <label htmlFor="sim-pair-link-input" className="text-xs font-bold text-zinc-100">
+                {t.qrScanTitle}
+              </label>
             </div>
-            <div className="relative rounded-xl border border-dashed border-cyan-500/35 bg-[#07070a] py-5 px-3 flex flex-col items-center justify-center gap-2 text-center">
-              <div className="w-12 h-12 rounded-xl border border-cyan-500/40 bg-cyan-950/20 flex items-center justify-center text-cyan-300">
-                <ScanLine className="w-6 h-6" />
-              </div>
-              <p className="text-[10.5px] text-zinc-400 leading-snug max-w-[240px]">
-                {t.qrScanDesc}
-              </p>
-            </div>
+            <p className="text-[10.5px] text-zinc-400 leading-snug">{t.qrScanDesc}</p>
+            <input
+              id="sim-pair-link-input"
+              data-testid="guest-qr-link-input"
+              type="url"
+              value={qrLinkInput}
+              placeholder="https://teslamedia.onrender.com/?pairKey=..."
+              onChange={(e) => {
+                setQrLinkInput(e.target.value);
+                if (errorMsg) setErrorMsg(null);
+              }}
+              className="w-full rounded-xl border border-zinc-700 bg-[#09090b] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-400 focus:outline-none"
+            />
             <button
               type="button"
-              disabled={busy || authBusy}
+              disabled={busy || authBusy || !qrLinkInput.trim()}
               data-testid="guest-scan-qr-btn"
-              onClick={() => handleSubmitGuestLink(buildPermanentPairQrUrl(ADMIN_USER_KEY))}
+              onClick={() => handleSubmitGuestLink(qrLinkInput)}
               className="w-full min-h-[40px] rounded-xl border border-cyan-500/50 bg-cyan-950/35 hover:bg-cyan-900/45 px-3 py-2 text-xs font-semibold text-cyan-100 flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
             >
               <ScanLine className="w-3.5 h-3.5" />

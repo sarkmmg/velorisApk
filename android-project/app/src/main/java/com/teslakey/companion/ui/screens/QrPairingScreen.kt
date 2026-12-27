@@ -690,8 +690,12 @@ private fun QrCameraPreview(
         )
     }
 
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { cameraProviderRef?.unbindAll() }
+            cameraProviderRef = null
             runCatching { scanner.close() }
             cameraExecutor.shutdown()
         }
@@ -713,6 +717,7 @@ private fun QrCameraPreview(
                 {
                     val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
                         ?: return@addListener
+                    cameraProviderRef = cameraProvider
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
