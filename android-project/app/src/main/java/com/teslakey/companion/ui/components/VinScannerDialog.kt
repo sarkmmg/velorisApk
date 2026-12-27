@@ -434,8 +434,12 @@ private fun VinCameraAnalyzerPreview(
     var lastOcrCandidate by remember { mutableStateOf<String?>(null) }
     var ocrConsecutiveHits by remember { mutableStateOf(0) }
 
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { cameraProviderRef?.unbindAll() }
+            cameraProviderRef = null
             runCatching { barcodeScanner.close() }
             runCatching { textRecognizer.close() }
             cameraExecutor.shutdown()
@@ -469,6 +473,7 @@ private fun VinCameraAnalyzerPreview(
                 {
                     val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
                         ?: return@addListener
+                    cameraProviderRef = cameraProvider
 
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)

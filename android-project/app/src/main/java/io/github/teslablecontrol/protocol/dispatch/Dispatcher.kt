@@ -210,7 +210,7 @@ class Dispatcher(
         }
         try {
             session.processHello(
-                key, vinBytes, message.requestUuid.toByteArray(), message.sessionInfo.toByteArray(),
+                key, vinBytes, handler.sentUuid, message.sessionInfo.toByteArray(),
                 signature.sessionInfoTag.tag.toByteArray(), clock, random,
             )
             log.info { "Updated session info for $domain" }
@@ -243,7 +243,8 @@ class Dispatcher(
             null
         } ?: throw VehicleErrors.protocol("cannot send message without a destination domain")
 
-        val uuid = random.bytes(UUID_LENGTH).toByteString()
+        val uuidBytes = random.bytes(UUID_LENGTH)
+        val uuid = uuidBytes.toByteString()
         val address = if (domain == Domain.VCSEC) random.bytes(ADDRESS_LENGTH).toByteString() else connectionAddress
         val key = ReceiverKey(address, if (domain == Domain.VCSEC) ByteString.EMPTY else uuid, domain.number)
         message.setUuid(uuid)
@@ -262,7 +263,7 @@ class Dispatcher(
             }
         }
 
-        val receiver = Receiver(key, Signer.requestId(message), clock.monotonicNanos(), config.receiverBufferSize, ::closeHandler)
+        val receiver = Receiver(key, Signer.requestId(message), uuidBytes, clock.monotonicNanos(), config.receiverBufferSize, ::closeHandler)
         synchronized(lock) {
             if (stopped) throw VehicleErrors.notConnected()
             handlers[key] = receiver

@@ -50,8 +50,11 @@ internal class GattClient(
     private val closed = CompletableDeferred<Unit>()
     private val operationLock = Mutex()
 
-    @Volatile private var gatt: BluetoothGatt? = null
-    @Volatile private var pending: CompletableDeferred<Int>? = null
+    private enum class PendingOp { MTU, DISCOVER, DESCRIPTOR_WRITE, CHAR_WRITE }
+    private data class TaggedPending(val op: PendingOp, val deferred: CompletableDeferred<Int>)
+
+    private val gattRef = java.util.concurrent.atomic.AtomicReference<BluetoothGatt?>(null)
+    @Volatile private var pending: TaggedPending? = null
     @Volatile private var pendingRssi: CompletableDeferred<Int?>? = null
     @Volatile private var toVehicle: BluetoothGattCharacteristic? = null
 
@@ -60,6 +63,13 @@ internal class GattClient(
         private set
 
     val isOpen: Boolean get() = connected.isCompleted && !closed.isCompleted
+
+    private fun completePending(op: PendingOp, status: Int) {
+        val current = pending
+        if (current != null && current.op == op) {
+            current.deferred.complete(status)
+        }
+    }
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
@@ -71,29 +81,29 @@ internal class GattClient(
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 val error = LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed (status $status)")
                 connected.completeExceptionally(error)
-                pending?.completeExceptionally(error)
+                pending?.deferred?.completeExceptionally(error)
                 pendingRssi?.complete(null)
+                gattRef.compareAndSet(g, null)
                 closeGattSafely(g)
-                if (gatt === g) gatt = null
                 markClosed()
             }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) this@GattClient.mtu = mtu
-            pending?.complete(status)
+            completePending(PendingOp.MTU, status)
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            pending?.complete(status)
+            completePending(PendingOp.DISCOVER, status)
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            pending?.complete(status)
+            completePending(PendingOp.DESCRIPTOR_WRITE, status)
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            pending?.complete(status)
+            completePending(PendingOp.CHAR_WRITE, status)
         }
 
         override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
@@ -121,9 +131,8 @@ internal class GattClient(
     suspend fun open(autoConnect: Boolean, timeout: Duration?) {
         try {
             val closedPrior = releaseAnyStaleGatt()
-            val previousLocal = gatt
+            val previousLocal = gattRef.getAndSet(null)
             if (previousLocal != null) {
-                gatt = null
                 closeGattSafely(previousLocal)
             }
             if (closedPrior || previousLocal != null) {
@@ -160,18 +169,19 @@ internal class GattClient(
                     BluetoothDevice.TRANSPORT_LE
                 )
             } ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth refused to connect")
-            gatt = g
+            gattRef.set(g)
             synchronized(activeGattLock) {
                 activeGatt = g
+                activeClient = this
             }
             if (timeout == null) connected.await() else withTimeout(timeout) { connected.await() }
 
             // A larger MTU means fewer writes per message; 23 bytes still works if refused.
-            runCatching { operation(5.seconds) { g.requestMtu(517) } }
+            runCatching { operation(PendingOp.MTU, 5.seconds) { g.requestMtu(517) } }
                 .onFailure { log.warn("MTU negotiation failed; using ${BleFraming.DEFAULT_MTU}") }
             log.info("MTU $mtu")
 
-            if (operation(10.seconds) { g.discoverServices() } != BluetoothGatt.GATT_SUCCESS) {
+            if (operation(PendingOp.DISCOVER, 10.seconds) { g.discoverServices() } != BluetoothGatt.GATT_SUCCESS) {
                 throw LinkException(LinkFailure.CONNECTION_FAILED, "service discovery failed")
             }
             var service = g.getService(SERVICE)
@@ -179,7 +189,7 @@ internal class GattClient(
                 log.warn("Tesla service 0x0211 not in initial GATT cache; refreshing cache and retrying discovery")
                 refreshGattCache(g)
                 delay(GATT_CLOSE_SETTLE_MS)
-                if (operation(10.seconds) { g.discoverServices() } == BluetoothGatt.GATT_SUCCESS) {
+                if (operation(PendingOp.DISCOVER, 10.seconds) { g.discoverServices() } == BluetoothGatt.GATT_SUCCESS) {
                     service = g.getService(SERVICE)
                 }
             }
@@ -219,7 +229,7 @@ internal class GattClient(
         } else {
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         }
-        val status = operation(5.seconds) {
+        val status = operation(PendingOp.DESCRIPTOR_WRITE, 5.seconds) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 g.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -234,10 +244,10 @@ internal class GattClient(
 
     /** Writes one chunk with response, suspending until the car acknowledges it. */
     suspend fun write(chunk: ByteArray) {
-        val g = gatt ?: throw TransportException("not connected")
+        val g = gattRef.get() ?: throw TransportException("not connected")
         val characteristic = toVehicle ?: throw TransportException("not connected")
         val status = try {
-            operation(5.seconds) {
+            operation(PendingOp.CHAR_WRITE, 5.seconds) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     g.writeCharacteristic(characteristic, chunk, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
                         BluetoothStatusCodes.SUCCESS
@@ -268,9 +278,9 @@ internal class GattClient(
     /** Reads the live BLE radio RSSI (dBm) for the active GATT link without closing on timeout. */
     suspend fun readRemoteRssi(): Int? {
         if (!isOpen) return null
-        val g = gatt ?: return null
+        val g = gattRef.get() ?: return null
         return operationLock.withLock {
-            if (!isOpen || gatt !== g) return@withLock null
+            if (!isOpen || gattRef.get() !== g) return@withLock null
             val deferred = CompletableDeferred<Int?>()
             pendingRssi = deferred
             try {
@@ -292,10 +302,11 @@ internal class GattClient(
      * handle if Android's internal busy flag stays wedged or an in-flight op times out / cancels
      * so subsequent commands transparently open a clean connection instead of failing forever.
      */
-    private suspend fun operation(timeout: Duration, start: () -> Boolean): Int = operationLock.withLock {
+    private suspend fun operation(op: PendingOp, timeout: Duration, start: () -> Boolean): Int = operationLock.withLock {
         if (closed.isCompleted) throw LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed")
         val result = CompletableDeferred<Int>()
-        pending = result
+        val tagged = TaggedPending(op, result)
+        pending = tagged
         var started = false
         try {
             for (attempt in 0..BUSY_RETRY_DELAYS_MS.size) {
@@ -327,7 +338,7 @@ internal class GattClient(
             }
             throw e
         } finally {
-            pending = null
+            if (pending === tagged) pending = null
         }
     }
 
@@ -335,8 +346,7 @@ internal class GattClient(
 
     /** Disconnects and releases the connection cleanly. Idempotent. */
     fun close() {
-        val g = gatt
-        gatt = null
+        val g = gattRef.getAndSet(null)
         if (g != null) {
             closeGattSafely(g)
         }
@@ -346,6 +356,7 @@ internal class GattClient(
     private fun closeGattSafely(g: BluetoothGatt) {
         synchronized(activeGattLock) {
             if (activeGatt === g) activeGatt = null
+            if (activeClient === this) activeClient = null
         }
         runCatching { g.disconnect() }
         runCatching { g.close() }
@@ -360,7 +371,7 @@ internal class GattClient(
 
     private fun markClosed() {
         if (closed.complete(Unit)) {
-            pending?.completeExceptionally(LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed"))
+            pending?.deferred?.completeExceptionally(LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed"))
             pendingRssi?.complete(null)
             onClosed()
             thread.quitSafely()
@@ -374,6 +385,8 @@ internal class GattClient(
         private val activeGattLock = Any()
         @Volatile
         private var activeGatt: BluetoothGatt? = null
+        @Volatile
+        private var activeClient: GattClient? = null
 
         val SERVICE: UUID = UUID.fromString(TeslaBle.SERVICE_UUID)
         val TO_VEHICLE: UUID = UUID.fromString(TeslaBle.TO_VEHICLE_UUID)
@@ -382,12 +395,19 @@ internal class GattClient(
 
         @SuppressLint("MissingPermission")
         internal fun releaseAnyStaleGatt(): Boolean {
-            val prior = synchronized(activeGattLock) {
-                activeGatt.also { activeGatt = null }
+            val (priorGatt, priorClient) = synchronized(activeGattLock) {
+                (activeGatt to activeClient).also {
+                    activeGatt = null
+                    activeClient = null
+                }
             }
-            if (prior != null) {
-                runCatching { prior.disconnect() }
-                runCatching { prior.close() }
+            if (priorClient != null) {
+                priorClient.close()
+                return true
+            }
+            if (priorGatt != null) {
+                runCatching { priorGatt.disconnect() }
+                runCatching { priorGatt.close() }
                 return true
             }
             return false

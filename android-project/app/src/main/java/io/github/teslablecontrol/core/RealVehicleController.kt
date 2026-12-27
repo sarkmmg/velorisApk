@@ -76,6 +76,7 @@ class RealVehicleController(
 ) : VehicleController {
     private val mutex = Mutex()
     private val urgentCommandCount = AtomicInteger(0)
+    @Volatile
     private var followUpJob: Job? = null
     private val _state = MutableStateFlow(ControllerState())
     override val state: StateFlow<ControllerState> = _state.asStateFlow()
@@ -111,7 +112,7 @@ class RealVehicleController(
                     setActivity(commandId, Stage.SENDING)
                     c.execute(request, config.commandTimeout).also { record(request, it) }
                 }
-                if (attemptOutcome is CommandOutcome.Failure && isTransientLinkDrop(attemptOutcome)) {
+                if (attemptOutcome is CommandOutcome.Failure && !attemptOutcome.mayHaveSucceeded && isTransientLinkDrop(attemptOutcome)) {
                     log.log(ProtocolLog.Level.WARN, "Command $commandId hit ${attemptOutcome.kind} (${attemptOutcome.message}); resetting BLE link and retrying once")
                     disconnect()
                     delay(200.milliseconds)

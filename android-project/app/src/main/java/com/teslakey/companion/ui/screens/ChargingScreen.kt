@@ -144,18 +144,21 @@ fun ChargingScreen(
     var scheduleHour by rememberSaveable { mutableIntStateOf((liveSchedMins / 60).coerceIn(0, 23)) }
     var scheduleMinute by rememberSaveable { mutableIntStateOf(((liveSchedMins % 60) / 15) * 15) }
 
-    LaunchedEffect(charge, vehicleSnapshot.chargeLimit, isDraggingLimit) {
+    LaunchedEffect(charge, vehicleSnapshot.chargeLimit, telemetry?.charging?.limit, isDraggingLimit) {
         if (!isDraggingLimit) {
-            vehicleSnapshot.chargeLimit?.let { chargeLimitPct = it.coerceIn(50, 100) }
+            (vehicleSnapshot.chargeLimit ?: telemetry?.charging?.limit)?.let {
+                chargeLimitPct = it.coerceIn(50, 100)
+            }
         }
     }
-    LaunchedEffect(charge, isDraggingAmps, pendingAmpsStepper) {
+    LaunchedEffect(charge, telemetry?.charging?.amps, isDraggingAmps, pendingAmpsStepper) {
         if (!isDraggingAmps && pendingAmpsStepper == null) {
             val reported = when {
                 charge != null && charge.hasChargingAmps() && charge.chargingAmps > 0 -> charge.chargingAmps
                 charge != null && charge.hasChargeCurrentRequest() && charge.chargeCurrentRequest > 0 -> charge.chargeCurrentRequest
                 charge != null && charge.hasChargerActualCurrent() && charge.chargerActualCurrent > 0 -> charge.chargerActualCurrent
                 charge != null && charge.hasChargerPilotCurrent() && charge.chargerPilotCurrent > 0 -> charge.chargerPilotCurrent
+                telemetry?.charging?.amps != null && telemetry.charging.amps > 0 -> telemetry.charging.amps
                 else -> null
             }
             if (reported != null) {

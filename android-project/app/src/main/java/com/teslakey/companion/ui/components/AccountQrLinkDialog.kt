@@ -596,9 +596,13 @@ private fun AccountQrCameraView(
         runCatching { boundCamera?.cameraControl?.enableTorch(torchEnabled) }
     }
 
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
     DisposableEffect(Unit) {
         onDispose {
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { cameraProviderRef?.unbindAll() }
+            cameraProviderRef = null
             runCatching { scanner.close() }
             cameraExecutor.shutdown()
         }
@@ -619,6 +623,7 @@ private fun AccountQrCameraView(
                 {
                     val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
                         ?: return@addListener
+                    cameraProviderRef = cameraProvider
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }

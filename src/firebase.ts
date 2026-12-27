@@ -10,7 +10,6 @@ import {
 import {
   doc,
   getDoc,
-  getDocFromServer,
   getFirestore,
   onSnapshot,
   serverTimestamp,
@@ -38,17 +37,7 @@ export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
+  signedIn: boolean;
 }
 
 export function handleFirestoreError(
@@ -56,37 +45,16 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const message = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+    error: message,
     operationType,
     path,
+    signedIn: Boolean(auth.currentUser),
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('Firestore Error:', errInfo);
+  throw new Error(`Firestore ${operationType} failed: ${message}`);
 }
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-testConnection();
 
 export interface CloudUserPreferences {
   quickControlsOrder?: string[];
@@ -148,7 +116,7 @@ export function subscribeUserPreferences(
       });
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      console.error('Firestore preferences subscription error:', error instanceof Error ? error.message : String(error));
     }
   );
 }
@@ -163,7 +131,7 @@ export async function saveUserPreferencesToCloud(
 ): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
-  const safeOrder = payload.quickControlsOrder.slice(0, 16);
+  const safeOrder = payload.quickControlsOrder.slice(0, 14);
   const safeUrl = payload.serverBaseUrl.trim().slice(0, 200);
   const safeEmail = (user.email ?? '').slice(0, 254);
   const safeName = (user.displayName ?? '').slice(0, 120);

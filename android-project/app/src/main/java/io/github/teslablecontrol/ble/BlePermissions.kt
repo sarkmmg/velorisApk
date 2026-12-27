@@ -86,11 +86,14 @@ object BlePermissions {
     fun requestEnableBluetooth(context: Context) {
         val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        val intent = Intent(if (allowed) BluetoothAdapter.ACTION_REQUEST_ENABLE else Settings.ACTION_BLUETOOTH_SETTINGS)
+        fun prepare(intent: Intent): Intent = intent.apply {
+            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val intent = prepare(Intent(if (allowed) BluetoothAdapter.ACTION_REQUEST_ENABLE else Settings.ACTION_BLUETOOTH_SETTINGS))
         try {
             context.startActivity(intent)
         } catch (_: SecurityException) {
-            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            runCatching { context.startActivity(prepare(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) }
         } catch (_: ActivityNotFoundException) {
             // No Bluetooth UI on this device
         }

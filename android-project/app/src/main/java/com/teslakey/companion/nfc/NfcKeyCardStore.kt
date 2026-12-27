@@ -42,15 +42,16 @@ class NfcKeyCardStore private constructor(private val appContext: Context) {
     private val lock = Any()
     private var cachedKey: SoftwareEcdhKey? = null
 
-    private val _state = MutableStateFlow(readCurrentUiState())
-    val state: StateFlow<NfcKeyCardUiState> = _state.asStateFlow()
+    private val _state: MutableStateFlow<NfcKeyCardUiState>
+    val state: StateFlow<NfcKeyCardUiState>
 
     init {
         synchronized(lock) {
             loadExistingKeyLocked()
         }
+        _state = MutableStateFlow(readCurrentUiState(NfcTapEvent.NONE))
+        state = _state.asStateFlow()
         syncServiceComponentState(isCardEnabled())
-        refreshSystemState()
     }
 
     fun isCardEnabled(): Boolean = prefs.getBoolean(KEY_CARD_ENABLED, false)
@@ -65,8 +66,13 @@ class NfcKeyCardStore private constructor(private val appContext: Context) {
     }
 
     fun getOrCreateKey(): SoftwareEcdhKey = synchronized(lock) {
-        cachedKey ?: loadExistingKeyLocked() ?: storeKeyLocked(SoftwareEcdhKey.generate()).also {
-            refreshSystemState()
+        cachedKey ?: loadExistingKeyLocked() ?: if (keyFile.exists()) {
+            // Never silently overwrite an existing enrolled key file on a transient Keystore failure
+            throw IllegalStateException("Existing NFC key file could not be decrypted; use regenerateKey() explicitly if needed")
+        } else {
+            storeKeyLocked(SoftwareEcdhKey.generate()).also {
+                refreshSystemState()
+            }
         }
     }
 
@@ -104,10 +110,10 @@ class NfcKeyCardStore private constructor(private val appContext: Context) {
     }
 
     fun refreshSystemState() {
-        _state.value = readCurrentUiState()
+        _state.value = readCurrentUiState(_state.value.lastTapEvent)
     }
 
-    private fun readCurrentUiState(): NfcKeyCardUiState {
+    private fun readCurrentUiState(prevEvent: NfcTapEvent): NfcKeyCardUiState {
         val hceSupported = hasHceSupport(appContext)
         val nfcEnabled = isNfcHardwareEnabled(appContext)
         val enabled = isCardEnabled()
@@ -116,7 +122,6 @@ class NfcKeyCardStore private constructor(private val appContext: Context) {
         val officialInstalled = isPackageInstalled(appContext, OFFICIAL_TESLA_PACKAGE)
         val lastTapMs = prefs.getLong(KEY_LAST_TAP_MS, 0L)
         val tapCount = prefs.getInt(KEY_TAP_COUNT, 0)
-        val prevEvent = runCatching { _state.value.lastTapEvent }.getOrDefault(NfcTapEvent.NONE)
         return NfcKeyCardUiState(
             isHceSupported = hceSupported,
             isNfcEnabled = nfcEnabled,
@@ -167,6 +172,7 @@ class NfcKeyCardStore private constructor(private val appContext: Context) {
             val blob = keyFile.readBytes()
             require(blob.size > 2 && blob[0] == FORMAT_VERSION) { "invalid NFC key format" }
             val ivSize = blob[1].toInt() and 0xFF
+            require(ivSize in 12..32 && blob.size > 2 + ivSize + 16) { "invalid NFC key IV/ciphertext length" }
             val iv = blob.copyOfRange(2, 2 + ivSize)
             val sealed = blob.copyOfRange(2 + ivSize, blob.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)

@@ -97,18 +97,30 @@ object MirrorProtocol {
         return if (clamped % 2 == 0) clamped else (clamped - 1).coerceAtLeast(2)
     }
 
+    fun generateSessionToken(): String {
+        val bytes = ByteArray(24)
+        java.security.SecureRandom().nextBytes(bytes)
+        val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        return encoded.replace(Regex("[^A-Za-z0-9._-]"), "")
+    }
+
     fun encodeMirrorStateJson(
         active: Boolean,
         width: Int? = null,
         height: Int? = null,
         updatedAt: Long = System.currentTimeMillis(),
-        deviceId: String? = null
+        deviceId: String? = null,
+        token: String? = null
     ): String {
         return buildJsonObject {
             put("active", active)
             val cleanDeviceId = deviceId?.trim().orEmpty()
             if (active && cleanDeviceId.isNotEmpty()) {
                 put("deviceId", cleanDeviceId)
+            }
+            val cleanToken = token?.trim().orEmpty()
+            if (active && cleanToken.isNotEmpty()) {
+                put("token", cleanToken)
             }
             if (active && width != null && width > 0) {
                 put("width", width)

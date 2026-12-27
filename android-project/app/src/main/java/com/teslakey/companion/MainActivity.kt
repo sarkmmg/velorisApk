@@ -913,6 +913,11 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        bleEngine.setOnBleKeyChangedListener(null)
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -1055,7 +1060,12 @@ class MainActivity : FragmentActivity() {
 
     private fun clearWebShellCache() {
         runCatching {
-            WebView(this).clearCache(true)
+            val tempWebView = WebView(this)
+            try {
+                tempWebView.clearCache(true)
+            } finally {
+                tempWebView.destroy()
+            }
             WebStorage.getInstance().deleteAllData()
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
@@ -1071,12 +1081,23 @@ class MainActivity : FragmentActivity() {
         if (intent.action == Intent.ACTION_VIEW) {
             val dataUri = intent.data ?: return
             val urlString = dataUri.toString()
-            if (TeslaMediaServerClient.parsePairingInput(urlString) is PairInputResult.PairKey) {
+            val parsedPair = TeslaMediaServerClient.parsePairingInput(urlString)
+            if (parsedPair is PairInputResult.PairKey) {
                 if (!bridgeConfig.isLinked) {
-                    lifecycleScope.launch {
-                        uploader.linkByQrOrSixDigitCode(urlString)
-                        bridgeConfig = prefsRepository.loadBridgeConfig()
-                        activeDestination = TeslaKeyDestination.QR_PAIR
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        android.app.AlertDialog.Builder(this)
+                            .setTitle(getString(R.string.app_name))
+                            .setMessage("Link account \"${parsedPair.userKey}\"?")
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                lifecycleScope.launch {
+                                    uploader.linkByQrOrSixDigitCode(urlString)
+                                    bridgeConfig = prefsRepository.loadBridgeConfig()
+                                    activeDestination = TeslaKeyDestination.QR_PAIR
+                                }
+                            }
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .show()
                     }
                 } else {
                     activeDestination = TeslaKeyDestination.QR_PAIR
@@ -1140,7 +1161,12 @@ class MainActivity : FragmentActivity() {
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            onSuccess()
+            // Fail closed when biometric/device lock is required but unavailable or not enrolled
+            Toast.makeText(
+                this,
+                getString(R.string.biometric_unlock_subtitle),
+                Toast.LENGTH_LONG
+            ).show()
             return
         }
 
@@ -1232,6 +1258,8 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private var lastServiceGatewayMode: Boolean? = null
+
     private fun syncBackgroundServiceState() {
         val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode) &&
             TeslaBleForegroundService.shouldRunBackgroundSync(
@@ -1241,17 +1269,20 @@ class MainActivity : FragmentActivity() {
                 isCarGatewayMode = bridgeConfig.isCarGatewayMode
             )
         if (shouldRun) {
-            startConnectedDeviceServiceSafely()
+            val modeChanged = lastServiceGatewayMode != null && lastServiceGatewayMode != bridgeConfig.isCarGatewayMode
+            lastServiceGatewayMode = bridgeConfig.isCarGatewayMode
+            startConnectedDeviceServiceSafely(forcePromote = modeChanged)
         } else {
+            lastServiceGatewayMode = null
             runCatching {
                 stopService(Intent(this, TeslaBleForegroundService::class.java))
             }
         }
     }
 
-    private fun startConnectedDeviceServiceSafely() {
-        // Never poke or restart an already-running BLE foreground service (e.g. when returning from MirrorPermissionActivity)
-        if (TeslaBleForegroundService.isServiceRunning) return
+    private fun startConnectedDeviceServiceSafely(forcePromote: Boolean = false) {
+        // Avoid redundant restarts unless Car Gateway Mode changed and FGS type needs promotion
+        if (TeslaBleForegroundService.isServiceRunning && !forcePromote) return
         runCatching {
             val serviceIntent = Intent(this, TeslaBleForegroundService::class.java)
             ContextCompat.startForegroundService(this, serviceIntent)

@@ -33,8 +33,8 @@ import {
   RTDB_BASE_URL,
   sanitizeQuickControlsOrder,
   vinToBleLocalName,
-} from './teslaProtocol';
-import { shadeAutomotivePaintPixel } from './vehiclePaintEngine';
+} from './teslaProtocol.ts';
+import { shadeAutomotivePaintPixel } from './vehiclePaintEngine.ts';
 
 test('vinToBleLocalName matches Node crypto SHA-1 first 8 bytes', () => {
   const vin = '5YJ3E1EA1NF000001';
@@ -512,7 +512,7 @@ test('buildRtdbJsonUrl appends ?auth={idToken} only when a Firebase Auth ID toke
 });
 
 test('Web Preview rtdbClient never performs live network PUT/PATCH/DELETE calls to Firebase', async () => {
-  const rtdb = await import('./rtdbClient');
+  const rtdb = await import('./rtdbClient.ts');
   let fetchCalls = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () => {

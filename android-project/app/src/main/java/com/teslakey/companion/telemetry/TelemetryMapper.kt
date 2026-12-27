@@ -27,11 +27,14 @@ object TelemetryMapper {
         encodeDefaults = true
     }
 
+    private fun kotlinx.serialization.json.JsonElement?.asJsonObjectOrNull(): JsonObject? =
+        this as? JsonObject
+
     fun isVehicleAsleep(rawJson: String): Boolean {
-        val root = runCatching { jsonSerializer.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+        val root = runCatching { jsonSerializer.parseToJsonElement(rawJson).asJsonObjectOrNull() }.getOrNull()
             ?: return false
-        val container = root["response"]?.jsonObject
-            ?: root["data"]?.jsonObject
+        val container = root["response"].asJsonObjectOrNull()
+            ?: root["data"].asJsonObjectOrNull()
             ?: root
         val state = container["state"]?.jsonPrimitive?.content?.lowercase()
         val asleepFlag = container["asleep"]?.jsonPrimitive?.booleanOrNull == true
@@ -42,15 +45,16 @@ object TelemetryMapper {
         rawJson: String,
         nowEpochMs: Long = System.currentTimeMillis()
     ): VehicleTelemetryPayload {
-        val root = jsonSerializer.parseToJsonElement(rawJson).jsonObject
-        val container = root["response"]?.jsonObject
-            ?: root["data"]?.jsonObject
-            ?: root["telemetry"]?.jsonObject
+        val root = jsonSerializer.parseToJsonElement(rawJson).asJsonObjectOrNull()
+            ?: return VehicleTelemetryPayload(updatedAt = nowEpochMs)
+        val container = root["response"].asJsonObjectOrNull()
+            ?: root["data"].asJsonObjectOrNull()
+            ?: root["telemetry"].asJsonObjectOrNull()
             ?: root
 
-        if (container["charge_state"] == null && (container["battery"] != null || container["charging"] != null)) {
-            val chargingObj = container["charging"]?.jsonObject
-            val tiresObj = container["tires"]?.jsonObject
+        if (container["charge_state"].asJsonObjectOrNull() == null && (container["battery"] != null || container["charging"].asJsonObjectOrNull() != null)) {
+            val chargingObj = container["charging"].asJsonObjectOrNull()
+            val tiresObj = container["tires"].asJsonObjectOrNull()
             val chargingState = chargingObj?.get("state")?.jsonPrimitive?.content
             val chargingKw = chargingObj?.get("powerKw")?.jsonPrimitive?.doubleOrNull
             val isActivelyCharging = chargingState in setOf("Charging", "Starting", "Complete") ||
@@ -103,9 +107,9 @@ object TelemetryMapper {
             )
         }
 
-        val chargeState = container["charge_state"]?.jsonObject
-        val vehicleState = container["vehicle_state"]?.jsonObject
-        val climateState = container["climate_state"]?.jsonObject
+        val chargeState = container["charge_state"].asJsonObjectOrNull()
+        val vehicleState = container["vehicle_state"].asJsonObjectOrNull()
+        val climateState = container["climate_state"].asJsonObjectOrNull()
 
         val usableBattery = chargeState?.get("usable_battery_level")?.jsonPrimitive?.doubleOrNull?.toInt()
         val rawBattery = chargeState?.get("battery_level")?.jsonPrimitive?.doubleOrNull?.toInt()
@@ -150,7 +154,7 @@ object TelemetryMapper {
         val cleanSoftware = vehicleState?.get("car_version")?.jsonPrimitive?.content
             ?.substringBefore(" ")?.trim()?.takeIf { it.isNotEmpty() }
 
-        val driveState = container["drive_state"]?.jsonObject
+        val driveState = container["drive_state"].asJsonObjectOrNull()
         val isActivelyCharging = charging?.state in setOf("Charging", "Starting", "Complete") ||
             (charging?.powerKw != null && charging.powerKw > 0.0)
         val speedKmh = if (isActivelyCharging) {

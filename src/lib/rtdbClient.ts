@@ -1,12 +1,12 @@
 import {
   ADMIN_USER_KEY,
-  AppThemeMode,
+  type AppThemeMode,
   buildRtdbPaths,
   computePairCode,
   DEFAULT_TPMS_MIN_BAR,
-  TeslaModelId,
-  VehicleTelemetryPayload,
-} from './teslaProtocol';
+  type TeslaModelId,
+  type VehicleTelemetryPayload,
+} from './teslaProtocol.ts';
 
 export interface RtdbUserProfile {
   email: string | null;

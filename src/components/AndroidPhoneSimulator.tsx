@@ -116,7 +116,6 @@ export interface AndroidPhoneSimulatorProps {
   onReorderQuickControls: (nextOrder: QuickControlId[]) => void;
   onSaveServerBaseUrl: (url: string) => void;
   onSignInGoogle: () => void;
-  onQuickSignInAccount: (email: string, displayName: string) => void;
   onSignOutGoogle: () => void;
   authBusy?: boolean;
   onWakeVehicle: () => void;
@@ -189,7 +188,6 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
   onReorderQuickControls,
   onSaveServerBaseUrl,
   onSignInGoogle,
-  onQuickSignInAccount,
   onSignOutGoogle,
   authBusy = false,
   onWakeVehicle,
@@ -614,6 +612,7 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
                 locale={locale}
                 isLinked={isLinked}
                 userKey={simState.userKey}
+                serverBaseUrl={simState.serverBaseUrl}
                 googleAccount={simState.googleAccount}
                 authBusy={authBusy}
                 onLinkByQrOrCode={onLinkByQrOrCode}
@@ -678,7 +677,6 @@ export const AndroidPhoneSimulator: React.FC<AndroidPhoneSimulatorProps> = ({
                 onSetGlobalDefaultTheme={onSetGlobalDefaultTheme}
                 onSaveServerBaseUrl={onSaveServerBaseUrl}
                 onSignInGoogle={onSignInGoogle}
-                onQuickSignInAccount={onQuickSignInAccount}
                 onSignOutGoogle={onSignOutGoogle}
                 onDisconnectTrustedDevice={onDisconnectTrustedDevice}
                 onOpenQrPair={() => onSelectScreen('qr_pair')}

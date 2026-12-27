@@ -48,36 +48,67 @@ function resolveHost(): string {
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+
+  const ZIP_CACHE_TTL_MS = 30_000;
+  let cachedZip: { buffer: Buffer; builtAt: number } | null = null;
+  const exportRateHits = new Map<string, { count: number; resetAt: number }>();
+
+  function checkExportRateLimit(req: express.Request, res: express.Response): boolean {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const bucket = exportRateHits.get(ip);
+    if (!bucket || now >= bucket.resetAt) {
+      if (exportRateHits.size > 500) exportRateHits.clear();
+      exportRateHits.set(ip, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    bucket.count += 1;
+    if (bucket.count > 20) {
+      res.status(429).json({ error: 'Too many requests' });
+      return false;
+    }
+    return true;
+  }
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
-  app.get('/api/android-files', (_req, res) => {
+  app.get('/api/android-files', (req, res) => {
+    if (!checkExportRateLimit(req, res)) return;
     try {
       const files = collectProjectFiles(ANDROID_PROJECT_DIR);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
-        projectName: 'TeslaMedia',
+        projectName: 'S3XY-Drive-Android',
         fileCount: files.length,
         files,
       });
-    } catch {
+    } catch (err) {
+      console.error('Failed to read Android project files:', err);
       res.status(500).json({ error: 'Failed to read Android project files' });
     }
   });
 
-  app.get('/api/android-project.zip', (_req, res) => {
+  app.get('/api/android-project.zip', (req, res) => {
+    if (!checkExportRateLimit(req, res)) return;
     try {
-      const entries = collectProjectZipEntries(ANDROID_PROJECT_DIR, 'TeslaMedia');
-      const zipBuffer = buildZipBuffer(entries);
+      const now = Date.now();
+      let zipBuffer: Buffer;
+      if (cachedZip && now - cachedZip.builtAt < ZIP_CACHE_TTL_MS) {
+        zipBuffer = cachedZip.buffer;
+      } else {
+        const entries = collectProjectZipEntries(ANDROID_PROJECT_DIR, 'S3XY-Drive-Android');
+        zipBuffer = buildZipBuffer(entries);
+        cachedZip = { buffer: zipBuffer, builtAt: now };
+      }
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', 'attachment; filename="TeslaMedia-Android.zip"');
+      res.setHeader('Content-Disposition', 'attachment; filename="S3XY-Drive-Android.zip"');
       res.setHeader('Content-Length', String(zipBuffer.length));
       res.send(zipBuffer);
-    } catch {
+    } catch (err) {
+      console.error('Failed to build Android project ZIP:', err);
       res.status(500).json({ error: 'Failed to build Android project ZIP' });
     }
   });
@@ -130,7 +161,6 @@ async function startServer() {
       viteServer = await createViteServer({
         server: {
           middlewareMode: true,
-          allowedHosts: true,
           hmr: hmrDisabled ? false : { server: httpServer },
           ws: hmrDisabled ? (false as const) : undefined,
           watch: hmrDisabled
@@ -151,13 +181,19 @@ async function startServer() {
     }
   }
 
+  let shuttingDown = false;
   const shutdown = async () => {
-    httpServer.close();
+    if (shuttingDown) return;
+    shuttingDown = true;
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+      setTimeout(resolve, 3_000).unref();
+    });
     if (viteServer) {
       try {
         await viteServer.close();
-      } catch {
-        // Ignore shutdown errors
+      } catch (err) {
+        console.error('Error closing Vite server:', err);
       }
     }
     process.exit(0);

@@ -76,6 +76,7 @@ class Signer private constructor(
             // Never roll the anti-replay counter back.
             val infoCounter = info.counter.toUInt()
             if (counter < infoCounter) counter = infoCounter
+            epoch.fill(0)
             infoEpoch.copyInto(epoch, endIndex = min(infoEpoch.size, EPOCH_ID_LENGTH))
             setTime = infoClock
             setEpochStart(infoClock)

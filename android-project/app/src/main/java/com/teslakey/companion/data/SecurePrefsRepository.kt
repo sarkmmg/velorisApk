@@ -43,17 +43,34 @@ class SecurePrefsRepository(context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
+    private val prefs = createEncryptedPrefsSafely(context.applicationContext)
 
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        PREFS_NAME,
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+    private fun createEncryptedPrefsSafely(appContext: Context): android.content.SharedPreferences {
+        fun build(): android.content.SharedPreferences {
+            val masterKey = MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                appContext,
+                PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+        return try {
+            build()
+        } catch (_: Exception) {
+            // Recover from corrupted EncryptedSharedPreferences or invalidated AndroidKeyStore alias
+            runCatching { appContext.deleteSharedPreferences(PREFS_NAME) }
+            runCatching {
+                val ks = java.security.KeyStore.getInstance("AndroidKeyStore")
+                ks.load(null)
+                ks.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+            }
+            build()
+        }
+    }
 
     init {
         // Clean up any deprecated temporary pairing keys
@@ -581,7 +598,13 @@ class SecurePrefsRepository(context: Context) {
             } else {
                 "https://$trimmed"
             }
-            return if (withScheme.startsWith("https://") || withScheme.startsWith("http://localhost")) {
+            val parsed = runCatching { java.net.URI(withScheme) }.getOrNull()
+            val scheme = parsed?.scheme?.lowercase()
+            val host = parsed?.host?.lowercase()
+            return if (
+                (scheme == "https" && !host.isNullOrBlank()) ||
+                (scheme == "http" && (host == "localhost" || host == "127.0.0.1"))
+            ) {
                 withScheme
             } else {
                 DEFAULT_SERVER_BASE_URL

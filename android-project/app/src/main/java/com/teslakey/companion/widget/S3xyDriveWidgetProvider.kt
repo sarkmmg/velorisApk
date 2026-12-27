@@ -39,136 +39,15 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        val container = (context.applicationContext as? TeslaMediaApplication)?.container
-        if (container != null) {
-            persistLiveSnapshot(context.applicationContext, container.bleEngine)
-        }
-        renderWidgets(context.applicationContext, appWidgetManager, appWidgetIds)
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        val action = intent.action ?: return
-        if (action !in WIDGET_ACTIONS) return
-
         val appCtx = context.applicationContext
-        val localizedCtx = LocaleHelper.wrapContext(appCtx)
-        val container = (appCtx as? TeslaMediaApplication)?.container ?: return
-        val cfg = container.prefsRepository.loadBridgeConfig()
-
-        if (cfg.effectiveBleKey.isBlank()) {
-            showToast(localizedCtx, localizedCtx.getString(R.string.widget_no_vehicle_toast))
-            renderAllWidgets(appCtx)
-            return
-        }
-        if (!container.bleEngine.bleEnabled.value) {
-            showToast(localizedCtx, localizedCtx.getString(R.string.widget_ble_off))
-            renderAllWidgets(appCtx)
-            return
-        }
-
-        val pendingResult = goAsync()
-        val busyLabel = if (action == ACTION_REFRESH) {
-            localizedCtx.getString(R.string.widget_refreshing)
-        } else {
-            localizedCtx.getString(R.string.widget_sending_command)
-        }
-        renderAllWidgets(appCtx, transientStatus = busyLabel)
-
-        container.appScope.launch {
-            var postStatus: String? = null
-            try {
-                val engine = container.bleEngine
-                val cached = loadSnapshot(appCtx)
-                val snap = engine.controllerState.value.snapshot
-                val closure = engine.closureState.value
-                val telemetry = engine.bleTelemetry.value
-
-                val isLocked = snap.isLocked ?: if (engine.hasLiveBleTelemetry.value) closure.locked else cached.locked
-                val isClimateOn = snap.isClimateOn ?: cached.climateOn
-                val isCharging = snap.isCharging ?: (
-                    telemetry?.charging?.state.equals("Charging", ignoreCase = true) ||
-                        cached.charging
-                    )
-                val isChargePortOpen = snap.isChargePortOpen ?: if (engine.hasLiveBleTelemetry.value) {
-                    closure.chargePortOpen
-                } else {
-                    cached.chargePortOpen
-                }
-
-                when (action) {
-                    ACTION_REFRESH -> {
-                        withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
-                            engine.refreshTelemetryNow(wake = false)
-                        }
-                    }
-                    ACTION_TOGGLE_LOCK -> {
-                        val cmd = if (isLocked) "unlock" else "lock"
-                        val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
-                            engine.executeCommandAwait(cmd)
-                        } == true
-                        if (ok) {
-                            withTimeoutOrNull(3_000L) { engine.refreshAfterRemoteCommand(cmd) }
-                        } else {
-                            postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
-                        }
-                    }
-                    ACTION_TOGGLE_CLIMATE -> {
-                        val cmd = if (isClimateOn) "climate-off" else "climate-on"
-                        val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
-                            engine.executeCommandAwait(cmd)
-                        } == true
-                        if (ok) {
-                            withTimeoutOrNull(3_000L) { engine.refreshAfterRemoteCommand(cmd) }
-                        } else {
-                            postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
-                        }
-                    }
-                    ACTION_TOGGLE_CHARGE -> {
-                        val cmd = when {
-                            isCharging -> "charging-stop"
-                            isChargePortOpen -> "charge-port-close"
-                            else -> "charge-port-open"
-                        }
-                        val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
-                            engine.executeCommandAwait(cmd)
-                        } == true
-                        if (ok) {
-                            withTimeoutOrNull(3_000L) { engine.refreshAfterRemoteCommand(cmd) }
-                        } else {
-                            postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
-                        }
-                    }
-                    ACTION_OPEN_FRUNK -> {
-                        val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
-                            engine.executeCommandAwait("frunk-open")
-                        } == true
-                        if (ok) {
-                            withTimeoutOrNull(3_000L) { engine.refreshAfterRemoteCommand("frunk-open") }
-                        } else {
-                            postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
-                        }
-                    }
-                    ACTION_REMOTE_START -> {
-                        val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
-                            engine.executeCommandAwait("drive")
-                        } == true
-                        if (ok) {
-                            postStatus = localizedCtx.getString(R.string.widget_remote_start_ready)
-                            showToast(localizedCtx, localizedCtx.getString(R.string.remote_start_active_notice))
-                        } else {
-                            postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
-                        }
-                    }
-                }
-                persistLiveSnapshot(appCtx, engine)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
-            } finally {
-                renderAllWidgets(appCtx, transientStatus = postStatus)
-                pendingResult.finish()
+        val container = (appCtx as? TeslaMediaApplication)?.container
+        if (container != null) {
+            persistLiveSnapshot(appCtx, container.bleEngine)
+            container.appScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                renderWidgets(appCtx, appWidgetManager, appWidgetIds)
             }
+        } else {
+            renderWidgets(appCtx, appWidgetManager, appWidgetIds)
         }
     }
 
@@ -202,7 +81,8 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
             ACTION_REFRESH
         )
 
-        private const val COMMAND_TIMEOUT_MS = 14_000L
+        private const val COMMAND_TIMEOUT_MS = 7_500L
+        private const val POST_REFRESH_TIMEOUT_MS = 1_500L
         private const val PREFS_NAME = "s3xy_drive_widget_cache"
         private const val KEY_BATTERY = "battery_pct"
         private const val KEY_LOCKED = "locked"
@@ -215,6 +95,140 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
         private const val KEY_BLE_CONNECTED = "ble_connected"
         private const val KEY_LAST_UPDATED = "last_updated_ms"
 
+        internal fun isSupportedAction(action: String): Boolean = action in WIDGET_ACTIONS
+
+        internal fun handleWidgetAction(
+            appCtx: Context,
+            action: String,
+            pendingResult: android.content.BroadcastReceiver.PendingResult
+        ) {
+            val localizedCtx = LocaleHelper.wrapContext(appCtx)
+            val container = (appCtx as? TeslaMediaApplication)?.container
+            if (container == null) {
+                pendingResult.finish()
+                return
+            }
+            val cfg = container.prefsRepository.loadBridgeConfig()
+
+            if (cfg.effectiveBleKey.isBlank()) {
+                showToast(localizedCtx, localizedCtx.getString(R.string.widget_no_vehicle_toast))
+                container.appScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                    try { renderAllWidgets(appCtx) } finally { pendingResult.finish() }
+                }
+                return
+            }
+            if (!container.bleEngine.bleEnabled.value) {
+                showToast(localizedCtx, localizedCtx.getString(R.string.widget_ble_off))
+                container.appScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                    try { renderAllWidgets(appCtx) } finally { pendingResult.finish() }
+                }
+                return
+            }
+
+            val busyLabel = if (action == ACTION_REFRESH) {
+                localizedCtx.getString(R.string.widget_refreshing)
+            } else {
+                localizedCtx.getString(R.string.widget_sending_command)
+            }
+
+            container.appScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                var postStatus: String? = null
+                try {
+                    renderAllWidgets(appCtx, transientStatus = busyLabel)
+                    val engine = container.bleEngine
+                    val cached = loadSnapshot(appCtx)
+                    val snap = engine.controllerState.value.snapshot
+                    val closure = engine.closureState.value
+                    val telemetry = engine.bleTelemetry.value
+
+                    val isLocked = snap.isLocked ?: if (engine.hasLiveBleTelemetry.value) closure.locked else cached.locked
+                    val isClimateOn = snap.isClimateOn ?: cached.climateOn
+                    val isCharging = snap.isCharging ?: (
+                        telemetry?.charging?.state.equals("Charging", ignoreCase = true) ||
+                            cached.charging
+                        )
+                    val isChargePortOpen = snap.isChargePortOpen ?: if (engine.hasLiveBleTelemetry.value) {
+                        closure.chargePortOpen
+                    } else {
+                        cached.chargePortOpen
+                    }
+
+                    when (action) {
+                        ACTION_REFRESH -> {
+                            withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
+                                engine.refreshTelemetryNow(wake = false)
+                            }
+                        }
+                        ACTION_TOGGLE_LOCK -> {
+                            val cmd = if (isLocked) "unlock" else "lock"
+                            val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
+                                engine.executeCommandAwait(cmd)
+                            } == true
+                            if (ok) {
+                                withTimeoutOrNull(POST_REFRESH_TIMEOUT_MS) { engine.refreshAfterRemoteCommand(cmd) }
+                            } else {
+                                postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
+                            }
+                        }
+                        ACTION_TOGGLE_CLIMATE -> {
+                            val cmd = if (isClimateOn) "climate-off" else "climate-on"
+                            val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
+                                engine.executeCommandAwait(cmd)
+                            } == true
+                            if (ok) {
+                                withTimeoutOrNull(POST_REFRESH_TIMEOUT_MS) { engine.refreshAfterRemoteCommand(cmd) }
+                            } else {
+                                postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
+                            }
+                        }
+                        ACTION_TOGGLE_CHARGE -> {
+                            val cmd = when {
+                                isCharging -> "charging-stop"
+                                isChargePortOpen -> "charge-port-close"
+                                else -> "charge-port-open"
+                            }
+                            val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
+                                engine.executeCommandAwait(cmd)
+                            } == true
+                            if (ok) {
+                                withTimeoutOrNull(POST_REFRESH_TIMEOUT_MS) { engine.refreshAfterRemoteCommand(cmd) }
+                            } else {
+                                postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
+                            }
+                        }
+                        ACTION_OPEN_FRUNK -> {
+                            val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
+                                engine.executeCommandAwait("frunk-open")
+                            } == true
+                            if (ok) {
+                                withTimeoutOrNull(POST_REFRESH_TIMEOUT_MS) { engine.refreshAfterRemoteCommand("frunk-open") }
+                            } else {
+                                postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
+                            }
+                        }
+                        ACTION_REMOTE_START -> {
+                            val ok = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
+                                engine.executeCommandAwait("drive")
+                            } == true
+                            if (ok) {
+                                postStatus = localizedCtx.getString(R.string.widget_remote_start_ready)
+                                showToast(localizedCtx, localizedCtx.getString(R.string.remote_start_active_notice))
+                            } else {
+                                postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
+                            }
+                        }
+                    }
+                    persistLiveSnapshot(appCtx, engine)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    postStatus = localizedCtx.getString(R.string.widget_cmd_failed)
+                } finally {
+                    renderAllWidgets(appCtx, transientStatus = postStatus)
+                    pendingResult.finish()
+                }
+            }
+        }
+
         fun hasActiveWidgets(context: Context): Boolean {
             return getWidgetIds(context).isNotEmpty()
         }
@@ -223,14 +237,28 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
             val appCtx = context.applicationContext
             persistLiveSnapshot(appCtx, engine)
             if (hasActiveWidgets(appCtx)) {
-                renderAllWidgets(appCtx)
+                val container = (appCtx as? TeslaMediaApplication)?.container
+                if (container != null) {
+                    container.appScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                        renderAllWidgets(appCtx)
+                    }
+                } else {
+                    renderAllWidgets(appCtx)
+                }
             }
         }
 
         fun requestUpdateAll(context: Context) {
             val appCtx = context.applicationContext
             if (hasActiveWidgets(appCtx)) {
-                renderAllWidgets(appCtx)
+                val container = (appCtx as? TeslaMediaApplication)?.container
+                if (container != null) {
+                    container.appScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                        renderAllWidgets(appCtx)
+                    }
+                } else {
+                    renderAllWidgets(appCtx)
+                }
             }
         }
 
@@ -241,6 +269,7 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
         }
 
         private fun persistLiveSnapshot(context: Context, engine: TeslaBleEngine) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val existing = loadSnapshot(context)
             val snap = engine.controllerState.value.snapshot
             val closure = engine.closureState.value
@@ -276,13 +305,15 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
                 engine.sessionReady.value
             val updatedMs = engine.lastUpdatedEpochMs.value?.takeIf { it > 0L }
                 ?: existing.lastUpdatedMs
+            val nowMs = System.currentTimeMillis()
+            val prevUntil = prefs.getLong(KEY_REMOTE_START_UNTIL, 0L)
             val remoteStartUntil = if (engine.remoteStartActive.value) {
-                System.currentTimeMillis() + 120_000L
+                if (prevUntil > nowMs) prevUntil else nowMs + 120_000L
             } else {
                 0L
             }
 
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            prefs.edit()
                 .putInt(KEY_BATTERY, batteryPct ?: -1)
                 .putBoolean(KEY_LOCKED, locked)
                 .putBoolean(KEY_CLIMATE_ON, climateOn)
@@ -488,7 +519,7 @@ class S3xyDriveWidgetProvider : AppWidgetProvider() {
         }
 
         private fun actionPendingIntent(context: Context, action: String, requestCode: Int): PendingIntent {
-            val intent = Intent(context, S3xyDriveWidgetProvider::class.java).apply {
+            val intent = Intent(context, WidgetActionReceiver::class.java).apply {
                 this.action = action
             }
             return PendingIntent.getBroadcast(

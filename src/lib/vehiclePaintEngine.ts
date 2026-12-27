@@ -1,4 +1,4 @@
-import { TeslaModelId } from './teslaProtocol';
+import type { TeslaModelId } from './teslaProtocol.ts';
 
 export type VehiclePaintViewProfile = 'hero_34' | 'charging_rear34' | 'overhead_topdown';
 

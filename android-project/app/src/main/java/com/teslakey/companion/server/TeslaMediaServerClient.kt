@@ -689,7 +689,8 @@ class TeslaMediaServerClient(
         if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin) || cleanCmd.isEmpty()) {
             return@withContext RtdbWriteResult.Error("Missing userKey, valid VIN, or command")
         }
-        val entryId = "app_${createdAt}_${(createdAt % 1000L).toString().padStart(3, '0')}"
+        val randSuffix = java.util.UUID.randomUUID().toString().replace("-", "").take(6)
+        val entryId = "app_${createdAt}_$randSuffix"
         val body = json.encodeToString(
             RtdbEnqueueCommandBody.serializer(),
             RtdbEnqueueCommandBody(
@@ -733,7 +734,8 @@ class TeslaMediaServerClient(
         width: Int? = null,
         height: Int? = null,
         updatedAt: Long = System.currentTimeMillis(),
-        deviceId: String? = null
+        deviceId: String? = null,
+        token: String? = null
     ): RtdbWriteResult = withContext(Dispatchers.IO) {
         val cleanKey = userKey.trim()
         if (cleanKey.isEmpty()) {
@@ -744,7 +746,8 @@ class TeslaMediaServerClient(
             width = width,
             height = height,
             updatedAt = updatedAt,
-            deviceId = deviceId
+            deviceId = deviceId,
+            token = if (active) token else null
         )
         putJson("${encodeSegment(cleanKey)}/mirrorState", body)
     }
@@ -769,34 +772,42 @@ class TeslaMediaServerClient(
         width: Int,
         height: Int,
         jpegBytes: ByteArray,
-        serverBase: String = SERVER_BASE
+        serverBase: String = SERVER_BASE,
+        mirrorToken: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanKey = userKey.trim()
         if (cleanKey.isEmpty() || width <= 0 || height <= 0 || jpegBytes.isEmpty()) return@withContext false
         val url = MirrorProtocol.buildMirrorFrameUrl(cleanKey, width, height, serverBase)
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(url)
             .post(jpegBytes.toRequestBody(JPEG_MEDIA_TYPE))
             .header("Content-Type", "image/jpeg")
-            .build()
+        val cleanToken = mirrorToken.trim()
+        if (cleanToken.isNotEmpty()) {
+            reqBuilder.header("X-Mirror-Token", cleanToken)
+        }
         runCatching {
-            mirrorHttpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+            mirrorHttpClient.newCall(reqBuilder.build()).execute().use { resp -> resp.isSuccessful }
         }.getOrDefault(false)
     }
 
     suspend fun postMirrorStop(
         userKey: String,
-        serverBase: String = SERVER_BASE
+        serverBase: String = SERVER_BASE,
+        mirrorToken: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanKey = userKey.trim()
         if (cleanKey.isEmpty()) return@withContext false
         val url = MirrorProtocol.buildMirrorStopUrl(cleanKey, serverBase)
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(url)
             .post(ByteArray(0).toRequestBody(null))
-            .build()
+        val cleanToken = mirrorToken.trim()
+        if (cleanToken.isNotEmpty()) {
+            reqBuilder.header("X-Mirror-Token", cleanToken)
+        }
         runCatching {
-            mirrorHttpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+            mirrorHttpClient.newCall(reqBuilder.build()).execute().use { resp -> resp.isSuccessful }
         }.getOrDefault(false)
     }
 
@@ -1214,11 +1225,11 @@ class TeslaMediaServerClient(
                     val temp = args["TEMP"] ?: args["DRIVER_TEMP"] ?: "21.0"
                     "climate_set_temp:$temp"
                 }
-                "climate-defrost" -> "climate_defrost:${args["STATE"] ?: "on"}"
-                "climate-keeper" -> "climate_keeper:${args["MODE"] ?: "keep"}"
+                "preconditioning-max", "climate-defrost" -> "climate_defrost:${args["STATE"] ?: "on"}"
+                "climate-keeper" -> "climate_keeper:${args["MODE"] ?: "on"}"
                 "bioweapon-mode" -> "bioweapon:${args["STATE"] ?: "on"}"
                 "steering-wheel-heater" -> "wheel_heater:${args["STATE"] ?: "on"}"
-                "seat-heater" -> "seat_heater:${args["SEAT"] ?: "front-left"}:${args["LEVEL"] ?: "1"}"
+                "seat-heater" -> "seat_heater:${args["SEAT"] ?: "front-left"}:${args["LEVEL"] ?: "low"}"
                 "charge-port-open" -> "charge_port_open"
                 "charge-port-close" -> "charge_port_close"
                 "charge-port-heater" -> "port_heater:${args["STATE"] ?: "on"}"
@@ -1242,7 +1253,16 @@ class TeslaMediaServerClient(
                 "honk", "honk-horn" -> "honk"
                 "drive", "remote-start" -> "remote_start"
                 "refresh_telemetry" -> "refresh_telemetry"
-                else -> "ble:$clean"
+                else -> {
+                    if (args.isEmpty()) {
+                        "ble:$clean"
+                    } else {
+                        val qs = args.entries.joinToString("&") { (k, v) ->
+                            "${URLEncoder.encode(k, StandardCharsets.UTF_8.name())}=${URLEncoder.encode(v, StandardCharsets.UTF_8.name())}"
+                        }
+                        "ble:$clean?$qs"
+                    }
+                }
             }
         }
 
@@ -1254,7 +1274,8 @@ class TeslaMediaServerClient(
             isChargePortOpen: Boolean,
             isSentryOn: Boolean = false
         ): ResolvedRemoteBleCommand? {
-            val normalized = remoteCommand.trim().lowercase(java.util.Locale.US)
+            val rawTrimmed = remoteCommand.trim()
+            val normalized = rawTrimmed.lowercase(java.util.Locale.US)
             if (normalized.isEmpty()) return null
             if (normalized.startsWith("climate_set_temp:")) {
                 val temp = normalized.substringAfter(':').trim()
@@ -1266,10 +1287,11 @@ class TeslaMediaServerClient(
                 }
             }
             if (normalized.startsWith("climate_defrost:")) {
-                return ResolvedRemoteBleCommand("climate-defrost", mapOf("STATE" to normalized.substringAfter(':')))
+                return ResolvedRemoteBleCommand("preconditioning-max", mapOf("STATE" to normalized.substringAfter(':')))
             }
             if (normalized.startsWith("climate_keeper:")) {
-                return ResolvedRemoteBleCommand("climate-keeper", mapOf("MODE" to normalized.substringAfter(':')))
+                val mode = normalized.substringAfter(':').let { if (it == "keep") "on" else it }
+                return ResolvedRemoteBleCommand("climate-keeper", mapOf("MODE" to mode))
             }
             if (normalized.startsWith("bioweapon:")) {
                 return ResolvedRemoteBleCommand("bioweapon-mode", mapOf("STATE" to normalized.substringAfter(':')))
@@ -1280,7 +1302,14 @@ class TeslaMediaServerClient(
             if (normalized.startsWith("seat_heater:")) {
                 val parts = normalized.split(':')
                 if (parts.size >= 3) {
-                    return ResolvedRemoteBleCommand("seat-heater", mapOf("SEAT" to parts[1], "LEVEL" to parts[2]))
+                    val lvl = when (parts[2]) {
+                        "0" -> "off"
+                        "1" -> "low"
+                        "2" -> "medium"
+                        "3" -> "high"
+                        else -> parts[2]
+                    }
+                    return ResolvedRemoteBleCommand("seat-heater", mapOf("SEAT" to parts[1], "LEVEL" to lvl))
                 }
             }
             if (normalized.startsWith("port_heater:")) {
@@ -1296,8 +1325,25 @@ class TeslaMediaServerClient(
                 return ResolvedRemoteBleCommand("sentry-mode", mapOf("STATE" to normalized.substringAfter(':')))
             }
             if (normalized.startsWith("ble:")) {
-                val rawBle = normalized.substringAfter(':').trim()
-                if (rawBle.isNotEmpty()) return ResolvedRemoteBleCommand(rawBle)
+                val rawBlePayload = rawTrimmed.substringAfter(':').trim()
+                if (rawBlePayload.isNotEmpty()) {
+                    val qIdx = rawBlePayload.indexOf('?')
+                    if (qIdx < 0) {
+                        return ResolvedRemoteBleCommand(rawBlePayload.lowercase(java.util.Locale.US))
+                    }
+                    val cmdId = rawBlePayload.substring(0, qIdx).trim().lowercase(java.util.Locale.US)
+                    val query = rawBlePayload.substring(qIdx + 1)
+                    val parsedArgs = linkedMapOf<String, String>()
+                    query.split('&').forEach { pair ->
+                        val eq = pair.indexOf('=')
+                        if (eq > 0) {
+                            val k = runCatching { java.net.URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8.name()) }.getOrDefault("")
+                            val v = runCatching { java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8.name()) }.getOrDefault("")
+                            if (k.isNotBlank()) parsedArgs[k] = v
+                        }
+                    }
+                    if (cmdId.isNotEmpty()) return ResolvedRemoteBleCommand(cmdId, parsedArgs)
+                }
             }
             return when (normalized) {
                 "toggle_lock" -> ResolvedRemoteBleCommand(if (isLocked) "unlock" else "lock")

@@ -277,9 +277,11 @@ class VehicleClient(
                             throw KeychainException(code)
                         }
                     }
-                    if (status.subMessageCase != Vcsec.CommandStatus.SubMessageCase.SIGNEDMESSAGESTATUS) {
-                        throw VehicleErrors.unknownStatus()
+                    if (status.subMessageCase == Vcsec.CommandStatus.SubMessageCase.SIGNEDMESSAGESTATUS) {
+                        val fault = status.signedMessageStatus.signedMessageFault
+                        throw VehicleErrors.protocol("signed message error: ${fault.name}")
                     }
+                    throw VehicleErrors.unknownStatus()
                 }
             }
         }

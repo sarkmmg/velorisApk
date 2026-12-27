@@ -478,10 +478,27 @@ export const ClimateTab: React.FC<ClimateTabProps> = ({
               step={0.5}
               value={draftTemp}
               aria-label={t.targetTemp}
-              onChange={(e) => setDraftTemp(Number(e.target.value))}
-              onMouseUp={(e) => onCommitTargetTemp(Number((e.target as HTMLInputElement).value))}
-              onTouchEnd={(e) => onCommitTargetTemp(Number((e.target as HTMLInputElement).value))}
-              onKeyUp={(e) => onCommitTargetTemp(Number((e.target as HTMLInputElement).value))}
+              onChange={(e) => {
+                if (debounceRef.current) {
+                  clearTimeout(debounceRef.current);
+                  debounceRef.current = null;
+                }
+                setDraftTemp(Number(e.target.value));
+              }}
+              onPointerUp={(e) => {
+                if (debounceRef.current) {
+                  clearTimeout(debounceRef.current);
+                  debounceRef.current = null;
+                }
+                onCommitTargetTemp(Number((e.target as HTMLInputElement).value));
+              }}
+              onKeyUp={(e) => {
+                if (debounceRef.current) {
+                  clearTimeout(debounceRef.current);
+                  debounceRef.current = null;
+                }
+                onCommitTargetTemp(Number((e.target as HTMLInputElement).value));
+              }}
               className="w-full accent-red-600 cursor-pointer"
             />
             <div className="flex justify-between text-[10px] font-mono text-zinc-500 tabular-nums">

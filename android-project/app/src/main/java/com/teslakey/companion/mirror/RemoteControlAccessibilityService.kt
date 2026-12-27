@@ -115,7 +115,10 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
         lastHandledTs = cmd.ts
         executeCommand(cmd)
-        container.serverClient.deleteMirrorCommand(userKey)
+        val latest = runCatching { container.serverClient.fetchMirrorCommand(userKey) }.getOrNull()
+        if (latest == null || latest.ts <= cmd.ts) {
+            container.serverClient.deleteMirrorCommand(userKey)
+        }
     }
 
     private suspend fun executeCommand(cmd: MirrorCommand) {
@@ -172,18 +175,21 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     }
 
     private fun getRealScreenSize(): Pair<Int, Int> {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            Pair(bounds.width().coerceAtLeast(2), bounds.height().coerceAtLeast(2))
-        } else {
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay?.getRealMetrics(dm)
-            val w = if (dm.widthPixels > 0) dm.widthPixels else resources.displayMetrics.widthPixels
-            val h = if (dm.heightPixels > 0) dm.heightPixels else resources.displayMetrics.heightPixels
-            Pair(w.coerceAtLeast(2), h.coerceAtLeast(2))
+        val resDm = resources.displayMetrics
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+        val display = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        if (display != null) {
+            val mode = display.mode
+            if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+                val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                val shortSide = minOf(mode.physicalWidth, mode.physicalHeight)
+                val longSide = maxOf(mode.physicalWidth, mode.physicalHeight)
+                val w = if (isLandscape) longSide else shortSide
+                val h = if (isLandscape) shortSide else longSide
+                return Pair(w.coerceAtLeast(2), h.coerceAtLeast(2))
+            }
         }
+        return Pair(resDm.widthPixels.coerceAtLeast(2), resDm.heightPixels.coerceAtLeast(2))
     }
 
     companion object {

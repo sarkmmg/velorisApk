@@ -728,7 +728,10 @@ export function parsePairingInput(raw: string): ParsedPairingInput | null {
 }
 
 export function buildRtdbPaths(userKey: string, vin: string = 'UNASSIGNED_VIN', deviceId: string = 'device') {
-  const safeUser = userKey.trim() || 'guest_device';
+  const safeUser =
+    userKey
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '') || 'guest_device';
   const safeVin = sanitizeVinKey(vin);
   const safeDevice =
     deviceId
@@ -770,7 +773,8 @@ export function buildRtdbPaths(userKey: string, vin: string = 'UNASSIGNED_VIN', 
       vehicleCommands: `${RTDB_BASE_URL}/${relative.vehicleCommands}`,
       globalDefaultTheme: `${RTDB_BASE_URL}/${relative.globalDefaultTheme}`,
     },
-    pairIndexUrl: (code: string) => `${RTDB_BASE_URL}/_pairIndex/${code}`,
+    pairIndexUrl: (code: string) =>
+      `${RTDB_BASE_URL}/_pairIndex/${encodeURIComponent(code.trim().replace(/[^a-zA-Z0-9_-]/g, ''))}`,
   };
 }
 
@@ -930,6 +934,9 @@ export function vinToBleLocalName(vin: string): string {
  * Prefixes payload with 2-byte big-endian length and fragments into ATT MTU chunks.
  */
 export function encodeBleFrame(protobufBytes: Uint8Array): Uint8Array {
+  if (protobufBytes.length > 0xffff) {
+    throw new RangeError(`BLE frame payload exceeds 65535 bytes (${protobufBytes.length})`);
+  }
   const framed = new Uint8Array(2 + protobufBytes.length);
   framed[0] = (protobufBytes.length >> 8) & 0xff;
   framed[1] = protobufBytes.length & 0xff;
@@ -973,6 +980,10 @@ function normalizeBar(val: unknown): number {
   return Math.round(bar * 10) / 10;
 }
 
+function finiteNumberOr(val: unknown, fallback: number): number {
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+}
+
 export function mapTeslemetryToFirebase(
   rawInput: Record<string, unknown>,
   nowEpochMs: number = Date.now()
@@ -992,17 +1003,19 @@ export function mapTeslemetryToFirebase(
   const vState = (vehicle.vehicle_state ?? {}) as Record<string, unknown>;
   const climate = (vehicle.climate_state ?? {}) as Record<string, unknown>;
 
-  const rangeMiles = typeof charge.battery_range === 'number' ? charge.battery_range : 0;
-  const odometerMiles = typeof vState.odometer === 'number' ? vState.odometer : 0;
-  const powerKw = typeof charge.charger_power === 'number' ? charge.charger_power : 0;
-  const insideTemp = typeof climate.inside_temp === 'number' ? climate.inside_temp : 0;
-  const outsideTemp = typeof climate.outside_temp === 'number' ? climate.outside_temp : 0;
+  const rangeMiles = finiteNumberOr(charge.battery_range, 0);
+  const odometerMiles = finiteNumberOr(vState.odometer, 0);
+  const powerKw = finiteNumberOr(charge.charger_power, 0);
+  const insideTemp = finiteNumberOr(climate.inside_temp, 0);
+  const outsideTemp = finiteNumberOr(climate.outside_temp, 0);
   const carVersion = typeof vState.car_version === 'string' ? vState.car_version : 'unknown';
 
   const rawBatteryLevel =
-    typeof charge.battery_level === 'number' ? Math.floor(charge.battery_level) : null;
+    typeof charge.battery_level === 'number' && Number.isFinite(charge.battery_level)
+      ? Math.floor(charge.battery_level)
+      : null;
   const usableBatteryLevel =
-    typeof charge.usable_battery_level === 'number'
+    typeof charge.usable_battery_level === 'number' && Number.isFinite(charge.usable_battery_level)
       ? Math.floor(charge.usable_battery_level)
       : null;
   const battery =
@@ -1020,12 +1033,8 @@ export function mapTeslemetryToFirebase(
       charging: {
         state: typeof charge.charging_state === 'string' ? charge.charging_state : 'Disconnected',
         powerKw: Math.round(powerKw * 10) / 10,
-        minutesToFull:
-          typeof charge.minutes_to_full_charge === 'number'
-            ? Math.round(charge.minutes_to_full_charge)
-            : 0,
-        limit:
-          typeof charge.charge_limit_soc === 'number' ? Math.round(charge.charge_limit_soc) : 80,
+        minutesToFull: Math.round(finiteNumberOr(charge.minutes_to_full_charge, 0)),
+        limit: Math.round(finiteNumberOr(charge.charge_limit_soc, 80)),
       },
       insideTemp: Math.round(insideTemp),
       outsideTemp: Math.round(outsideTemp),

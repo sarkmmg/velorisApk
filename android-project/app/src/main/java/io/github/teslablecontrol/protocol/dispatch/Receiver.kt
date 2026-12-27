@@ -15,6 +15,8 @@ class Receiver internal constructor(
     internal val key: ReceiverKey,
     /** Identifies the request inside the metadata of its encrypted reply. */
     internal val requestId: ByteArray?,
+    /** Locally generated UUID sent with the original request (used to verify SessionInfo HMAC). */
+    internal val sentUuid: ByteArray,
     private val sentAtNanos: Long,
     capacity: Int,
     private val onClose: (Receiver) -> Unit,

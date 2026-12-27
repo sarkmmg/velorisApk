@@ -69,16 +69,12 @@ class KeyManager(context: Context) {
 
     /** Discards any existing key and creates a new one. The new key must be paired again. */
     fun replaceWithNewKey(): SoftwareEcdhKey = synchronized(lock) {
-        file.delete()
-        cached = null
         store(SoftwareEcdhKey.generate())
     }
 
     /** Replaces the key with an imported PEM key (for example one created with tesla-control). */
     fun importPem(pem: String): SoftwareEcdhKey = synchronized(lock) {
         val key = KeyCodec.parsePrivateKeyPem(pem)
-        file.delete()
-        cached = null
         store(key)
     }
 
@@ -113,7 +109,8 @@ class KeyManager(context: Context) {
         return try {
             val blob = file.readBytes()
             require(blob.size > 2 && blob[0] == FORMAT_VERSION) { "unknown key file format" }
-            val ivSize = blob[1].toInt()
+            val ivSize = blob[1].toInt() and 0xFF
+            require(ivSize in 12..32 && blob.size > 2 + ivSize + 16) { "invalid key file IV/ciphertext length" }
             val iv = blob.copyOfRange(2, 2 + ivSize)
             val sealed = blob.copyOfRange(2 + ivSize, blob.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)

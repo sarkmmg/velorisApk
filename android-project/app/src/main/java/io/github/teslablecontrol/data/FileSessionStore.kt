@@ -77,7 +77,7 @@ class FileSessionStore(private val directory: File) : SessionStore {
     override fun clear(vin: String) {
         val key = normalizeKey(vin)
         if (key.isEmpty()) return
-        ramCache.remove(key)
+        ramCache[key] = emptyList()
         diskExecutor.execute {
             synchronized(diskLock) {
                 runCatching { fileForKey(key).delete() }

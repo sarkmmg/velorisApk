@@ -1017,6 +1017,7 @@ private fun LiveVehicleMapCard(
                     setBackgroundColor(AndroidColor.parseColor("#0B0E14"))
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
                     settings.loadWithOverviewMode = true
                     settings.useWideViewPort = true
@@ -1032,6 +1033,11 @@ private fun LiveVehicleMapCard(
                         false
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): Boolean = true
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             pageLoaded = true
                             view?.evaluateJavascript(
@@ -1041,7 +1047,7 @@ private fun LiveVehicleMapCard(
                         }
                     }
                     loadDataWithBaseURL(
-                        "https://teslamedia.onrender.com/",
+                        "https://local.map/",
                         buildDarkLeafletMapHtml(location),
                         "text/html",
                         "UTF-8",
@@ -1080,7 +1086,7 @@ private fun buildDarkLeafletMapHtml(initial: VehicleLocationRecord): String {
 <html>
 <head>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
 <style>
   html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#0b0e14;overflow:hidden;font-family:sans-serif;}
   .leaflet-control-attribution{background:rgba(11,14,20,0.65)!important;color:#6b7280!important;font-size:9px!important;}
@@ -1096,7 +1102,7 @@ private fun buildDarkLeafletMapHtml(initial: VehicleLocationRecord): String {
 </head>
 <body>
 <div id="map"><div class="fallback-grid" id="fb">GPS: $lat, $lng</div></div>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script>
 (function(){
   var initLat = $lat, initLng = $lng, initHeading = $heading, initAcc = $accuracy;

@@ -78,9 +78,12 @@ class TeslaNfcApduProcessor(
             }
         }
 
-        // 2. Tesla proprietary instructions (CLA = 0x80)
+        // 2. Tesla proprietary instructions (CLA = 0x80) require prior AID selection
         if (cla != CLA_TESLA) {
             return ApduHandleResult(SW_CLA_NOT_SUPPORTED, NfcTapEvent.ERROR)
+        }
+        if (!appletSelected) {
+            return ApduHandleResult(SW_CONDITIONS_NOT_SATISFIED, NfcTapEvent.ERROR)
         }
 
         return when (ins) {

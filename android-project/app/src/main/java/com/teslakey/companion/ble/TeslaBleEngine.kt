@@ -111,8 +111,12 @@ class TeslaBleEngine(private val context: Context) {
     private val gatewayBleMutex = Mutex()
     private val lockSoundPlayer = LockSoundPlayer(context)
     private val proximityEngine = ProximityPhoneKeyEngine()
+    @Volatile
     private var activeVin: String = ""
+    @Volatile
     private var activeBleKey: String = ""
+    private val pairGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val connectGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var lastScanUsedVinFilter: Boolean = false
     @Volatile
     private var onBleKeyChangedListener: ((String) -> Unit)? = null
@@ -401,7 +405,7 @@ class TeslaBleEngine(private val context: Context) {
         onLocationUpdatedListener = listener
     }
 
-    fun setOnBleKeyChangedListener(listener: (String) -> Unit) {
+    fun setOnBleKeyChangedListener(listener: ((String) -> Unit)?) {
         onBleKeyChangedListener = listener
     }
 
@@ -748,6 +752,7 @@ class TeslaBleEngine(private val context: Context) {
                 manualDisconnectRequested = false
                 reconnectJob?.cancel()
                 connectJob?.cancel()
+                val gen = connectGeneration.incrementAndGet()
                 connectJob = scope.launch {
                     _isConnecting.value = true
                     try {
@@ -783,9 +788,11 @@ class TeslaBleEngine(private val context: Context) {
                         if (e is CancellationException) throw e
                         _lastError.value = e.message ?: "BLE reconnect failed"
                     } finally {
-                        _isConnecting.value = false
-                        if (_connectionState.value == BleConnectionState.CONNECTING) {
-                            _connectionState.value = BleConnectionState.DISCONNECTED
+                        if (connectGeneration.get() == gen) {
+                            _isConnecting.value = false
+                            if (_connectionState.value == BleConnectionState.CONNECTING) {
+                                _connectionState.value = BleConnectionState.DISCONNECTED
+                            }
                         }
                     }
                 }
@@ -1103,6 +1110,7 @@ class TeslaBleEngine(private val context: Context) {
             _rememberedBleAddress.value = savedAddress
         }
         connectJob?.cancel()
+        val gen = connectGeneration.incrementAndGet()
         connectJob = scope.launch {
             _isConnecting.value = true
             try {
@@ -1132,9 +1140,11 @@ class TeslaBleEngine(private val context: Context) {
                 if (e is CancellationException) throw e
                 scheduleAutoReconnect("Auto-connect error")
             } finally {
-                _isConnecting.value = false
-                if (_connectionState.value == BleConnectionState.CONNECTING) {
-                    _connectionState.value = BleConnectionState.DISCONNECTED
+                if (connectGeneration.get() == gen) {
+                    _isConnecting.value = false
+                    if (_connectionState.value == BleConnectionState.CONNECTING) {
+                        _connectionState.value = BleConnectionState.DISCONNECTED
+                    }
                 }
             }
         }
@@ -1163,6 +1173,7 @@ class TeslaBleEngine(private val context: Context) {
         _isConnecting.value = true
         _connectionState.value = BleConnectionState.CONNECTING
 
+        val gen = connectGeneration.incrementAndGet()
         connectJob = scope.launch {
             try {
                 val ctrl = ensureController(targetKey)
@@ -1199,10 +1210,12 @@ class TeslaBleEngine(private val context: Context) {
                 if (e is CancellationException) throw e
                 _lastError.value = e.message ?: "BLE reconnect failed"
             } finally {
-                _isConnecting.value = false
-                _isPairing.value = false
-                if (_connectionState.value == BleConnectionState.CONNECTING) {
-                    _connectionState.value = BleConnectionState.DISCONNECTED
+                if (connectGeneration.get() == gen) {
+                    _isConnecting.value = false
+                    _isPairing.value = false
+                    if (_connectionState.value == BleConnectionState.CONNECTING) {
+                        _connectionState.value = BleConnectionState.DISCONNECTED
+                    }
                 }
             }
         }
@@ -1299,6 +1312,7 @@ class TeslaBleEngine(private val context: Context) {
         _lastError.value = null
         _isPairing.value = true
 
+        val myPairGen = pairGeneration.incrementAndGet()
         pairJob = scope.launch {
             try {
                 keyManager.getOrCreateKey()
@@ -1323,9 +1337,11 @@ class TeslaBleEngine(private val context: Context) {
                 if (e is CancellationException) throw e
                 _lastError.value = e.message ?: "Key pairing failed"
             } finally {
-                _isPairing.value = false
-                if (_connectionState.value == BleConnectionState.CONNECTING) {
-                    _connectionState.value = BleConnectionState.DISCONNECTED
+                if (pairGeneration.get() == myPairGen) {
+                    _isPairing.value = false
+                    if (_connectionState.value == BleConnectionState.CONNECTING) {
+                        _connectionState.value = BleConnectionState.DISCONNECTED
+                    }
                 }
             }
         }
@@ -1339,6 +1355,7 @@ class TeslaBleEngine(private val context: Context) {
         val targetKey = resolveBleKeyForAction(activeVin) ?: return
         _lastError.value = null
         connectJob?.cancel()
+        val gen = connectGeneration.incrementAndGet()
         connectJob = scope.launch {
             _isConnecting.value = true
             try {
@@ -1375,9 +1392,11 @@ class TeslaBleEngine(private val context: Context) {
                 if (e is CancellationException) throw e
                 _lastError.value = e.message ?: "Could not verify key status over BLE."
             } finally {
-                _isConnecting.value = false
-                if (_connectionState.value == BleConnectionState.CONNECTING) {
-                    _connectionState.value = BleConnectionState.DISCONNECTED
+                if (connectGeneration.get() == gen) {
+                    _isConnecting.value = false
+                    if (_connectionState.value == BleConnectionState.CONNECTING) {
+                        _connectionState.value = BleConnectionState.DISCONNECTED
+                    }
                 }
             }
         }
