@@ -882,6 +882,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.teslakey.companion.update.AppUpdateReplacedReceiver.cancelUpdateCompleteNotification(this)
         refreshSystemFlags()
         nfcKeyCardStore.refreshSystemState()
         uploader.refreshFromPrefs()
