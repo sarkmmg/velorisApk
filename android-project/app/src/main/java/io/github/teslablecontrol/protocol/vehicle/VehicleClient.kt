@@ -278,8 +278,8 @@ class VehicleClient(
                         }
                     }
                     if (status.subMessageCase == Vcsec.CommandStatus.SubMessageCase.SIGNEDMESSAGESTATUS) {
-                        val fault = status.signedMessageStatus.signedMessageFault
-                        throw VehicleErrors.protocol("signed message error: ${fault.name}")
+                        val info = status.signedMessageStatus.signedMessageInformation
+                        throw VehicleErrors.protocol("signed message error: ${info.name}")
                     }
                     throw VehicleErrors.unknownStatus()
                 }
