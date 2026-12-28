@@ -112,6 +112,11 @@ fun VehicleOverviewScreen(
     lastUpdatedEpochMs: Long?,
     confirmationState: CommandConfirmationState?,
     headlightsLit: Boolean,
+    ventAutoCloseMinutes: Int = 0,
+    ventAutoCloseDeadlineMs: Long? = null,
+    onSetVentAutoCloseMinutes: (Int) -> Unit = {},
+    onVentWithTimer: (Int) -> Unit = {},
+    onCancelVentTimer: () -> Unit = {},
     remoteStartActive: Boolean = false,
     passivePhoneKeyEnabled: Boolean,
     quickControlsOrder: List<String> = SecurePrefsRepository.DEFAULT_QUICK_CONTROLS_ORDER,
@@ -166,6 +171,29 @@ fun VehicleOverviewScreen(
     val modelPreset = VehicleModelPreset.resolve(modelId, vin)
     var quickControlsExpanded by rememberSaveable { mutableStateOf(false) }
     var isReorderMode by rememberSaveable { mutableStateOf(false) }
+    var showVentTimerDialog by rememberSaveable { mutableStateOf(false) }
+    var nowTickMs by androidx.compose.runtime.remember { mutableStateOf(System.currentTimeMillis()) }
+    androidx.compose.runtime.LaunchedEffect(ventAutoCloseDeadlineMs) {
+        if (ventAutoCloseDeadlineMs == null) return@LaunchedEffect
+        while (true) {
+            nowTickMs = System.currentTimeMillis()
+            if (nowTickMs >= ventAutoCloseDeadlineMs) break
+            kotlinx.coroutines.delay(15_000L)
+        }
+    }
+    val ventRemainingMin = ventAutoCloseDeadlineMs?.let { dl ->
+        val remMs = (dl - nowTickMs).coerceAtLeast(0L)
+        if (remMs <= 0L) null else ((remMs + 59_999L) / 60_000L).toInt()
+    }
+    val ventRemainingLabel = ventRemainingMin?.let { m ->
+        if (m >= 60) {
+            val h = m / 60
+            val r = m % 60
+            if (r > 0) "${h}სთ ${r}წთ" else "${h}სთ"
+        } else {
+            "${m}წთ"
+        }
+    }
     val orderedControlIds = SecurePrefsRepository.sanitizeQuickControlsOrder(quickControlsOrder)
 
     Column(
@@ -354,7 +382,7 @@ fun VehicleOverviewScreen(
             "trunk" -> stringResource(R.string.short_trunk)
             "port" -> stringResource(R.string.short_port)
             "remote_start" -> stringResource(R.string.short_remote_start)
-            "windows" -> stringResource(R.string.short_vent)
+            "windows" -> if (ventRemainingLabel != null) "განიავ. · $ventRemainingLabel" else if (vehicleSnapshot.areWindowsOpen == true || (telemetry?.windowPositionPct ?: 0) > 0) "აწევა" else stringResource(R.string.short_vent)
             "mirrors" -> stringResource(R.string.short_mirrors)
             "lights" -> stringResource(R.string.short_flash)
             "fog_lights" -> stringResource(R.string.short_fog_lights)
@@ -371,7 +399,7 @@ fun VehicleOverviewScreen(
             "trunk" -> closureState.trunkOpen || telemetry?.trunkOpen == true
             "port" -> closureState.chargePortOpen || isCharging
             "remote_start" -> remoteStartActive
-            "windows" -> vehicleSnapshot.areWindowsOpen == true || (telemetry?.windowPositionPct ?: 0) > 0
+            "windows" -> vehicleSnapshot.areWindowsOpen == true || (telemetry?.windowPositionPct ?: 0) > 0 || ventRemainingLabel != null
             "mirrors" -> telemetry?.mirrorsFolded == true
             "lights" -> headlightsLit || telemetry?.headlightsOn == true
             "fog_lights" -> telemetry?.fogLightsOn == true
@@ -383,6 +411,7 @@ fun VehicleOverviewScreen(
 
         fun activeAccent(id: String): Color = when (id) {
             "climate", "wake", "remote_start" -> EmeraldNominal
+            "windows" -> S3xyCyan
             "port" -> if (isCharging) EmeraldNominal else TeslaCrimson
             "mirrors" -> S3xyCyan
             "hazards", "fog_lights" -> AmberWarning
@@ -398,7 +427,15 @@ fun VehicleOverviewScreen(
                 "trunk" -> if (closureState.trunkOpen) onExecuteBleCommand("trunk-close", emptyMap()) else onTrunkWithBiometric()
                 "port" -> onExecuteBleCommand(if (closureState.chargePortOpen) "charge-port-close" else "charge-port-open", emptyMap())
                 "remote_start" -> onRemoteStartWithBiometric()
-                "windows" -> onExecuteBleCommand(if (vehicleSnapshot.areWindowsOpen == true) "windows-close" else "windows-vent", emptyMap())
+                "windows" -> {
+                    val windowsOpenNow = vehicleSnapshot.areWindowsOpen == true || (telemetry?.windowPositionPct ?: 0) > 0 || ventRemainingLabel != null
+                    if (windowsOpenNow) {
+                        onCancelVentTimer()
+                        onExecuteBleCommand("windows-close", emptyMap())
+                    } else {
+                        onVentWithTimer(ventAutoCloseMinutes)
+                    }
+                }
                 "mirrors" -> onExecuteBleCommand(if (telemetry?.mirrorsFolded == true) "mirrors-unfold" else "mirrors-fold", emptyMap())
                 "lights" -> onExecuteBleCommand("flash-lights", emptyMap())
                 "fog_lights" -> onExecuteBleCommand("fog-lights-toggle", emptyMap())
@@ -480,8 +517,12 @@ fun VehicleOverviewScreen(
                                     },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        quickControlsExpanded = true
-                                        isReorderMode = true
+                                        if (id == "windows" && !isReorderMode) {
+                                            showVentTimerDialog = true
+                                        } else {
+                                            quickControlsExpanded = true
+                                            isReorderMode = true
+                                        }
                                     }
                                 )
                         ) {
@@ -491,6 +532,18 @@ fun VehicleOverviewScreen(
                                     tint = if (active) accent else TextPrimary,
                                     sizeDp = 21
                                 )
+                                if (id == "windows" && ventRemainingLabel != null) {
+                                    Text(
+                                        text = ventRemainingLabel,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = S3xyCyan,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = 2.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -531,7 +584,11 @@ fun VehicleOverviewScreen(
                                             },
                                             onLongClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                isReorderMode = !isReorderMode
+                                                if (id == "windows" && !isReorderMode) {
+                                                    showVentTimerDialog = true
+                                                } else {
+                                                    isReorderMode = !isReorderMode
+                                                }
                                             }
                                         )
                                 ) {
@@ -957,4 +1014,138 @@ fun VehicleOverviewScreen(
             }
         }
     }
+
+    if (showVentTimerDialog) {
+        VentTimerSettingsDialog(
+            selectedMinutes = ventAutoCloseMinutes,
+            activeRemainingLabel = ventRemainingLabel,
+            onSelectMinutes = { mins -> onSetVentAutoCloseMinutes(mins) },
+            onVentNow = { mins ->
+                onSetVentAutoCloseMinutes(mins)
+                onVentWithTimer(mins)
+                showVentTimerDialog = false
+            },
+            onCloseWindowsNow = {
+                onCancelVentTimer()
+                onExecuteBleCommand("windows-close", emptyMap())
+                showVentTimerDialog = false
+            },
+            onDismiss = { showVentTimerDialog = false }
+        )
+    }
 }
+
+@Composable
+private fun VentTimerSettingsDialog(
+    selectedMinutes: Int,
+    activeRemainingLabel: String?,
+    onSelectMinutes: (Int) -> Unit,
+    onVentNow: (Int) -> Unit,
+    onCloseWindowsNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(
+        0 to "ხელით",
+        5 to "5 წთ",
+        10 to "10 წთ",
+        15 to "15 წთ",
+        20 to "20 წთ",
+        30 to "30 წთ",
+        60 to "1 სთ",
+        120 to "2 სთ",
+        180 to "3 სთ",
+        240 to "4 სთ"
+    )
+    var picked by androidx.compose.runtime.remember(selectedMinutes) { mutableStateOf(selectedMinutes) }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "🌬️ განიავების ტაიმერი",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                if (activeRemainingLabel != null) {
+                    Text(
+                        text = "აქტიური ტაიმერი: შუშები აიწევა $activeRemainingLabel-ში",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = S3xyCyan
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "აირჩიე დრო — განიავების შემდეგ 4-ვე შუშა ავტომატურად აიწევა უკან:",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+                options.chunked(3).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        row.forEach { (mins, label) ->
+                            val isSel = picked == mins
+                            Surface(
+                                color = if (isSel) S3xyCyan.copy(alpha = 0.22f) else SurfaceElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (isSel) S3xyCyan else HairlineBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        picked = mins
+                                        onSelectMinutes(mins)
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSel) S3xyCyan else TextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        repeat(3 - row.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.TextButton(onClick = onCloseWindowsNow) {
+                    Text("⬆️ აწევა", color = TextPrimary, fontWeight = FontWeight.Bold)
+                }
+                androidx.compose.material3.Button(
+                    onClick = { onVentNow(picked) },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = S3xyCyan)
+                ) {
+                    Text("🌬️ განიავება", color = Color(0xFF05080D), fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text("დახურვა", color = TextSecondary)
+            }
+        }
+    )
+}
+

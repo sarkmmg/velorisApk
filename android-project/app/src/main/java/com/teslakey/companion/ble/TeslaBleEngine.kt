@@ -157,6 +157,7 @@ class TeslaBleEngine(private val context: Context) {
     private var lastLinkStatus: LinkStatus = LinkStatus.DISCONNECTED
     private var confirmWatchdogJob: Job? = null
     private var headlightsTimerJob: Job? = null
+    private var ventAutoCloseJob: Job? = null
     private var remoteStartTimerJob: Job? = null
 
     private val _connectionState = MutableStateFlow(BleConnectionState.DISCONNECTED)
@@ -224,6 +225,9 @@ class TeslaBleEngine(private val context: Context) {
 
     private val _headlightsLit = MutableStateFlow(false)
     val headlightsLit: StateFlow<Boolean> = _headlightsLit.asStateFlow()
+
+    private val _ventAutoCloseDeadlineMs = MutableStateFlow<Long?>(null)
+    val ventAutoCloseDeadlineMs: StateFlow<Long?> = _ventAutoCloseDeadlineMs.asStateFlow()
 
     private val _remoteStartActive = MutableStateFlow(false)
     val remoteStartActive: StateFlow<Boolean> = _remoteStartActive.asStateFlow()
@@ -1415,7 +1419,35 @@ class TeslaBleEngine(private val context: Context) {
         return
     }
 
+    fun scheduleVentAutoClose(minutes: Int) {
+        val clamped = minutes.coerceIn(0, 240)
+        ventAutoCloseJob?.cancel()
+        if (clamped <= 0) {
+            _ventAutoCloseDeadlineMs.value = null
+            return
+        }
+        val durationMs = clamped * 60_000L
+        val deadline = System.currentTimeMillis() + durationMs
+        _ventAutoCloseDeadlineMs.value = deadline
+        diagnosticsLog.info("Window vent auto-close scheduled in $clamped min")
+        ventAutoCloseJob = scope.launch {
+            delay(durationMs)
+            _ventAutoCloseDeadlineMs.value = null
+            diagnosticsLog.info("Window vent auto-close timer expired — sending windows-close")
+            executeCommandInternal("windows-close", emptyMap(), fromProximity = false)
+        }
+    }
+
+    fun cancelVentAutoClose() {
+        ventAutoCloseJob?.cancel()
+        ventAutoCloseJob = null
+        _ventAutoCloseDeadlineMs.value = null
+    }
+
     fun executeCommand(commandId: String, args: Map<String, String> = emptyMap()) {
+        if (commandId == "windows-close") {
+            cancelVentAutoClose()
+        }
         scope.launch {
             executeCommandAwait(commandId, args)
         }
@@ -1437,6 +1469,10 @@ class TeslaBleEngine(private val context: Context) {
         _lastError.value = null
         lastUserCommandEpochMs = System.currentTimeMillis()
         confirmWatchdogJob?.cancel()
+
+        if (commandId == "windows-close") {
+            cancelVentAutoClose()
+        }
 
         if (commandId == "flash-lights") {
             headlightsTimerJob?.cancel()

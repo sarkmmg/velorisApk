@@ -393,6 +393,22 @@ class TeslaMediaServerClient(
             deletePath("${encodeSegment(userKey)}/devices/${encodeSegment(deviceId)}")
         }
 
+    suspend fun sendCarInboxLink(userKey: String, url: String, type: String): RtdbWriteResult =
+        withContext(Dispatchers.IO) {
+            val cleanKey = userKey.trim()
+            val cleanUrl = url.trim()
+            if (cleanKey.isEmpty() || cleanKey.startsWith("guest_", ignoreCase = true) || cleanUrl.isEmpty()) {
+                return@withContext RtdbWriteResult.Error("Account not linked")
+            }
+            val payload = kotlinx.serialization.json.buildJsonObject {
+                put("url", kotlinx.serialization.json.JsonPrimitive(cleanUrl))
+                put("type", kotlinx.serialization.json.JsonPrimitive(type.lowercase()))
+                put("ts", kotlinx.serialization.json.JsonPrimitive(System.currentTimeMillis()))
+                put("from", kotlinx.serialization.json.JsonPrimitive("S3XY Android APK"))
+            }.toString()
+            putJson("${encodeSegment(cleanKey)}/carInbox", payload)
+        }
+
     suspend fun uploadVehicleTelemetry(
         userKey: String,
         vin: String,

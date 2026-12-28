@@ -292,6 +292,7 @@ class MainActivity : FragmentActivity() {
             val lastUpdatedEpochMs by bleEngine.lastUpdatedEpochMs.collectAsState()
             val confirmationState by bleEngine.commandConfirmation.collectAsState()
             val headlightsLit by bleEngine.headlightsLit.collectAsState()
+            val ventAutoCloseDeadlineMs by bleEngine.ventAutoCloseDeadlineMs.collectAsState()
             val remoteStartActive by bleEngine.remoteStartActive.collectAsState()
             val lastBleError by bleEngine.lastError.collectAsState()
             val currentRssi by bleEngine.currentRssi.collectAsState()
@@ -438,6 +439,21 @@ class MainActivity : FragmentActivity() {
                     lastUpdatedEpochMs = effectiveLastUpdatedEpochMs,
                     confirmationState = confirmationState,
                     headlightsLit = headlightsLit,
+                    ventAutoCloseDeadlineMs = ventAutoCloseDeadlineMs,
+                    onSetVentAutoCloseMinutes = { mins ->
+                        bridgeConfig = prefsRepository.saveVentAutoCloseMinutes(mins)
+                    },
+                    onVentWithTimer = { mins ->
+                        bleEngine.executeCommand("windows-vent", emptyMap())
+                        if (mins > 0) {
+                            bleEngine.scheduleVentAutoClose(mins)
+                        } else {
+                            bleEngine.cancelVentAutoClose()
+                        }
+                    },
+                    onCancelVentTimer = {
+                        bleEngine.cancelVentAutoClose()
+                    },
                     remoteStartActive = remoteStartActive,
                     lastBleError = lastBleError,
                     currentRssi = currentRssi,
@@ -1134,6 +1150,25 @@ class MainActivity : FragmentActivity() {
                 ?: return
 
             val shareType = classifySmartShare(sharedText)
+            if (bridgeConfig.isLinked && !bridgeConfig.userKey.startsWith("guest_", ignoreCase = true)) {
+                lifecycleScope.launch {
+                    val res = uploader.sendLinkToCar(sharedText, shareType.name.lowercase())
+                    if (res is com.teslakey.companion.server.RtdbWriteResult.Success) {
+                        val toastMsg = when (shareType) {
+                            com.teslakey.companion.ui.screens.SmartShareType.MAP -> "📍 ნავიგაციის ლინკი გაიგზავნა მანქანაში!"
+                            com.teslakey.companion.ui.screens.SmartShareType.MUSIC -> "🎵 YT Music გაიგზავნა მანქანაში!"
+                            com.teslakey.companion.ui.screens.SmartShareType.VIDEO -> "🎬 YouTube ვიდეო გაიგზავნა მანქანაში!"
+                            com.teslakey.companion.ui.screens.SmartShareType.OTHER -> "📤 ლინკი გაიგზავნა მანქანაში!"
+                        }
+                        Toast.makeText(this@MainActivity, toastMsg, Toast.LENGTH_LONG).show()
+                        activeDestination = TeslaKeyDestination.OVERVIEW
+                    } else {
+                        Toast.makeText(this@MainActivity, "⚠️ ლინკის გაგზავნა ვერ მოხერხდა — სცადე ხელახლა", Toast.LENGTH_LONG).show()
+                    }
+                }
+                return
+            }
+
             smartShareToastMessage(shareType)?.let { msg ->
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }

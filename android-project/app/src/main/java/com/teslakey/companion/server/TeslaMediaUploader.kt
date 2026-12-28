@@ -768,6 +768,14 @@ class TeslaMediaUploader(
         }
     }
 
+    suspend fun sendLinkToCar(url: String, type: String): RtdbWriteResult {
+        val cfg = prefs.loadBridgeConfig()
+        if (!cfg.isLinked || cfg.userKey.isBlank() || cfg.userKey.startsWith("guest_", ignoreCase = true)) {
+            return RtdbWriteResult.Error("Account not linked")
+        }
+        return client.sendCarInboxLink(cfg.userKey, url, type)
+    }
+
     companion object {
         private val BACKOFF_STEPS_MS = longArrayOf(
             5_000L,

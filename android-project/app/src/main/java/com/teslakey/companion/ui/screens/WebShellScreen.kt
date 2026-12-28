@@ -572,9 +572,18 @@ internal fun classifySmartShare(sharedText: String): SmartShareType {
     val isMapHost = lower.contains("maps.google") ||
         lower.contains("google.com/maps") ||
         lower.contains("maps.app.goo.gl") ||
+        lower.contains("goo.gl/maps") ||
         lower.contains("yandex.ru/maps") ||
         lower.contains("yandex.com/maps") ||
-        lower.contains("yandex.ge/maps")
+        lower.contains("yandex.ge/maps") ||
+        lower.contains("yandex.ru/navi") ||
+        lower.contains("yandex.com/navi") ||
+        lower.contains("yandex.ge/navi") ||
+        lower.contains("yandexnavi:") ||
+        lower.contains("appmetrica.yandex.com") ||
+        lower.contains("ya.cc/") ||
+        lower.contains("waze.com") ||
+        lower.contains("2gis.")
     if (isMapHost || COORDINATES_REGEX.containsMatchIn(lower)) {
         return SmartShareType.MAP
     }

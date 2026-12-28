@@ -215,7 +215,8 @@ class SecurePrefsRepository(context: Context) {
             linkedUserKey = linkedKey,
             userKey = resolvedUserKey,
             personalTheme = normalizePersonalTheme(prefs.getString(KEY_PERSONAL_THEME, "") ?: ""),
-            globalDefaultTheme = normalizeThemeMode(prefs.getString(KEY_GLOBAL_DEFAULT_THEME, THEME_S3XY) ?: THEME_S3XY)
+            globalDefaultTheme = normalizeThemeMode(prefs.getString(KEY_GLOBAL_DEFAULT_THEME, THEME_S3XY) ?: THEME_S3XY),
+            ventAutoCloseMinutes = prefs.getInt(KEY_VENT_AUTO_CLOSE_MINUTES, 0).coerceIn(0, 240)
         )
     }
 
@@ -376,6 +377,12 @@ class SecurePrefsRepository(context: Context) {
 
     fun saveGlobalDefaultTheme(theme: String): BridgeConfig {
         prefs.edit().putString(KEY_GLOBAL_DEFAULT_THEME, normalizeThemeMode(theme)).apply()
+        return loadBridgeConfig()
+    }
+
+    fun saveVentAutoCloseMinutes(minutes: Int): BridgeConfig {
+        val clamped = minutes.coerceIn(0, 240)
+        prefs.edit().putInt(KEY_VENT_AUTO_CLOSE_MINUTES, clamped).apply()
         return loadBridgeConfig()
     }
 
@@ -656,6 +663,7 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_LINKED_USER_KEY = "s3xy_linked_user_key"
         private const val KEY_PERSONAL_THEME = "s3xy_personal_theme"
         private const val KEY_GLOBAL_DEFAULT_THEME = "s3xy_global_default_theme"
+        private const val KEY_VENT_AUTO_CLOSE_MINUTES = "s3xy_vent_auto_close_minutes"
         private const val KEY_VEHICLES_JSON = "s3xy_vehicles_garage_json"
         private const val KEY_FIREBASE_ID_TOKEN = "s3xy_firebase_id_token"
 
@@ -691,7 +699,8 @@ data class BridgeConfig(
     val linkedUserKey: String = "",
     val userKey: String = "",
     val personalTheme: String = "",
-    val globalDefaultTheme: String = SecurePrefsRepository.THEME_S3XY
+    val globalDefaultTheme: String = SecurePrefsRepository.THEME_S3XY,
+    val ventAutoCloseMinutes: Int = 0
 ) {
     val effectiveBleKey: String
         get() = vin.trim().uppercase().takeIf { it.length == 17 } ?: bleVehicleKey.trim()
