@@ -1324,7 +1324,6 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     }
-                    fleetClient.fetchWallConnector()
                     fleetClient.fetchFleetVehicles()
                     if (canUseOnlineRemote) {
                         uploader.refreshCloudVehicleStateNow()

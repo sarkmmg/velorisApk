@@ -95,7 +95,7 @@ data class TeslaFleetOAuthConfig(
     val domain: String = "",
     val redirectUri: String = "",
     val authorizeUrl: String = "https://auth.tesla.com/oauth2/v3/authorize",
-    val scopes: String = "openid offline_access user_data vehicle_device_data vehicle_location vehicle_cmds vehicle_charging_cmds energy_device_data"
+    val scopes: String = "openid offline_access user_data vehicle_device_data vehicle_location vehicle_cmds vehicle_charging_cmds"
 )
 
 data class TeslaVaultStatus(

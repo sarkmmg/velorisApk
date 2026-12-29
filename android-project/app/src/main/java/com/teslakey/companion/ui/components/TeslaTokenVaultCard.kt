@@ -569,7 +569,6 @@ fun TeslaTokenVaultCard(
                                             feedbackIsError = res.code != "asleep"
                                         }
                                     }
-                                    client.fetchWallConnector()
                                     client.fetchFleetVehicles()
                                 } finally {
                                     busy = false
@@ -669,7 +668,6 @@ fun TeslaTokenVaultCard(
                 }
 
                 val fleetVehicles by com.teslakey.companion.server.TeslaFleetTelemetryCache.vehicles.collectAsState()
-                val wallConnector by com.teslakey.companion.server.TeslaFleetTelemetryCache.wallConnector.collectAsState()
 
                 if (fleetVehicles.size > 1) {
                     Surface(
@@ -711,47 +709,6 @@ fun TeslaTokenVaultCard(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-
-                wallConnector?.let { wc ->
-                    Surface(
-                        color = EmeraldNominal.copy(alpha = 0.09f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "🏠 ${wc.name}",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary
-                                )
-                                Text(
-                                    text = wc.state.ifBlank { "მზადაა" },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = EmeraldNominal
-                                )
-                            }
-                            val pwr = wc.powerKw?.let { "${it} kW" } ?: "0.0 kW"
-                            val day = wc.dayKwh?.let { "დღეს ${it} kWh" } ?: ""
-                            val mon = wc.monthKwh?.let { "თვე ${it} kWh" } ?: ""
-                            val line = listOf(pwr, day, mon).filter { it.isNotBlank() }.joinToString(" · ")
-                            Text(
-                                text = line,
-                                fontSize = 11.sp,
-                                color = TextSecondary
-                            )
                         }
                     }
                 }
