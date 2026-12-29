@@ -76,7 +76,9 @@ private val VAULT_REGIONS = listOf("eu" to "EU", "na" to "NA", "ap" to "AP")
 @Composable
 fun TeslaTokenVaultCard(
     vin: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    authRefreshKey: Any = Unit,
+    onSignInWithGoogle: (() -> Unit)? = null
 ) {
     val client = remember { TeslaTokenVaultClient() }
     val scope = rememberCoroutineScope()
@@ -88,6 +90,7 @@ fun TeslaTokenVaultCard(
     var busy by remember { mutableStateOf(false) }
     var feedbackText by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
+    var needsGoogleAuth by remember { mutableStateOf(false) }
     var liveSummary by remember { mutableStateOf<TeslaVaultTelemetrySummary?>(null) }
 
     val errAuthRequired = stringResource(R.string.tesla_vault_err_auth)
@@ -108,15 +111,18 @@ fun TeslaTokenVaultCard(
         else -> errGeneric
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(authRefreshKey) {
         when (val res = client.getStatus()) {
             is TeslaVaultStatusResult.Success -> {
                 status = res.status
                 selectedProvider = res.status.provider
                 selectedRegion = res.status.region
+                needsGoogleAuth = false
+                if (feedbackText == errAuthRequired) feedbackText = null
             }
             is TeslaVaultStatusResult.Error -> {
-                if (res.code == "auth_required") {
+                if (res.code == "auth_required" || res.code == "unauthorized") {
+                    needsGoogleAuth = true
                     feedbackText = errAuthRequired
                     feedbackIsError = true
                 }
@@ -462,23 +468,44 @@ fun TeslaTokenVaultCard(
                     border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = if (feedbackIsError) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = feedbackText.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            lineHeight = 16.sp
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (feedbackIsError) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = feedbackText.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        if (needsGoogleAuth && onSignInWithGoogle != null) {
+                            OutlinedButton(
+                                onClick = onSignInWithGoogle,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(38.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tesla_vault_google_reauth_button),
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -336,7 +336,11 @@ fun SettingsScreen(
         // ============================================================
         SettingsSectionHeader(stringResource(R.string.settings_section_account))
 
-        TeslaTokenVaultCard(vin = config.vin)
+        TeslaTokenVaultCard(
+            vin = config.vin,
+            authRefreshKey = "${config.googleAccountEmail}:${config.userKey}:$isSigningInGoogle",
+            onSignInWithGoogle = onSignInWithGoogle
+        )
 
         Surface(
             color = SurfaceCard,

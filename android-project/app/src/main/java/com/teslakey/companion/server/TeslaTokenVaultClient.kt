@@ -95,25 +95,46 @@ class TeslaTokenVaultClient(
         )
     }
 
-    suspend fun getStatus(): TeslaVaultStatusResult = withContext(Dispatchers.IO) {
-        val idToken = getFirebaseIdToken(false) ?: return@withContext TeslaVaultStatusResult.Error("auth_required")
-        val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/api/me/tesla-token")
-            .header("Authorization", "Bearer $idToken")
-            .header("Cache-Control", "no-store")
-            .get()
-            .build()
-        runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                val obj = parseObj(resp.body?.string())
-                if (resp.isSuccessful && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    TeslaVaultStatusResult.Success(parseStatus(obj))
-                } else {
-                    val code = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
-                    TeslaVaultStatusResult.Error(code)
+    private fun executeAuthed(buildReq: (idToken: String) -> Request): Pair<Int, JsonObject?>? {
+        val firstToken = getFirebaseIdToken(false) ?: return null
+        val first = runCatching {
+            httpClient.newCall(buildReq(firstToken)).execute().use { resp ->
+                resp.code to parseObj(resp.body?.string())
+            }
+        }.getOrNull() ?: return 0 to null
+        if (first.first == 401) {
+            val errCode = first.second?.get("error")?.jsonPrimitive?.contentOrNull
+            if (errCode == "unauthorized" || errCode.isNullOrBlank()) {
+                val refreshed = getFirebaseIdToken(true)
+                if (!refreshed.isNullOrBlank() && refreshed != firstToken) {
+                    return runCatching {
+                        httpClient.newCall(buildReq(refreshed)).execute().use { resp ->
+                            resp.code to parseObj(resp.body?.string())
+                        }
+                    }.getOrElse { 0 to null }
                 }
             }
-        }.getOrElse { TeslaVaultStatusResult.Error("network") }
+        }
+        return first
+    }
+
+    suspend fun getStatus(): TeslaVaultStatusResult = withContext(Dispatchers.IO) {
+        val result = executeAuthed { idToken ->
+            Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/me/tesla-token")
+                .header("Authorization", "Bearer $idToken")
+                .header("Cache-Control", "no-store")
+                .get()
+                .build()
+        } ?: return@withContext TeslaVaultStatusResult.Error("auth_required")
+        val (code, obj) = result
+        if (code == 0) return@withContext TeslaVaultStatusResult.Error("network")
+        if (code in 200..299 && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            TeslaVaultStatusResult.Success(parseStatus(obj))
+        } else {
+            val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_$code"
+            TeslaVaultStatusResult.Error(err)
+        }
     }
 
     suspend fun saveToken(
@@ -122,7 +143,6 @@ class TeslaTokenVaultClient(
         region: String,
         vin: String
     ): TeslaVaultStatusResult = withContext(Dispatchers.IO) {
-        val idToken = getFirebaseIdToken(false) ?: return@withContext TeslaVaultStatusResult.Error("auth_required")
         val trimmed = rawToken.trim()
         if (trimmed.length < 16) return@withContext TeslaVaultStatusResult.Error("bad_token")
         val payload = buildJsonObject {
@@ -132,77 +152,72 @@ class TeslaTokenVaultClient(
             if (vin.isNotBlank()) put("vin", vin.trim().uppercase())
             put("verify", true)
         }.toString()
-        val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/api/me/tesla-token")
-            .header("Authorization", "Bearer $idToken")
-            .header("Cache-Control", "no-store")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
-        runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                val obj = parseObj(resp.body?.string())
-                if (resp.isSuccessful && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    TeslaVaultStatusResult.Success(parseStatus(obj))
-                } else {
-                    val code = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
-                    TeslaVaultStatusResult.Error(code)
-                }
-            }
-        }.getOrElse { TeslaVaultStatusResult.Error("network") }
+        val result = executeAuthed { idToken ->
+            Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/me/tesla-token")
+                .header("Authorization", "Bearer $idToken")
+                .header("Cache-Control", "no-store")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+        } ?: return@withContext TeslaVaultStatusResult.Error("auth_required")
+        val (code, obj) = result
+        if (code == 0) return@withContext TeslaVaultStatusResult.Error("network")
+        if (code in 200..299 && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            TeslaVaultStatusResult.Success(parseStatus(obj))
+        } else {
+            val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_$code"
+            TeslaVaultStatusResult.Error(err)
+        }
     }
 
     suspend fun deleteToken(): TeslaVaultStatusResult = withContext(Dispatchers.IO) {
-        val idToken = getFirebaseIdToken(false) ?: return@withContext TeslaVaultStatusResult.Error("auth_required")
-        val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/api/me/tesla-token")
-            .header("Authorization", "Bearer $idToken")
-            .header("Cache-Control", "no-store")
-            .delete()
-            .build()
-        runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                val obj = parseObj(resp.body?.string())
-                if (resp.isSuccessful && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    TeslaVaultStatusResult.Success(parseStatus(obj))
-                } else {
-                    val code = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
-                    TeslaVaultStatusResult.Error(code)
-                }
-            }
-        }.getOrElse { TeslaVaultStatusResult.Error("network") }
+        val result = executeAuthed { idToken ->
+            Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/me/tesla-token")
+                .header("Authorization", "Bearer $idToken")
+                .header("Cache-Control", "no-store")
+                .delete()
+                .build()
+        } ?: return@withContext TeslaVaultStatusResult.Error("auth_required")
+        val (code, obj) = result
+        if (code == 0) return@withContext TeslaVaultStatusResult.Error("network")
+        if (code in 200..299 && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            TeslaVaultStatusResult.Success(parseStatus(obj))
+        } else {
+            val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_$code"
+            TeslaVaultStatusResult.Error(err)
+        }
     }
 
     suspend fun fetchLiveTelemetry(): TeslaVaultTelemetryResult = withContext(Dispatchers.IO) {
-        val idToken = getFirebaseIdToken(false) ?: return@withContext TeslaVaultTelemetryResult.Error("auth_required")
-        val req = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/api/me/tesla-token/data")
-            .header("Authorization", "Bearer $idToken")
-            .header("Cache-Control", "no-store")
-            .get()
-            .build()
-        runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                val obj = parseObj(resp.body?.string())
-                if (resp.isSuccessful && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    val data = obj["data"]?.jsonObject
-                    val rangeMi = data?.get("range_mi")?.jsonPrimitive?.doubleOrNull
-                    val chargingObj = runCatching { data?.get("charging")?.jsonObject }.getOrNull()
-                    val summary = TeslaVaultTelemetrySummary(
-                        vin = obj["vin"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        provider = obj["provider"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        batteryPct = data?.get("battery_level")?.jsonPrimitive?.doubleOrNull?.toInt(),
-                        rangeKm = rangeMi?.let { kotlin.math.round(it * 1.609344).toInt() },
-                        insideTempC = data?.get("inside_temp")?.jsonPrimitive?.doubleOrNull,
-                        outsideTempC = data?.get("outside_temp")?.jsonPrimitive?.doubleOrNull,
-                        locked = data?.get("locked")?.jsonPrimitive?.booleanOrNull,
-                        chargingState = chargingObj?.get("state")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    )
-                    TeslaVaultTelemetryResult.Success(summary)
-                } else {
-                    val code = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${resp.code}"
-                    TeslaVaultTelemetryResult.Error(code)
-                }
-            }
-        }.getOrElse { TeslaVaultTelemetryResult.Error("network") }
+        val result = executeAuthed { idToken ->
+            Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/me/tesla-token/data")
+                .header("Authorization", "Bearer $idToken")
+                .header("Cache-Control", "no-store")
+                .get()
+                .build()
+        } ?: return@withContext TeslaVaultTelemetryResult.Error("auth_required")
+        val (code, obj) = result
+        if (code == 0) return@withContext TeslaVaultTelemetryResult.Error("network")
+        if (code in 200..299 && obj != null && obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            val data = obj["data"]?.jsonObject
+            val rangeMi = data?.get("range_mi")?.jsonPrimitive?.doubleOrNull
+            val chargingObj = runCatching { data?.get("charging")?.jsonObject }.getOrNull()
+            val summary = TeslaVaultTelemetrySummary(
+                vin = obj["vin"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                provider = obj["provider"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                batteryPct = data?.get("battery_level")?.jsonPrimitive?.doubleOrNull?.toInt(),
+                rangeKm = rangeMi?.let { kotlin.math.round(it * 1.609344).toInt() },
+                insideTempC = data?.get("inside_temp")?.jsonPrimitive?.doubleOrNull,
+                outsideTempC = data?.get("outside_temp")?.jsonPrimitive?.doubleOrNull,
+                locked = data?.get("locked")?.jsonPrimitive?.booleanOrNull,
+                chargingState = chargingObj?.get("state")?.jsonPrimitive?.contentOrNull.orEmpty()
+            )
+            TeslaVaultTelemetryResult.Success(summary)
+        } else {
+            val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_$code"
+            TeslaVaultTelemetryResult.Error(err)
+        }
     }
 }
