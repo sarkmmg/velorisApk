@@ -212,29 +212,78 @@ fun TeslaHeroVehicleCard(
                     }
 
                     val healthPct = telemetry?.batteryHealth?.healthPct
-                    if (healthPct != null) {
-                        Surface(
-                            onClick = {
-                                FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_VEH_HEALTH)
-                                if (vinInfo != null) showVinDetailsDialog = true
-                            },
-                            color = EmeraldNominal.copy(alpha = 0.13f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f))
+                    val activeAlerts = telemetry?.vehicleAlerts.orEmpty()
+                    val showAlertsBlueDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_ALERTS)
+                    if (healthPct != null || activeAlerts.isNotEmpty() || telemetry != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "💚 სიცოცხლე ~$healthPct%",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = EmeraldNominal,
-                                    maxLines = 1
-                                )
-                                TeslaBlueDot(visible = showHealthBlueDot, size = 6.dp)
+                            if (healthPct != null) {
+                                Surface(
+                                    onClick = {
+                                        FeatureHighlightStore.markSeen(
+                                            FeatureHighlightStore.FEATURE_VEH_HEALTH,
+                                            FeatureHighlightStore.FEATURE_ALERTS
+                                        )
+                                        if (vinInfo != null) showVinDetailsDialog = true
+                                    },
+                                    color = EmeraldNominal.copy(alpha = 0.13f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "💚 ~$healthPct%",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EmeraldNominal,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        TeslaBlueDot(visible = showHealthBlueDot, size = 5.dp)
+                                    }
+                                }
+                            }
+                            if (activeAlerts.isNotEmpty() || showAlertsBlueDot) {
+                                val hasCrit = activeAlerts.any { it.severity == "critical" }
+                                val alertTint = when {
+                                    hasCrit -> TeslaCrimson
+                                    activeAlerts.isNotEmpty() -> AmberWarning
+                                    else -> S3xyCyan
+                                }
+                                Surface(
+                                    onClick = {
+                                        FeatureHighlightStore.markSeen(
+                                            FeatureHighlightStore.FEATURE_VEH_HEALTH,
+                                            FeatureHighlightStore.FEATURE_ALERTS
+                                        )
+                                        if (vinInfo != null) showVinDetailsDialog = true
+                                    },
+                                    color = alertTint.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, alertTint.copy(alpha = 0.40f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = if (activeAlerts.isNotEmpty()) "⚠️ ${activeAlerts.size}" else "⚠️ 0",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = alertTint,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        TeslaBlueDot(visible = showAlertsBlueDot, size = 5.dp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -288,7 +337,10 @@ fun TeslaHeroVehicleCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = vinInfo != null) {
-                            FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_VEH_HEALTH)
+                            FeatureHighlightStore.markSeen(
+                                FeatureHighlightStore.FEATURE_VEH_HEALTH,
+                                FeatureHighlightStore.FEATURE_ALERTS
+                            )
                             showVinDetailsDialog = true
                         }
                         .padding(horizontal = 4.dp, vertical = 2.dp)

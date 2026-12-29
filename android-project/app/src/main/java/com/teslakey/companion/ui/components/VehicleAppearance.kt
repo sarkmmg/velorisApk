@@ -692,6 +692,168 @@ private fun VehicleVinSpecsRows(
                 VinSpecRow(label = k, value = v)
             }
         }
+
+        if (telemetry != null) {
+            HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
+            VehicleAlertsSection(alerts = telemetry.vehicleAlerts.orEmpty())
+        }
+    }
+}
+
+data class DecodedTeslaAlert(
+    val title: String,
+    val detail: String,
+    val icon: String,
+    val severity: String
+)
+
+fun decodeTeslaAlertKa(code: String, rawSeverity: String = "info"): DecodedTeslaAlert {
+    val c = code.trim()
+    val u = c.uppercase()
+    val sev = when {
+        rawSeverity == "critical" || "_F" in u || "_A" in u || "HARD" in u || "FAULT" in u -> "critical"
+        rawSeverity == "warning" || "_W" in u || "SOFT" in u || "WARN" in u -> "warning"
+        else -> "info"
+    }
+    return when {
+        u == "TPMS_FL_HARD" -> DecodedTeslaAlert("წინა მარცხენა საბურავი", "კრიტიკულად დაბალი წნევა ან სენსორის გაუმართაობა", "🛞", "critical")
+        u == "TPMS_FR_HARD" -> DecodedTeslaAlert("წინა მარჯვენა საბურავი", "კრიტიკულად დაბალი წნევა ან სენსორის გაუმართაობა", "🛞", "critical")
+        u == "TPMS_RL_HARD" -> DecodedTeslaAlert("უკანა მარცხენა საბურავი", "კრიტიკულად დაბალი წნევა ან სენსორის გაუმართაობა", "🛞", "critical")
+        u == "TPMS_RR_HARD" -> DecodedTeslaAlert("უკანა მარჯვენა საბურავი", "კრიტიკულად დაბალი წნევა ან სენსორის გაუმართაობა", "🛞", "critical")
+        u == "TPMS_FL_SOFT" -> DecodedTeslaAlert("წინა მარცხენა საბურავი", "წნევა შემცირებულია — გადაამოწმე დაბერვა", "🛞", "warning")
+        u == "TPMS_FR_SOFT" -> DecodedTeslaAlert("წინა მარჯვენა საბურავი", "წნევა შემცირებულია — გადაამოწმე დაბერვა", "🛞", "warning")
+        u == "TPMS_RL_SOFT" -> DecodedTeslaAlert("უკანა მარცხენა საბურავი", "წნევა შემცირებულია — გადაამოწმე დაბერვა", "🛞", "warning")
+        u == "TPMS_RR_SOFT" -> DecodedTeslaAlert("უკანა მარჯვენა საბურავი", "წნევა შემცირებულია — გადაამოწმე დაბერვა", "🛞", "warning")
+        u == "SERVICE_MODE_ACTIVE" -> DecodedTeslaAlert("სერვისის რეჟიმი ჩართულია", "ავტომობილი იმყოფება Tesla Service რეჟიმში", "🔧", "warning")
+        u == "CP_LATCH_FAULT" -> DecodedTeslaAlert("დამტენის პორტის საკეტი", "დატენვის პორტის ფიქსატორის გაფრთხილება", "🔌", "warning")
+        u.startsWith("TPMS_") -> DecodedTeslaAlert("საბურავის სენსორი (TPMS)", "საბურავის წნევის სენსორის გაფრთხილება ან კავშირის დაკარგვა", "🛞", sev)
+        u.startsWith("BMS_") -> DecodedTeslaAlert("ბატარეის სისტემა (BMS)", "მაღალი ვოლტაჟის ბატარეის მართვის გაფრთხილება", "🔋", sev)
+        u.startsWith("DI_") -> DecodedTeslaAlert("ძრავი / ინვერტორი", "ამძრავი სისტემის ან ინვერტორის შეტყობინება", "⚙️", sev)
+        u.startsWith("APP_") || u.startsWith("DAS_") -> DecodedTeslaAlert("Autopilot / კამერები", "ავტოპილოტის, რადარის ან კამერის დროებითი შეზღუდვა", "🤖", sev)
+        u.startsWith("CP_") || u.startsWith("CC_") || u.startsWith("PCS_") -> DecodedTeslaAlert("დატენვის სისტემა", "დამტენის პორტის, კაბელის ან კვების ბლოკის გაფრთხილება", "⚡", sev)
+        u.startsWith("VCFRONT_") -> DecodedTeslaAlert("წინა კონტროლერი / 12V", "დაბალი ვოლტაჟის აკუმულატორი, გაგრილება ან წინა სისტემა", "🔌", sev)
+        u.startsWith("VCLEFT_") || u.startsWith("VCRIGHT_") -> DecodedTeslaAlert("კარები / ფანჯრები / სალონი", "გვერდითი კონტროლერის შეტყობინება", "🚪", sev)
+        u.startsWith("VCSEC_") -> DecodedTeslaAlert("უსაფრთხოება / გასაღები", "Bluetooth გასაღების ან საკეტის კონტროლერის შეტყობინება", "🔑", sev)
+        u.startsWith("THC_") || u.startsWith("HVAC_") -> DecodedTeslaAlert("კლიმატი / გაგრილება", "თერმული სისტემის ან Heat Pump-ის შეტყობინება", "❄️", sev)
+        u.startsWith("ESP_") || u.startsWith("IBST_") || u.startsWith("EPAS_") -> DecodedTeslaAlert("მუხრუჭი / სტაბილიზაცია", "სამუხრუჭე, ABS ან საჭის გამაძლიერებლის შეტყობინება", "🛑", sev)
+        u.startsWith("RCM_") -> DecodedTeslaAlert("უსაფრთხოების ბალიშები", "SRS / Airbag სისტემის შეტყობინება", "🛡️", sev)
+        u.startsWith("GTW_") || u.startsWith("UI_") || u.startsWith("MCU_") -> DecodedTeslaAlert("კომპიუტერი / კავშირი", "ცენტრალური ეკრანის ან ქსელის შეტყობინება", "🖥️", sev)
+        else -> DecodedTeslaAlert("მანქანის შეტყობინება", "Tesla-ს სისტემური გაფრთხილება", "⚠️", sev)
+    }
+}
+
+@Composable
+fun VehicleAlertsSection(
+    alerts: List<com.teslakey.companion.telemetry.VehicleAlertRecord>,
+    modifier: Modifier = Modifier
+) {
+    val showAlertsDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_ALERTS)
+    val fmt = java.text.SimpleDateFormat("dd.MM · HH:mm", java.util.Locale.getDefault())
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "⚠️ მანქანის შეცდომები (Alerts)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (alerts.isNotEmpty()) AmberWarning else EmeraldNominal
+                )
+                TeslaBlueDot(visible = showAlertsDot, size = 6.dp)
+            }
+            Text(
+                text = if (alerts.isEmpty()) "0" else "${alerts.size}",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = if (alerts.isNotEmpty()) AmberWarning else EmeraldNominal
+            )
+        }
+
+        if (alerts.isEmpty()) {
+            Surface(
+                color = EmeraldNominal.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "✅ აქტიური შეცდომები არ ფიქსირდება",
+                    fontSize = 11.sp,
+                    color = EmeraldNominal,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        } else {
+            alerts.take(8).forEach { alert ->
+                val dec = decodeTeslaAlertKa(alert.code, alert.severity)
+                val accent = when (dec.severity) {
+                    "critical" -> TeslaCrimson
+                    "warning" -> AmberWarning
+                    else -> S3xyCyan
+                }
+                Surface(
+                    color = accent.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${dec.icon} ${dec.title}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            alert.time?.takeIf { it > 0L }?.let { ts ->
+                                Text(
+                                    text = fmt.format(java.util.Date(ts)),
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextSecondary,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = dec.detail,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = alert.code,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -113,6 +113,14 @@ data class WallConnectorSummary(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Serializable
+data class VehicleAlertRecord(
+    val code: String,
+    val time: Long? = null,
+    val severity: String = "info",
+    val source: String = "fleet"
+)
+
 /**
  * Vehicle telemetry snapshot read offline from the car over BLE GATT or Tesla Fleet API
  * and uploaded to the paired S3XY Drive RTDB (km / bar / Celsius; null for unknown fields).
@@ -155,5 +163,6 @@ data class VehicleTelemetryPayload(
     val config: VehicleConfigState? = null,
     val route: ActiveRouteState? = null,
     val wallConnector: WallConnectorSummary? = null,
+    val vehicleAlerts: List<VehicleAlertRecord>? = null,
     val updatedAt: Long? = null
 )

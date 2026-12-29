@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.telemetry.TelemetryMapper
+import com.teslakey.companion.telemetry.VehicleAlertRecord
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.telemetry.WallConnectorSummary
 import kotlinx.coroutines.Dispatchers
@@ -362,7 +363,17 @@ class TeslaTokenVaultClient(
                     prefs.saveTeslaApiToken(rawToken, provider, finalRegion, res.vin.ifBlank { savedVin })
                 }
                 val finalVin = res.vin.ifBlank { savedVin }
-                val payload = TelemetryMapper.mapToVehiclePayload(res.rawJson).copy(vin = finalVin.ifBlank { null })
+                val basePayload = TelemetryMapper.mapToVehiclePayload(res.rawJson).copy(vin = finalVin.ifBlank { null })
+                val mergedAlerts = buildList {
+                    val seenCodes = LinkedHashSet<String>()
+                    (basePayload.vehicleAlerts.orEmpty() + res.recentAlerts).forEach { a ->
+                        val norm = a.code.trim()
+                        if (norm.isNotBlank() && seenCodes.add(norm.uppercase())) {
+                            add(a.copy(code = norm))
+                        }
+                    }
+                }.sortedByDescending { it.time ?: 0L }.take(15).takeIf { it.isNotEmpty() }
+                val payload = basePayload.copy(vehicleAlerts = mergedAlerts)
                 TeslaFleetTelemetryCache.updateTelemetry(payload)
                 val synced = pushTelemetryToSiteIfLinked(res.rawJson, finalVin, payload)
                 TeslaVaultTelemetryResult.Success(
@@ -684,7 +695,8 @@ class TeslaTokenVaultClient(
             val rawJson: String,
             val resolvedProvider: String = "",
             val rotatedRefreshToken: String? = null,
-            val resolvedRegion: String = ""
+            val resolvedRegion: String = "",
+            val recentAlerts: List<VehicleAlertRecord> = emptyList()
         ) : RawFetchResult()
 
         data class Asleep(
@@ -844,7 +856,68 @@ class TeslaTokenVaultClient(
         if (dCode !in 200..299) {
             return RawFetchResult.Err("upstream", "${base.removePrefix("https://")} HTTP $dCode")
         }
-        return RawFetchResult.Ok(resolvedVin, dBody)
+        val alerts = if (base.contains("fleet-api", ignoreCase = true)) {
+            fetchRecentAlertsCached(base, bearerToken, targetId)
+        } else {
+            emptyList()
+        }
+        return RawFetchResult.Ok(resolvedVin, dBody, recentAlerts = alerts)
+    }
+
+    private fun fetchRecentAlertsCached(
+        base: String,
+        bearerToken: String,
+        targetId: String
+    ): List<VehicleAlertRecord> {
+        val cacheKey = targetId.uppercase()
+        val now = System.currentTimeMillis()
+        synchronized(recentAlertsCache) {
+            val cached = recentAlertsCache[cacheKey]
+            if (cached != null && (now - cached.first) < RECENT_ALERTS_TTL_MS) {
+                return cached.second
+            }
+        }
+        val req = Request.Builder()
+            .url("$base/api/1/vehicles/$targetId/recent_alerts")
+            .header("Authorization", "Bearer $bearerToken")
+            .header("Accept", "application/json")
+            .header("User-Agent", TESLA_USER_AGENT)
+            .header("X-Tesla-User-Agent", TESLA_USER_AGENT)
+            .get()
+            .build()
+        val parsed = runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val root = parseObj(resp.body?.string()) ?: return@use emptyList()
+                val respEl = root["response"]
+                val arr = runCatching { respEl?.jsonArray }.getOrNull()
+                    ?: runCatching { respEl?.jsonObject?.get("alerts")?.jsonArray }.getOrNull()
+                    ?: return@use emptyList()
+                arr.mapNotNull { el ->
+                    val obj = runCatching { el.jsonObject }.getOrNull()
+                    val code = obj?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?: obj?.get("code")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?: runCatching { el.jsonPrimitive.contentOrNull?.trim() }.getOrNull()
+                        ?: return@mapNotNull null
+                    if (code.isBlank()) return@mapNotNull null
+                    val rawTime = obj?.get("time")?.jsonPrimitive?.longOrNull
+                        ?: obj?.get("timestamp")?.jsonPrimitive?.longOrNull
+                        ?: obj?.get("started_at")?.jsonPrimitive?.longOrNull
+                    val epochMs = rawTime?.let { if (it in 1L..9_999_999_999L) it * 1000L else it }
+                    val lower = code.lowercase()
+                    val sev = when {
+                        "_f" in lower || "_a" in lower || "hard" in lower || "fault" in lower -> "critical"
+                        "_w" in lower || "warn" in lower || "soft" in lower -> "warning"
+                        else -> "info"
+                    }
+                    VehicleAlertRecord(code = code, time = epochMs, severity = sev, source = "fleet")
+                }.take(15)
+            }
+        }.getOrDefault(emptyList())
+        synchronized(recentAlertsCache) {
+            recentAlertsCache[cacheKey] = now to parsed
+        }
+        return parsed
     }
 
     private fun fetchFromTessie(bearerToken: String, vin: String): RawFetchResult {
@@ -1052,6 +1125,9 @@ class TeslaTokenVaultClient(
             "ap" to "https://fleet-api.prd.ap.vn.cloud.tesla.com"
         )
 
+        private const val RECENT_ALERTS_TTL_MS = 180_000L
+        private val recentAlertsCache = mutableMapOf<String, Pair<Long, List<VehicleAlertRecord>>>()
+
         private val accessCacheLock = Any()
         private var cachedRefreshHash: Int = 0
         private var cachedAccessToken: String? = null
@@ -1062,6 +1138,9 @@ class TeslaTokenVaultClient(
                 cachedRefreshHash = 0
                 cachedAccessToken = null
                 cachedAccessExpMs = 0L
+            }
+            synchronized(recentAlertsCache) {
+                recentAlertsCache.clear()
             }
         }
     }

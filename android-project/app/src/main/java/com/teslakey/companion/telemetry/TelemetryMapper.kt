@@ -247,14 +247,41 @@ object TelemetryMapper {
         val cleanSoftware = vehicleState.str("car_version")?.substringBefore(" ")?.trim()?.takeIf { it.isNotEmpty() }
         val swObj = vehicleState?.get("software_update").asJsonObjectOrNull()
         val softwareUpdate = swObj?.let {
-            val ver = it.str("version")
-            val st = it.str("status")
+            val ver = it.str("version")?.trim()?.takeIf { v -> v.isNotEmpty() }
+            val st = it.str("status")?.trim()?.lowercase().orEmpty()
             val dl = it.int("download_perc")
             val ins = it.int("install_perc")
-            if (ver != null || (dl != null && dl > 0) || (ins != null && ins > 0)) {
-                SoftwareUpdateState(version = ver, status = st, downloadPct = dl, installPct = ins)
+            val activeStatus = st in setOf("available", "downloading", "downloading_wifi_wait", "scheduled", "installing")
+            val isNewVer = ver != null && ver != cleanSoftware
+            if (isNewVer || activeStatus) {
+                SoftwareUpdateState(version = ver, status = st.ifBlank { null }, downloadPct = dl, installPct = ins)
             } else null
         }
+
+        val liveDerivedAlerts = buildList {
+            val wheelPairs = listOf(
+                Triple("fl", "TPMS_FL", "tpms_hard_warning_fl" to "tpms_soft_warning_fl"),
+                Triple("fr", "TPMS_FR", "tpms_hard_warning_fr" to "tpms_soft_warning_fr"),
+                Triple("rl", "TPMS_RL", "tpms_hard_warning_rl" to "tpms_soft_warning_rl"),
+                Triple("rr", "TPMS_RR", "tpms_hard_warning_rr" to "tpms_soft_warning_rr")
+            )
+            wheelPairs.forEach { (_, codePrefix, keys) ->
+                val hard = vehicleState.bool(keys.first) == true
+                val soft = vehicleState.bool(keys.second) == true
+                if (hard) {
+                    add(VehicleAlertRecord(code = "${codePrefix}_HARD", time = nowEpochMs, severity = "critical", source = "tpms"))
+                } else if (soft) {
+                    add(VehicleAlertRecord(code = "${codePrefix}_SOFT", time = nowEpochMs, severity = "warning", source = "tpms"))
+                }
+            }
+            if (vehicleState.bool("service_mode") == true) {
+                add(VehicleAlertRecord(code = "SERVICE_MODE_ACTIVE", time = nowEpochMs, severity = "warning", source = "fleet"))
+            }
+            val latch = chargeState.str("charge_port_latch")
+            if (latch != null && (latch.equals("Blocking", ignoreCase = true) || latch.equals("Fault", ignoreCase = true))) {
+                add(VehicleAlertRecord(code = "CP_LATCH_FAULT", time = nowEpochMs, severity = "warning", source = "fleet"))
+            }
+        }.takeIf { it.isNotEmpty() }
 
         val wFl = vehicleState.int("fd_window")?.let { it != 0 }
         val wFr = vehicleState.int("fp_window")?.let { it != 0 }
@@ -357,6 +384,7 @@ object TelemetryMapper {
             modes = modes,
             config = config,
             route = route,
+            vehicleAlerts = liveDerivedAlerts,
             updatedAt = nowEpochMs
         )
     }

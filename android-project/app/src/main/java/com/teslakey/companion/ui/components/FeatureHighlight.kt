@@ -39,6 +39,7 @@ object FeatureHighlightStore {
     const val FEATURE_FLEET_OAUTH = "v2_fleet_oauth"
     const val FEATURE_CHANGELOG = "v2_changelog"
     const val FEATURE_TELEMETRY_DECK = "v2_telemetry_deck"
+    const val FEATURE_ALERTS = "v3_veh_alerts"
 
     private var prefs: SharedPreferences? = null
     private val _seenIds = MutableStateFlow<Set<String>>(emptySet())

@@ -1073,7 +1073,10 @@ fun TeslaKeyApp(
                                             Triple(TeslaKeyDestination.LOCATION_CHARGERS, Icons.Rounded.LocationOn, stringResource(R.string.nav_location_chargers)),
                                             Triple(TeslaKeyDestination.SETTINGS, Icons.Rounded.Settings, stringResource(R.string.nav_settings))
                                         )
-                                        val showOverviewDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_VEH_HEALTH)
+                                        val showOverviewDot = rememberFeatureUnseen(
+                                            FeatureHighlightStore.FEATURE_VEH_HEALTH,
+                                            FeatureHighlightStore.FEATURE_ALERTS
+                                        )
                                         val showSettingsDot = rememberFeatureUnseen(
                                             FeatureHighlightStore.FEATURE_FLEET_OAUTH,
                                             FeatureHighlightStore.FEATURE_CHANGELOG
