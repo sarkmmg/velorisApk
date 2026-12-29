@@ -103,11 +103,17 @@ fun TeslaTokenVaultCard(
     val msgDeleted = stringResource(R.string.tesla_vault_deleted_ok)
     val msgSynced = stringResource(R.string.tesla_vault_synced_site)
 
-    fun mapError(code: String): String = when (code) {
-        "bad_token" -> errBadToken
-        "no_vehicle" -> errNoVehicle
-        "asleep" -> errAsleep
-        else -> errGeneric
+    val errOwnerBlocked = stringResource(R.string.tesla_vault_err_owner_blocked)
+
+    fun mapError(code: String, detail: String = ""): String {
+        val base = when (code) {
+            "owner_api_blocked" -> errOwnerBlocked
+            "bad_token" -> errBadToken
+            "no_vehicle" -> errNoVehicle
+            "asleep" -> errAsleep
+            else -> errGeneric
+        }
+        return if (detail.isNotBlank()) "$base\n($detail)" else base
     }
 
     LaunchedEffect(authRefreshKey) {
@@ -336,7 +342,7 @@ fun TeslaTokenVaultCard(
                                     }
                                 }
                                 is TeslaVaultStatusResult.Error -> {
-                                    feedbackText = mapError(res.code)
+                                    feedbackText = mapError(res.code, res.detail)
                                     feedbackIsError = true
                                 }
                             }
@@ -387,7 +393,7 @@ fun TeslaTokenVaultCard(
                                             feedbackText = null
                                         }
                                         is TeslaVaultTelemetryResult.Error -> {
-                                            feedbackText = mapError(res.code)
+                                            feedbackText = mapError(res.code, res.detail)
                                             feedbackIsError = res.code != "asleep"
                                         }
                                     }
@@ -428,7 +434,7 @@ fun TeslaTokenVaultCard(
                                             feedbackIsError = false
                                         }
                                         is TeslaVaultStatusResult.Error -> {
-                                            feedbackText = mapError(res.code)
+                                            feedbackText = mapError(res.code, res.detail)
                                             feedbackIsError = true
                                         }
                                     }

@@ -546,5 +546,6 @@
     <string name="tesla_vault_err_no_vehicle">No vehicle found for this token.</string>
     <string name="tesla_vault_err_asleep">Vehicle is asleep — token saved; data will update once awake.</string>
     <string name="tesla_vault_err_generic">Could not reach Tesla API. Check network or region (EU/NA).</string>
+    <string name="tesla_vault_err_owner_blocked">Tesla blocked legacy Owner API (HTTP 403). Try Tesla Access Token, Teslemetry, or Tessie.</string>
     <string name="tesla_vault_google_reauth_button">Confirm Google Session</string>
 </resources>

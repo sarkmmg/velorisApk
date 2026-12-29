@@ -546,5 +546,6 @@
     <string name="tesla_vault_err_no_vehicle">ამ ტოკენზე მანქანა ვერ მოიძებნა.</string>
     <string name="tesla_vault_err_asleep">მანქანა ძილშია — ტოკენი შეინახა, მონაცემები გაღვიძებისას განახლდება.</string>
     <string name="tesla_vault_err_generic">Tesla API-სთან კავშირი ვერ დამყარდა — შეამოწმე ინტერნეტი ან რეგიონი (EU/NA).</string>
+    <string name="tesla_vault_err_owner_blocked">Tesla-მ დაბლოკა ძველი Owner API (HTTP 403) — სცადე Tesla Access ტოკენი, Teslemetry ან Tessie.</string>
     <string name="tesla_vault_google_reauth_button">Google სესიის დადასტურება</string>
 </resources>
