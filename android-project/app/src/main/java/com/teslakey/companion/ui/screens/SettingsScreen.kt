@@ -93,6 +93,7 @@ import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.ui.components.CarGatewayModeCard
 import com.teslakey.companion.ui.components.NfcKeyCardCard
+import com.teslakey.companion.ui.components.TeslaTokenVaultCard
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyMirrorCard
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
@@ -334,6 +335,8 @@ fun SettingsScreen(
         // SECTION 2: ACCOUNT, CLOUD SYNC & TRUSTED DEVICES (DIALOG)
         // ============================================================
         SettingsSectionHeader(stringResource(R.string.settings_section_account))
+
+        TeslaTokenVaultCard(vin = config.vin)
 
         Surface(
             color = SurfaceCard,
