@@ -471,18 +471,27 @@ fun VehicleVinDetailsDialog(
     val prettyTitle = rememberPrettyVehicleTitle(vinInfo, telemetry)
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.92f),
+        shape = RoundedCornerShape(22.dp),
         containerColor = SurfaceCard,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = prettyTitle,
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    color = TextPrimary
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = stringResource(R.string.vin_specs_title),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = S3xyCyan
+                    fontSize = 11.sp,
+                    color = S3xyCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
@@ -496,7 +505,7 @@ fun VehicleVinDetailsDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.done_action), color = TextPrimary)
+                Text(stringResource(R.string.done_action), color = TextPrimary, fontWeight = FontWeight.Bold)
             }
         }
     )
@@ -510,7 +519,11 @@ private fun rememberPrettyVehicleTitle(
     val cfg = telemetry?.config
     if (!cfg?.carType.isNullOrBlank()) {
         val yr = vinInfo.modelYear?.toString()?.let { "$it " } ?: ""
-        return "$yr${humanizeTeslaModel(cfg?.carType, cfg?.trim).removePrefix("Tesla ")}"
+        val cleanModel = humanizeTeslaModel(cfg?.carType, cfg?.trim)
+            .removePrefix("Tesla ")
+            .substringBefore(" (")
+            .trim()
+        return "$yr$cleanModel"
     }
     return vinInfo.shortTitle
 }
@@ -524,57 +537,69 @@ private fun VehicleVinSpecsRows(
     val health = telemetry?.batteryHealth
     val cfg = telemetry?.config
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         // Dedicated Battery Health meter right inside the Vehicle Info modal
         if (health?.healthPct != null) {
             Surface(
                 color = EmeraldNominal.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "💚 ბატარეის სიცოცხლე",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = EmeraldNominal
+                            color = EmeraldNominal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = "~${health.healthPct}%",
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = TextPrimary
-                        )
+                        Surface(
+                            color = EmeraldNominal.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "~${health.healthPct}%",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(SurfaceElevated)
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth((health.healthPct.coerceIn(0, 100)) / 100f)
                                 .fillMaxHeight()
-                                .clip(RoundedCornerShape(3.dp))
+                                .clip(RoundedCornerShape(4.dp))
                                 .background(EmeraldNominal)
                         )
                     }
                     if (health.estFullKm != null) {
                         Text(
                             text = "100% დატენვა ≈ ${health.estFullKm} კმ · სავარაუდო ჯანმრთელობა",
-                            fontSize = 10.sp,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
                             color = TextSecondary
                         )
                     }
@@ -583,8 +608,39 @@ private fun VehicleVinSpecsRows(
         }
 
         if (vinInfo.vin.isNotBlank()) {
-            VinSpecRow(label = "VIN", value = vinInfo.vin, monospace = true, accent = S3xyCyan)
-            HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
+            Surface(
+                color = SurfaceElevated.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "VIN",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextSecondary,
+                        softWrap = false,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Text(
+                        text = vinInfo.vin,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = S3xyCyan,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
         val prettyModel = if (!cfg?.carType.isNullOrBlank()) {
             humanizeTeslaModel(cfg?.carType, cfg?.trim)
@@ -648,25 +704,27 @@ private fun VinSpecRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
             color = TextSecondary,
-            modifier = Modifier.weight(0.40f)
+            modifier = Modifier.weight(0.36f)
         )
         Text(
             text = value,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
             fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
             fontWeight = FontWeight.SemiBold,
             color = accent,
             textAlign = TextAlign.End,
-            maxLines = 2,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.60f)
+            modifier = Modifier.weight(0.64f)
         )
     }
 }
