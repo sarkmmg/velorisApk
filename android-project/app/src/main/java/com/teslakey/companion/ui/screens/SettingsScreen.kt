@@ -161,7 +161,8 @@ fun SettingsScreen(
     nfcKeyCardState: NfcKeyCardUiState = NfcKeyCardUiState(),
     onToggleNfcKeyCard: (Boolean) -> Unit = {},
     onRegenerateNfcKey: () -> Unit = {},
-    onOpenNfcSettings: () -> Unit = {}
+    onOpenNfcSettings: () -> Unit = {},
+    onSelectFleetVehicle: ((vin: String, displayName: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -342,7 +343,8 @@ fun SettingsScreen(
         TeslaTokenVaultCard(
             vin = config.vin,
             authRefreshKey = "${config.googleAccountEmail}:${config.userKey}:$isSigningInGoogle",
-            onSignInWithGoogle = onSignInWithGoogle
+            onSignInWithGoogle = onSignInWithGoogle,
+            onSelectFleetVehicle = onSelectFleetVehicle
         )
 
         Surface(
@@ -1263,8 +1265,15 @@ fun SettingsScreen(
                 var historyItems by remember { mutableStateOf<List<ReleaseHistoryItem>>(emptyList()) }
                 val historyUpdater = remember(context) { AppUpdater(context.applicationContext) }
 
+                val showChangelogDot = com.teslakey.companion.ui.components.rememberFeatureUnseen(
+                    com.teslakey.companion.ui.components.FeatureHighlightStore.FEATURE_CHANGELOG
+                )
+
                 OutlinedButton(
                     onClick = {
+                        com.teslakey.companion.ui.components.FeatureHighlightStore.markSeen(
+                            com.teslakey.companion.ui.components.FeatureHighlightStore.FEATURE_CHANGELOG
+                        )
                         showHistoryDialog = true
                         if (historyItems.isEmpty() && !loadingHistory) {
                             loadingHistory = true
@@ -1292,6 +1301,11 @@ fun SettingsScreen(
                         color = TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                    com.teslakey.companion.ui.components.TeslaBlueDot(
+                        visible = showChangelogDot,
+                        size = 7.dp,
                         modifier = Modifier.padding(start = 6.dp)
                     )
                 }

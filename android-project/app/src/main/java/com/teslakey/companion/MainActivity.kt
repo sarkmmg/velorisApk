@@ -188,6 +188,7 @@ class MainActivity : FragmentActivity() {
         bleEngine.setPassiveProximityEnabled(bridgeConfig.passivePhoneKeyEnabled)
         bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
         bleEngine.setBleEnabled(bridgeConfig.bleEnabled)
+        com.teslakey.companion.ui.components.FeatureHighlightStore.init(applicationContext)
         carGatewayManager.syncWithConfig()
         refreshSystemFlags()
         syncBackgroundServiceState()
@@ -528,6 +529,7 @@ class MainActivity : FragmentActivity() {
                         uploader.setLiveBleTelemetryReady(bleEngine.hasLiveBleTelemetry.value)
                         uploader.refreshFromPrefs()
                         S3xyDriveWidgetProvider.requestUpdateAll(this)
+                        lifecycleScope.launch { fleetClient.fetchLiveTelemetry() }
                     },
                     onAddVehicle = { entry ->
                         bridgeConfig = prefsRepository.upsertVehicle(entry, makeActive = true)
@@ -536,6 +538,7 @@ class MainActivity : FragmentActivity() {
                         uploader.refreshFromPrefs()
                         uploader.syncActiveVehicleSettings()
                         S3xyDriveWidgetProvider.requestUpdateAll(this)
+                        lifecycleScope.launch { fleetClient.fetchLiveTelemetry() }
                     },
                     onSelectAppearance = { modelId, paintHex ->
                         bridgeConfig = prefsRepository.saveVehicleAppearance(modelId, paintHex)

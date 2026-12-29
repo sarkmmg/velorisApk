@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DirectionsCar
@@ -39,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,6 +50,7 @@ import com.teslakey.companion.R
 import com.teslakey.companion.ble.BatteryColorTier
 import com.teslakey.companion.ble.VehicleVinInfo
 import com.teslakey.companion.ble.VinUtils
+import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
 import com.teslakey.companion.ui.theme.HairlineBorder
@@ -311,9 +316,92 @@ fun VehicleAppearanceSheet(
  * Full Decoded Vehicle Specification Card built directly from the 17-character Tesla VIN.
  * Shown in Telemetry & Settings screens (and inside [VehicleVinDetailsDialog] when tapping the hero title).
  */
+fun humanizeTeslaModel(carType: String?, trim: String?): String {
+    val ct = carType.orEmpty().lowercase()
+    val tr = trim.orEmpty().lowercase()
+    val model = when {
+        "modely" in ct -> "Tesla Model Y"
+        "model3" in ct -> "Tesla Model 3"
+        "models" in ct -> "Tesla Model S"
+        "modelx" in ct -> "Tesla Model X"
+        "cybertruck" in ct -> "Tesla Cybertruck"
+        !carType.isNullOrBlank() -> carType
+        else -> "Tesla"
+    }
+    val trimLabel = when {
+        "plaid" in tr -> "Plaid (Tri Motor AWD)"
+        tr.startsWith("p") || "perf" in tr -> "Performance (Dual Motor AWD)"
+        tr.endsWith("d") || "awd" in tr || "74" in tr -> "Long Range (Dual Motor AWD)"
+        "50" in tr || "rwd" in tr -> "Standard Range (RWD)"
+        else -> ""
+    }
+    return if (trimLabel.isNotBlank()) "$model $trimLabel" else model
+}
+
+fun humanizeTeslaWheel(raw: String?): String {
+    val s = raw.orEmpty().trim()
+    if (s.isBlank()) return ""
+    val l = s.lowercase()
+    val isDark = "black" in l || "dark" in l || "satin" in l || "matte" in l || "uber" in l || "induction" in l || "arachnid" in l
+    val finish = if (isDark) " (შავი)" else ""
+    return when {
+        "uberturbine" in l -> if ("20" in l) "20\" Überturbine$finish" else "21\" Überturbine$finish"
+        "induction" in l -> "20\" Induction$finish"
+        "apollo" in l || "gemini" in l -> "19\" Gemini$finish"
+        "photon" in l -> "18\" Photon$finish"
+        "nova" in l -> "19\" Nova$finish"
+        "pinwheel" in l || "aero" in l -> "18\" Aero$finish"
+        "stiletto" in l || "sport" in l -> "19\" Sport$finish"
+        "arachnid" in l -> "21\" Arachnid$finish"
+        "tempest" in l -> "19\" Tempest$finish"
+        "turbine" in l -> "21\" Turbine$finish"
+        else -> s.replace(Regex("([a-z])([A-Z])"), "$1 $2")
+    }
+}
+
+fun humanizeAutopilot(raw: String?): String {
+    val l = raw.orEmpty().lowercase()
+    return when {
+        l.isBlank() -> ""
+        "ap4" in l || "hw4" in l || "ai4" in l -> "Autopilot HW4 (მე-4 თაობა · FSD)"
+        "ap3" in l || "hw3" in l -> "Autopilot HW3 (მე-3 თაობა · FSD კომპიუტერი)"
+        "ap25" in l || "ap2.5" in l -> "Autopilot HW2.5"
+        "ap2" in l -> "Autopilot HW2"
+        "ap1" in l -> "Autopilot HW1"
+        else -> raw.orEmpty()
+    }
+}
+
+fun humanizeInterior(raw: String?): String {
+    val l = raw.orEmpty().lowercase()
+    return when {
+        l.isBlank() -> ""
+        "black" in l && "white" in l -> "შავ-თეთრი პრემიუმ სალონი"
+        "white" in l -> "თეთრი პრემიუმ სალონი"
+        "cream" in l || "tan" in l -> "კრემისფერი პრემიუმ სალონი"
+        "black" in l -> "შავი პრემიუმ სალონი"
+        else -> raw.orEmpty()
+    }
+}
+
+fun humanizePaintName(raw: String?): String = when (raw?.trim()) {
+    "PearlWhite", "PearlWhiteMultiCoat" -> "Pearl White (მარგალიტის თეთრი)"
+    "SolidBlack" -> "Solid Black (შავი)"
+    "MidnightSilver", "MidnightSilverMetallic" -> "Midnight Silver (მუქი ვერცხლისფერი)"
+    "StealthGrey" -> "Stealth Grey (ნაცრისფერი)"
+    "DeepBlue", "DeepBlueMetallic" -> "Deep Blue (მუქი ლურჯი)"
+    "RedMultiCoat" -> "Red Multi-Coat (წითელი)"
+    "UltraRed" -> "Ultra Red (ულტრა წითელი)"
+    "Quicksilver" -> "Quicksilver (ვერცხლისფერი)"
+    "MidnightCherryRed" -> "Midnight Cherry (ალუბლისფერი)"
+    null, "" -> ""
+    else -> raw.trim()
+}
+
 @Composable
 fun VehicleVinDetailsCard(
     vinInfo: VehicleVinInfo,
+    telemetry: VehicleTelemetryPayload? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -369,7 +457,7 @@ fun VehicleVinDetailsCard(
                 }
             }
 
-            VehicleVinSpecsRows(vinInfo = vinInfo)
+            VehicleVinSpecsRows(vinInfo = vinInfo, telemetry = telemetry)
         }
     }
 }
@@ -377,15 +465,17 @@ fun VehicleVinDetailsCard(
 @Composable
 fun VehicleVinDetailsDialog(
     vinInfo: VehicleVinInfo,
+    telemetry: VehicleTelemetryPayload? = null,
     onDismiss: () -> Unit
 ) {
+    val prettyTitle = rememberPrettyVehicleTitle(vinInfo, telemetry)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceCard,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = vinInfo.shortTitle,
+                    text = prettyTitle,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
                 )
@@ -397,7 +487,12 @@ fun VehicleVinDetailsDialog(
             }
         },
         text = {
-            VehicleVinSpecsRows(vinInfo = vinInfo)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                VehicleVinSpecsRows(vinInfo = vinInfo, telemetry = telemetry)
+            }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
@@ -408,17 +503,95 @@ fun VehicleVinDetailsDialog(
 }
 
 @Composable
-private fun VehicleVinSpecsRows(vinInfo: VehicleVinInfo) {
+private fun rememberPrettyVehicleTitle(
+    vinInfo: VehicleVinInfo,
+    telemetry: VehicleTelemetryPayload?
+): String {
+    val cfg = telemetry?.config
+    if (!cfg?.carType.isNullOrBlank()) {
+        val yr = vinInfo.modelYear?.toString()?.let { "$it " } ?: ""
+        return "$yr${humanizeTeslaModel(cfg?.carType, cfg?.trim).removePrefix("Tesla ")}"
+    }
+    return vinInfo.shortTitle
+}
+
+@Composable
+private fun VehicleVinSpecsRows(
+    vinInfo: VehicleVinInfo,
+    telemetry: VehicleTelemetryPayload? = null
+) {
     val unknown = stringResource(R.string.vin_spec_unknown)
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    val health = telemetry?.batteryHealth
+    val cfg = telemetry?.config
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Dedicated Battery Health meter right inside the Vehicle Info modal
+        if (health?.healthPct != null) {
+            Surface(
+                color = EmeraldNominal.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "💚 ბატარეის სიცოცხლე",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldNominal
+                        )
+                        Text(
+                            text = "~${health.healthPct}%",
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = TextPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(SurfaceElevated)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((health.healthPct.coerceIn(0, 100)) / 100f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(EmeraldNominal)
+                        )
+                    }
+                    if (health.estFullKm != null) {
+                        Text(
+                            text = "100% დატენვა ≈ ${health.estFullKm} კმ · სავარაუდო ჯანმრთელობა",
+                            fontSize = 10.sp,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
         if (vinInfo.vin.isNotBlank()) {
             VinSpecRow(label = "VIN", value = vinInfo.vin, monospace = true, accent = S3xyCyan)
             HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
         }
-        VinSpecRow(
-            label = stringResource(R.string.vin_spec_model),
-            value = "Tesla ${vinInfo.modelName}".replace("Tesla Tesla", "Tesla")
-        )
+        val prettyModel = if (!cfg?.carType.isNullOrBlank()) {
+            humanizeTeslaModel(cfg?.carType, cfg?.trim)
+        } else {
+            "Tesla ${vinInfo.modelName}".replace("Tesla Tesla", "Tesla")
+        }
+        VinSpecRow(label = stringResource(R.string.vin_spec_model), value = prettyModel)
         VinSpecRow(
             label = stringResource(R.string.vin_spec_year),
             value = vinInfo.modelYear?.toString() ?: unknown,
@@ -442,6 +615,27 @@ private fun VehicleVinSpecsRows(vinInfo: VehicleVinInfo) {
         vinInfo.serialNumber?.let {
             VinSpecRow(label = stringResource(R.string.vin_spec_serial), value = "#$it", monospace = true)
         }
+
+        // Live Fleet Specs (humanized Georgian, never raw API codes; no Air Suspension unless true)
+        val fleetRows = buildList {
+            val paint = humanizePaintName(cfg?.exteriorColor)
+            if (paint.isNotBlank()) add("ფერი" to paint)
+            val wheels = humanizeTeslaWheel(cfg?.wheelType)
+            if (wheels.isNotBlank()) add("დისკები" to wheels)
+            val ap = humanizeAutopilot(cfg?.driverAssist)
+            if (ap.isNotBlank()) add("ავტოპილოტი" to ap)
+            val interior = humanizeInterior(cfg?.interior)
+            if (interior.isNotBlank()) add("სალონი" to interior)
+            if (cfg?.airSuspension == true) add("პადვესკა" to "ადაპტური პნევმოპადვესკა")
+            telemetry?.odometerKm?.let { add("გარბენი" to "%,d კმ".format(it)) }
+            telemetry?.software?.takeIf { it.isNotBlank() }?.let { add("სოფტი" to it) }
+        }
+        if (fleetRows.isNotEmpty()) {
+            HorizontalDivider(color = HairlineBorder.copy(alpha = 0.6f))
+            fleetRows.forEach { (k, v) ->
+                VinSpecRow(label = k, value = v)
+            }
+        }
     }
 }
 
@@ -454,14 +648,14 @@ private fun VinSpecRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
             color = TextSecondary,
-            modifier = Modifier.padding(end = 12.dp)
+            modifier = Modifier.weight(0.40f)
         )
         Text(
             text = value,
@@ -469,8 +663,10 @@ private fun VinSpecRow(
             fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
             fontWeight = FontWeight.SemiBold,
             color = accent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.60f)
         )
     }
 }

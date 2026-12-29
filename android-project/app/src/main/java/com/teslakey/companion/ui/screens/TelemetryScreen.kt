@@ -143,8 +143,14 @@ fun TelemetryScreen(
             interactive = false
         )
 
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            com.teslakey.companion.ui.components.FeatureHighlightStore.markSeen(
+                com.teslakey.companion.ui.components.FeatureHighlightStore.FEATURE_TELEMETRY_DECK
+            )
+        }
+
         if (decodedVinInfo != null) {
-            VehicleVinDetailsCard(vinInfo = decodedVinInfo)
+            VehicleVinDetailsCard(vinInfo = decodedVinInfo, telemetry = telemetry)
         }
 
         if (isAsleep) {
@@ -413,10 +419,12 @@ fun TelemetryScreen(
                         color = TextSecondary
                     )
                     telemetry.softwareUpdate?.let { swu ->
+                        val swVer = swu.version.orEmpty().trim()
+                        val isNewVersion = swVer.isNotBlank() && swVer != telemetry.software.orEmpty().trim()
                         val pct = swu.installPct?.takeIf { it > 0 } ?: swu.downloadPct ?: 0
-                        if (!swu.version.isNullOrBlank() || pct > 0) {
+                        if (isNewVersion || pct > 0) {
                             Text(
-                                text = "⬇️ განახლება ${swu.version.orEmpty()}: $pct% (${swu.status.orEmpty()})",
+                                text = "⬇️ განახლება ${swVer.ifBlank { "ახალი ვერსია" }}: $pct%",
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = EmeraldNominal
@@ -426,7 +434,7 @@ fun TelemetryScreen(
                     telemetry.batteryHealth?.let { bh ->
                         if (bh.healthPct != null) {
                             Text(
-                                text = "💚 ბატარეის ჯანმრთელობა: ~${bh.healthPct}% (100% ≈ ${bh.estFullKm ?: "--"} km)",
+                                text = "💚 ბატარეის სიცოცხლე: ~${bh.healthPct}% (100% ≈ ${bh.estFullKm ?: "--"} კმ)",
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = EmeraldNominal
@@ -442,7 +450,7 @@ fun TelemetryScreen(
                     }
                     telemetry.charging?.let { ch ->
                         if (ch.fastChargerPresent == true || (ch.powerKw ?: 0.0) > 0.2) {
-                            val kind = if (ch.fastChargerPresent == true || (ch.powerKw ?: 0.0) >= 23.0) {
+                            val kind = if (ch.fastChargerPresent == true || (ch.powerKw ?: 0.0) >= 22.0) {
                                 "⚡ ჩქარი DC${ch.fastChargerType?.let { " ($it)" } ?: ""}"
                             } else {
                                 "🔌 ნელი AC${ch.chargerPhases?.let { " · ${it}P" } ?: ""}"
@@ -503,13 +511,13 @@ fun TelemetryScreen(
                         }
                         telemetry.modes?.let { m ->
                             val mParts = buildList {
-                                m.pinToDrive?.let { add("PIN:${if (it) "ON" else "OFF"}") }
-                                m.valet?.let { add("Valet:${if (it) "ON" else "OFF"}") }
-                                m.speedLimitActive?.let { add("Limit:${if (it) "${m.speedLimitKmh ?: ""}km/h" else "OFF"}") }
-                                m.climateKeeper?.takeIf { it.isNotBlank() && it != "off" }?.let { add("Climate:$it") }
-                                m.cabinOverheat?.takeIf { it.isNotBlank() }?.let { add("Overheat:$it") }
-                                m.dashcam?.takeIf { it.isNotBlank() }?.let { add("Dashcam:$it") }
-                                if (m.inService == true) add("🔧 Service")
+                                m.pinToDrive?.let { add("PIN: ${if (it) "ჩართ." else "გამორთ."}") }
+                                m.valet?.let { add("Valet: ${if (it) "ჩართ." else "გამორთ."}") }
+                                m.speedLimitActive?.let { add("ლიმიტი: ${if (it) "${m.speedLimitKmh ?: ""} კმ/სთ" else "გამორთ."}") }
+                                m.climateKeeper?.takeIf { it.isNotBlank() && it != "off" }?.let { add("კლიმატი: $it") }
+                                m.cabinOverheat?.takeIf { it.isNotBlank() }?.let { add("გადახურება: ${if (it == "Off") "გამორთ." else "ჩართ."}") }
+                                m.dashcam?.takeIf { it.isNotBlank() }?.let { add("Dashcam: $it") }
+                                if (m.inService == true) add("🔧 სერვისშია")
                             }
                             if (mParts.isNotEmpty()) {
                                 Text(
@@ -520,12 +528,16 @@ fun TelemetryScreen(
                             }
                         }
                         telemetry.config?.let { c ->
-                            val cParts = listOfNotNull(
-                                c.exteriorColor?.let { "ფერი: $it" },
-                                c.wheelType?.let { "დისკები: $it" },
-                                c.driverAssist?.let { "FSD: $it" },
-                                c.trim?.let { "Trim: $it" }
-                            )
+                            val modelPretty = if (!c.carType.isNullOrBlank()) com.teslakey.companion.ui.components.humanizeTeslaModel(c.carType, c.trim) else ""
+                            val paintPretty = com.teslakey.companion.ui.components.humanizePaintName(c.exteriorColor)
+                            val wheelPretty = com.teslakey.companion.ui.components.humanizeTeslaWheel(c.wheelType)
+                            val apPretty = com.teslakey.companion.ui.components.humanizeAutopilot(c.driverAssist)
+                            val cParts = buildList {
+                                if (modelPretty.isNotBlank()) add(modelPretty)
+                                if (paintPretty.isNotBlank()) add("ფერი: $paintPretty")
+                                if (wheelPretty.isNotBlank()) add("დისკები: $wheelPretty")
+                                if (apPretty.isNotBlank()) add(apPretty)
+                            }
                             if (cParts.isNotEmpty()) {
                                 Text(
                                     text = "🎨 ${cParts.joinToString(" · ")}",

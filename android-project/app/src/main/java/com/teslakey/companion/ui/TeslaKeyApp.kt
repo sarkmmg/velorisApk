@@ -65,6 +65,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,17 +98,21 @@ import com.teslakey.companion.server.ActiveBleLinkRecord
 import com.teslakey.companion.server.PairLinkResult
 import com.teslakey.companion.server.QrAccountVehiclesResult
 import com.teslakey.companion.server.RtdbWriteResult
+import com.teslakey.companion.server.TeslaFleetTelemetryCache
 import com.teslakey.companion.server.TeslaMediaServerClient
 import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.server.VehicleLocationRecord
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.AppUpdateDialog
+import com.teslakey.companion.ui.components.FeatureHighlightStore
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
+import com.teslakey.companion.ui.components.TeslaBlueDot
 import com.teslakey.companion.ui.components.TeslaMediaLogo
 import com.teslakey.companion.ui.components.TeslaMediaSplashOverlay
 import com.teslakey.companion.ui.components.VehicleModelPreset
 import com.teslakey.companion.ui.components.VinScannerDialog
+import com.teslakey.companion.ui.components.rememberFeatureUnseen
 import com.teslakey.companion.update.AppUpdateUiState
 import com.teslakey.companion.ui.screens.ChargingScreen
 import com.teslakey.companion.ui.screens.ClimateScreen
@@ -319,15 +324,46 @@ fun TeslaKeyApp(
         drawerScope.launch { drawerState.close() }
     }
 
+    val fleetVehicles by TeslaFleetTelemetryCache.vehicles.collectAsState()
+    val mergedGarageVehicles = remember(config.vehicles, fleetVehicles) {
+        val existingVins = config.vehicles.map { it.vin.uppercase() }.toSet()
+        val extraFromFleet = fleetVehicles
+            .filter { it.vin.isNotBlank() && it.vin.uppercase() !in existingVins }
+            .map { car ->
+                VehicleGarageEntry(
+                    vin = car.vin.uppercase(),
+                    nickname = car.displayName,
+                    modelId = VehicleModelPreset.resolve("", car.vin).id
+                )
+            }
+        config.vehicles + extraFromFleet
+    }
+    val selectOrAddFleetVehicle: (String, String) -> Unit = { targetVin, displayName ->
+        val norm = targetVin.trim().uppercase()
+        val alreadySaved = config.vehicles.any { it.vin.equals(norm, ignoreCase = true) }
+        if (alreadySaved) {
+            onSelectVehicle(norm)
+        } else {
+            onAddVehicle(
+                VehicleGarageEntry(
+                    vin = norm,
+                    nickname = displayName,
+                    modelId = VehicleModelPreset.resolve("", norm).id
+                )
+            )
+        }
+    }
+
     if (showGarageDialog) {
         MultiVehicleGarageDialog(
-            vehicles = config.vehicles,
+            vehicles = mergedGarageVehicles,
             activeVin = config.vin,
             hasCameraPermission = hasCameraPermission,
             onRequestCameraPermission = onRequestCameraPermission,
             onOpenAppSettings = onOpenAppSettings,
             onSelectVin = { selectedVin ->
-                onSelectVehicle(selectedVin)
+                val fleetName = fleetVehicles.firstOrNull { it.vin.equals(selectedVin, ignoreCase = true) }?.displayName.orEmpty()
+                selectOrAddFleetVehicle(selectedVin, fleetName)
                 showGarageDialog = false
             },
             onAddVehicle = { entry ->
@@ -537,11 +573,13 @@ fun TeslaKeyApp(
                                     colors = drawerItemColors()
                                 )
 
+                                val showTelemetryDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_TELEMETRY_DECK)
                                 NavigationDrawerItem(
                                     selected = effectiveDestination == TeslaKeyDestination.TELEMETRY,
                                     onClick = { navigateFromDrawer(TeslaKeyDestination.TELEMETRY) },
                                     icon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
                                     label = { Text(stringResource(R.string.nav_telemetry), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    badge = if (showTelemetryDot) { { TeslaBlueDot(visible = true, size = 7.dp) } } else null,
                                     colors = drawerItemColors()
                                 )
 
@@ -616,27 +654,35 @@ fun TeslaKeyApp(
                                     actionIconContentColor = TextPrimary
                                 ),
                                 navigationIcon = {
-                                    Surface(
-                                        color = SurfaceCard,
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, HairlineBorder),
-                                        modifier = Modifier
-                                            .padding(start = 10.dp, end = 4.dp)
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { drawerScope.launch { drawerState.open() } }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Menu,
-                                                contentDescription = null,
-                                                tint = TextPrimary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                    val showDrawerDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_TELEMETRY_DECK)
+                                    Box(modifier = Modifier.padding(start = 10.dp, end = 4.dp)) {
+                                        Surface(
+                                            color = SurfaceCard,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, HairlineBorder),
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { drawerScope.launch { drawerState.open() } }
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Menu,
+                                                    contentDescription = null,
+                                                    tint = TextPrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
+                                        TeslaBlueDot(
+                                            visible = showDrawerDot,
+                                            size = 6.dp,
+                                            modifier = Modifier.align(Alignment.TopEnd)
+                                        )
                                     }
                                 },
                                 title = {
+                                    val showSwitchDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_FLEET_SWITCH)
                                     val headerTitle = when (effectiveDestination) {
                                         TeslaKeyDestination.OVERVIEW -> stringResource(R.string.app_name)
                                         TeslaKeyDestination.CLIMATE -> stringResource(R.string.nav_climate)
@@ -653,7 +699,10 @@ fun TeslaKeyApp(
                                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable { showGarageDialog = true }
+                                            .clickable {
+                                                FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_FLEET_SWITCH)
+                                                showGarageDialog = true
+                                            }
                                             .padding(vertical = 2.dp, horizontal = 2.dp)
                                     ) {
                                         TeslaMediaLogo(size = 26.dp, drawOuterBackground = false)
@@ -681,6 +730,7 @@ fun TeslaKeyApp(
                                                     tint = TextSecondary,
                                                     modifier = Modifier.size(14.dp)
                                                 )
+                                                TeslaBlueDot(visible = showSwitchDot, size = 6.dp)
                                             }
                                             val vinTag = config.vin.takeLast(4).ifBlank { "VIN" }
                                             val batteryText = (vehicleSnapshot.batteryLevel ?: bleTelemetry?.battery)?.let { "$it%" }
@@ -1023,8 +1073,18 @@ fun TeslaKeyApp(
                                             Triple(TeslaKeyDestination.LOCATION_CHARGERS, Icons.Rounded.LocationOn, stringResource(R.string.nav_location_chargers)),
                                             Triple(TeslaKeyDestination.SETTINGS, Icons.Rounded.Settings, stringResource(R.string.nav_settings))
                                         )
+                                        val showOverviewDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_VEH_HEALTH)
+                                        val showSettingsDot = rememberFeatureUnseen(
+                                            FeatureHighlightStore.FEATURE_FLEET_OAUTH,
+                                            FeatureHighlightStore.FEATURE_CHANGELOG
+                                        )
                                         bottomTabs.forEach { (dest, icon, label) ->
                                             val selected = effectiveDestination == dest
+                                            val hasDot = when (dest) {
+                                                TeslaKeyDestination.OVERVIEW -> showOverviewDot
+                                                TeslaKeyDestination.SETTINGS -> showSettingsDot
+                                                else -> false
+                                            }
                                             Surface(
                                                 color = if (selected) TeslaCrimson.copy(alpha = 0.14f) else ObsidianBackground,
                                                 shape = RoundedCornerShape(12.dp),
@@ -1038,12 +1098,19 @@ fun TeslaKeyApp(
                                                     horizontalAlignment = Alignment.CenterHorizontally,
                                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = icon,
-                                                        contentDescription = label,
-                                                        tint = if (selected) TeslaCrimson else TextSecondary,
-                                                        modifier = Modifier.size(19.dp)
-                                                    )
+                                                    Box {
+                                                        Icon(
+                                                            imageVector = icon,
+                                                            contentDescription = label,
+                                                            tint = if (selected) TeslaCrimson else TextSecondary,
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                        TeslaBlueDot(
+                                                            visible = hasDot,
+                                                            size = 6.dp,
+                                                            modifier = Modifier.align(Alignment.TopEnd)
+                                                        )
+                                                    }
                                                     Text(
                                                         text = label,
                                                         fontSize = 9.sp,
@@ -1266,7 +1333,8 @@ fun TeslaKeyApp(
                                 nfcKeyCardState = nfcKeyCardState,
                                 onToggleNfcKeyCard = onToggleNfcKeyCard,
                                 onRegenerateNfcKey = onRegenerateNfcKey,
-                                onOpenNfcSettings = onOpenNfcSettings
+                                onOpenNfcSettings = onOpenNfcSettings,
+                                onSelectFleetVehicle = selectOrAddFleetVehicle
                             )
                         }
                     }

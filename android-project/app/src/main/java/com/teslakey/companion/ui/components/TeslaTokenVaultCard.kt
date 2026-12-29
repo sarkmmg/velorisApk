@@ -98,7 +98,8 @@ fun TeslaTokenVaultCard(
     vin: String,
     modifier: Modifier = Modifier,
     authRefreshKey: Any = Unit,
-    onSignInWithGoogle: (() -> Unit)? = null
+    onSignInWithGoogle: (() -> Unit)? = null,
+    onSelectFleetVehicle: ((vin: String, displayName: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val client = remember(context) { TeslaTokenVaultClient(context) }
@@ -205,6 +206,13 @@ fun TeslaTokenVaultCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val showFleetDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_FLEET_OAUTH)
+            LaunchedEffect(Unit) {
+                if (showFleetDot) {
+                    kotlinx.coroutines.delay(2500L)
+                    FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_FLEET_OAUTH)
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -215,13 +223,21 @@ fun TeslaTokenVaultCard(
                     tint = if (status.configured) EmeraldNominal else S3xyCyan,
                     modifier = Modifier.size(20.dp)
                 )
-                Text(
-                    text = stringResource(R.string.tesla_vault_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.tesla_vault_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TeslaBlueDot(visible = showFleetDot, size = 7.dp)
+                }
                 Surface(
                     color = if (status.configured) EmeraldNominal.copy(alpha = 0.16f) else SurfaceElevated,
                     shape = RoundedCornerShape(8.dp)
@@ -668,8 +684,9 @@ fun TeslaTokenVaultCard(
                 }
 
                 val fleetVehicles by com.teslakey.companion.server.TeslaFleetTelemetryCache.vehicles.collectAsState()
+                val showSwitchDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_FLEET_SWITCH)
 
-                if (fleetVehicles.size > 1) {
+                if (fleetVehicles.isNotEmpty()) {
                     Surface(
                         color = SurfaceElevated,
                         shape = RoundedCornerShape(12.dp),
@@ -680,33 +697,72 @@ fun TeslaTokenVaultCard(
                             modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = "🚘 Tesla ანგარიშის მანქანები (${fleetVehicles.size})",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextSecondary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "🚘 Tesla ანგარიშის მანქანები (${fleetVehicles.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextSecondary
+                                )
+                                TeslaBlueDot(visible = showSwitchDot && fleetVehicles.size > 1, size = 6.dp)
+                            }
                             fleetVehicles.forEach { car ->
-                                val isActive = car.vin.equals(vin, ignoreCase = true) || car.vin.equals(status.vin, ignoreCase = true)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                val isActive = car.vin.equals(vin, ignoreCase = true)
+                                Surface(
+                                    color = if (isActive) EmeraldNominal.copy(alpha = 0.14f) else SurfaceCard,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActive) EmeraldNominal.copy(alpha = 0.50f) else HairlineBorder
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !isActive && onSelectFleetVehicle != null) {
+                                            FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_FLEET_SWITCH)
+                                            onSelectFleetVehicle?.invoke(car.vin, car.displayName)
+                                            feedbackText = "🚘 აქტიური მანქანა შეიცვალა: ${car.displayName}"
+                                            feedbackIsError = false
+                                        }
                                 ) {
-                                    Text(
-                                        text = "${if (isActive) "✅ " else "• "}${car.displayName} (…${car.vin.takeLast(6)})",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isActive) EmeraldNominal else TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = car.state,
-                                        fontSize = 10.5.sp,
-                                        color = if (car.state.equals("online", ignoreCase = true)) EmeraldNominal else TextSecondary
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${if (isActive) "✅ " else "🚗 "}${car.displayName}",
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                                                color = if (isActive) EmeraldNominal else TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "VIN …${car.vin.takeLast(6)} · ${car.state}",
+                                                fontSize = 10.sp,
+                                                color = if (car.state.equals("online", ignoreCase = true)) EmeraldNominal else TextSecondary
+                                            )
+                                        }
+                                        if (!isActive && onSelectFleetVehicle != null) {
+                                            Surface(
+                                                color = S3xyCyan.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(8.dp),
+                                                border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.4f))
+                                            ) {
+                                                Text(
+                                                    text = "არჩევა",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = S3xyCyan,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

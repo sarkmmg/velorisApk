@@ -108,10 +108,12 @@ fun TeslaHeroVehicleCard(
     val batteryTint = resolveBatteryLevelColor(batteryPct, isCharging)
     val vinInfo = remember(vin) { VinUtils.parseVinInfo(vin) }
     var showVinDetailsDialog by remember { mutableStateOf(false) }
+    val showHealthBlueDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_VEH_HEALTH)
 
     if (showVinDetailsDialog && vinInfo != null) {
         VehicleVinDetailsDialog(
             vinInfo = vinInfo,
+            telemetry = telemetry,
             onDismiss = { showVinDetailsDialog = false }
         )
     }
@@ -209,6 +211,34 @@ fun TeslaHeroVehicleCard(
                         )
                     }
 
+                    val healthPct = telemetry?.batteryHealth?.healthPct
+                    if (healthPct != null) {
+                        Surface(
+                            onClick = {
+                                FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_VEH_HEALTH)
+                                if (vinInfo != null) showVinDetailsDialog = true
+                            },
+                            color = EmeraldNominal.copy(alpha = 0.13f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "💚 სიცოცხლე ~$healthPct%",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldNominal,
+                                    maxLines = 1
+                                )
+                                TeslaBlueDot(visible = showHealthBlueDot, size = 6.dp)
+                            }
+                        }
+                    }
+
                     // Dedicated inline status row (Gear · Lock · Wake) — decoupled so lock/unlock never shifts header text
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -257,19 +287,28 @@ fun TeslaHeroVehicleCard(
                     horizontalAlignment = Alignment.End,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = vinInfo != null) { showVinDetailsDialog = true }
+                        .clickable(enabled = vinInfo != null) {
+                            FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_VEH_HEALTH)
+                            showVinDetailsDialog = true
+                        }
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                 ) {
-                    Text(
-                        text = modelPreset.displayName,
-                        fontSize = 20.sp,
-                        lineHeight = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TeslaBlueDot(visible = showHealthBlueDot && telemetry?.batteryHealth?.healthPct == null, size = 7.dp)
+                        Text(
+                            text = modelPreset.displayName,
+                            fontSize = 20.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (vinInfo != null) {
                         val subtitle = listOfNotNull(
                             vinInfo.modelYear?.toString(),
