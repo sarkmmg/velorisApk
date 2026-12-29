@@ -75,6 +75,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var carGatewayManager: CarGatewayManager
     private lateinit var appUpdater: AppUpdater
     private lateinit var nfcKeyCardStore: NfcKeyCardStore
+    private lateinit var fleetClient: com.teslakey.companion.server.TeslaTokenVaultClient
     private var updateDownloadJob: Job? = null
 
     private var activeDestination by mutableStateOf(TeslaKeyDestination.OVERVIEW)
@@ -170,6 +171,7 @@ class MainActivity : FragmentActivity() {
         carGatewayManager = container.carGatewayManager
         appUpdater = container.appUpdater
         nfcKeyCardStore = NfcKeyCardStore.getInstance(applicationContext)
+        fleetClient = com.teslakey.companion.server.TeslaTokenVaultClient(applicationContext)
 
         bridgeConfig = prefsRepository.loadBridgeConfig()
         webShellUrl = bridgeConfig.serverBaseUrl
@@ -303,6 +305,7 @@ class MainActivity : FragmentActivity() {
             val isRefreshingLocation by uploader.isRefreshingLocation.collectAsState()
             val activeBleLink by uploader.activeBleLink.collectAsState()
             val cloudTelemetry by uploader.cloudTelemetry.collectAsState()
+            val fleetTelemetry by com.teslakey.companion.server.TeslaFleetTelemetryCache.telemetry.collectAsState()
             val onlineCommandStatus by uploader.onlineCommandStatus.collectAsState()
             val isMirroring by MirrorStateHolder.isMirroring.collectAsState()
             val mirrorWidth by MirrorStateHolder.mirrorWidth.collectAsState()
@@ -315,29 +318,34 @@ class MainActivity : FragmentActivity() {
 
             val isOnlineRemoteMode = !bridgeConfig.isCarGatewayMode &&
                 connectionState != BleConnectionState.CONNECTED &&
-                bridgeConfig.isLinked &&
-                SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)
+                (
+                    (bridgeConfig.isLinked && SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)) ||
+                        prefsRepository.hasTeslaApiToken()
+                )
+
+            val bestRemoteTelemetry = listOfNotNull(fleetTelemetry, cloudTelemetry)
+                .maxByOrNull { it.updatedAt ?: 0L }
 
             val effectiveTelemetry = if (connectionState == BleConnectionState.CONNECTED && bleTelemetry != null) {
                 bleTelemetry
             } else {
-                cloudTelemetry ?: bleTelemetry
+                bestRemoteTelemetry ?: bleTelemetry
             }
 
             val effectiveLastUpdatedEpochMs = if (connectionState == BleConnectionState.CONNECTED && lastUpdatedEpochMs != null) {
                 lastUpdatedEpochMs
             } else {
-                cloudTelemetry?.updatedAt ?: lastUpdatedEpochMs
+                bestRemoteTelemetry?.updatedAt ?: lastUpdatedEpochMs
             }
 
-            val effectiveClosureState = if (connectionState == BleConnectionState.CONNECTED || cloudTelemetry == null) {
+            val effectiveClosureState = if (connectionState == BleConnectionState.CONNECTED || bestRemoteTelemetry == null) {
                 closureState
             } else {
                 closureState.copy(
-                    locked = cloudTelemetry?.locked ?: closureState.locked,
-                    frunkOpen = cloudTelemetry?.frunkOpen ?: closureState.frunkOpen,
-                    trunkOpen = cloudTelemetry?.trunkOpen ?: closureState.trunkOpen,
-                    chargePortOpen = cloudTelemetry?.chargePortOpen ?: closureState.chargePortOpen
+                    locked = bestRemoteTelemetry.locked ?: closureState.locked,
+                    frunkOpen = bestRemoteTelemetry.frunkOpen ?: closureState.frunkOpen,
+                    trunkOpen = bestRemoteTelemetry.trunkOpen ?: closureState.trunkOpen,
+                    chargePortOpen = bestRemoteTelemetry.chargePortOpen ?: closureState.chargePortOpen
                 )
             }
 
@@ -1242,6 +1250,36 @@ class MainActivity : FragmentActivity() {
             bleEngine.executeCommand(commandId, args)
             return
         }
+        if (prefsRepository.hasTeslaApiToken()) {
+            (application as TeslaMediaApplication).container.appScope.launch {
+                val res = fleetClient.sendFleetCommand(commandId, args, bridgeConfig.vin)
+                runOnUiThread {
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(this@MainActivity, "✅ ბრძანება გაიგზავნა (Tesla Fleet API)", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            val msg = err.message.orEmpty()
+                            if (msg == "virtual_key_required") {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "🔑 დაამატე ვირტუალური გასაღები (პარამეტრები → Tesla API → ვირტუალური გასაღები)",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else if (!bridgeConfig.isCarGatewayMode &&
+                                bridgeConfig.isLinked &&
+                                SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)
+                            ) {
+                                uploader.sendOnlineCommand(commandId, args)
+                            } else {
+                                Toast.makeText(this@MainActivity, "⚠️ Fleet ბრძანება: $msg", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                }
+            }
+            return
+        }
         val canUseOnlineRemote = !bridgeConfig.isCarGatewayMode &&
             bridgeConfig.isLinked &&
             SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)
@@ -1261,12 +1299,37 @@ class MainActivity : FragmentActivity() {
             try {
                 val isLocalBleReady = bleEngine.bleEnabled.value &&
                     bleEngine.connectionState.value == BleConnectionState.CONNECTED
+                val canUseFleet = !isLocalBleReady && prefsRepository.hasTeslaApiToken()
                 val canUseOnlineRemote = !isLocalBleReady &&
                     !bridgeConfig.isCarGatewayMode &&
                     bridgeConfig.isLinked &&
                     SecurePrefsRepository.isAllowedLiveVin(bridgeConfig.vin)
 
-                if (canUseOnlineRemote) {
+                if (canUseFleet) {
+                    if (wake) {
+                        fleetClient.sendFleetCommand("wake", emptyMap(), bridgeConfig.vin)
+                        delay(2500L)
+                    }
+                    when (val res = fleetClient.fetchLiveTelemetry()) {
+                        is com.teslakey.companion.server.TeslaVaultTelemetryResult.Success -> {
+                            runOnUiThread { isAsleep = false; telemetryError = null }
+                        }
+                        is com.teslakey.companion.server.TeslaVaultTelemetryResult.Error -> {
+                            runOnUiThread {
+                                if (res.code == "asleep") {
+                                    isAsleep = true
+                                } else {
+                                    telemetryError = res.detail.ifBlank { res.code }
+                                }
+                            }
+                        }
+                    }
+                    fleetClient.fetchWallConnector()
+                    fleetClient.fetchFleetVehicles()
+                    if (canUseOnlineRemote) {
+                        uploader.refreshCloudVehicleStateNow()
+                    }
+                } else if (canUseOnlineRemote) {
                     uploader.requestOnlineTelemetryRefresh()
                     uploader.refreshCloudVehicleStateNow()
                 } else if (bridgeConfig.effectiveBleKey.isNotBlank()) {

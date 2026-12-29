@@ -535,8 +535,8 @@
     <string name="tesla_vault_desc">Stored strictly on your phone inside hardware Android Keystore (AES-256-GCM). Never sent to Render or Firebase — the app connects directly to Tesla API and sends only live telemetry to the website.</string>
     <string name="tesla_vault_input_label">Tesla API Token (hidden)</string>
     <string name="tesla_vault_save_button">Encrypt &amp; Save</string>
-    <string name="tesla_vault_refresh_button">Test / Sync</string>
-    <string name="tesla_vault_delete_button">Delete Token</string>
+    <string name="tesla_vault_refresh_button">Refresh</string>
+    <string name="tesla_vault_delete_button">Delete</string>
     <string name="tesla_vault_saved_ok">Token encrypted in Android Keystore (AES-256-GCM) and verified.</string>
     <string name="tesla_vault_deleted_ok">Encrypted token deleted from device.</string>
     <string name="tesla_vault_synced_site">Synced to site</string>
@@ -546,10 +546,11 @@
     <string name="tesla_vault_err_no_vehicle">No vehicle found for this token.</string>
     <string name="tesla_vault_err_asleep">Vehicle is asleep — token saved; data will update once awake.</string>
     <string name="tesla_vault_err_generic">Could not reach Tesla API. Check network or region (EU/NA).</string>
-    <string name="tesla_vault_err_owner_blocked">Tesla blocked legacy Owner API (HTTP 403). Try Tesla Access Token, Teslemetry, or Tessie.</string>
+    <string name="tesla_vault_err_owner_blocked">Tesla blocked legacy Owner API (HTTP 403). Try Sign in with Tesla (Fleet API).</string>
     <string name="tesla_vault_google_reauth_button">Confirm Google Session</string>
-    <string name="tesla_vault_fleet_signin_button">Sign in with Tesla (Fleet API)</string>
+    <string name="tesla_vault_fleet_signin_button">Sign in with Tesla</string>
     <string name="tesla_vault_fleet_signin_hint">Official Tesla OAuth 2.0 — your token stays encrypted only on this phone.</string>
+    <string name="tesla_vault_virtual_key_button">Add Virtual Key to Car</string>
     <string name="tesla_vault_manual_section_toggle">Manual Token (Teslemetry / Tessie / Advanced)</string>
     <string name="tesla_vault_err_fleet_unconfigured">Tesla Fleet OAuth is not configured on Render yet (TESLA_FLEET_CLIENT_ID / SECRET).</string>
     <string name="tesla_vault_err_oauth_cancelled">Tesla sign-in was cancelled or denied.</string>

@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Base64
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.telemetry.TelemetryMapper
+import com.teslakey.companion.telemetry.VehicleTelemetryPayload
+import com.teslakey.companion.telemetry.WallConnectorSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +17,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -26,6 +30,41 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
+
+data class FleetVehicleItem(
+    val vin: String,
+    val displayName: String,
+    val state: String
+)
+
+object TeslaFleetTelemetryCache {
+    private val _telemetry = MutableStateFlow<VehicleTelemetryPayload?>(null)
+    val telemetry: StateFlow<VehicleTelemetryPayload?> = _telemetry.asStateFlow()
+
+    private val _wallConnector = MutableStateFlow<WallConnectorSummary?>(null)
+    val wallConnector: StateFlow<WallConnectorSummary?> = _wallConnector.asStateFlow()
+
+    private val _vehicles = MutableStateFlow<List<FleetVehicleItem>>(emptyList())
+    val vehicles: StateFlow<List<FleetVehicleItem>> = _vehicles.asStateFlow()
+
+    fun updateTelemetry(payload: VehicleTelemetryPayload) {
+        _telemetry.value = payload
+    }
+
+    fun updateWallConnector(wc: WallConnectorSummary?) {
+        _wallConnector.value = wc
+    }
+
+    fun updateVehicles(list: List<FleetVehicleItem>) {
+        _vehicles.value = list
+    }
+
+    fun clear() {
+        _telemetry.value = null
+        _wallConnector.value = null
+        _vehicles.value = emptyList()
+    }
+}
 
 data class TeslaFleetCallbackPayload(
     val code: String = "",
@@ -56,7 +95,7 @@ data class TeslaFleetOAuthConfig(
     val domain: String = "",
     val redirectUri: String = "",
     val authorizeUrl: String = "https://auth.tesla.com/oauth2/v3/authorize",
-    val scopes: String = "openid offline_access user_data vehicle_device_data vehicle_location"
+    val scopes: String = "openid offline_access user_data vehicle_device_data vehicle_location vehicle_cmds vehicle_charging_cmds energy_device_data"
 )
 
 data class TeslaVaultStatus(
@@ -81,7 +120,8 @@ data class TeslaVaultTelemetrySummary(
     val outsideTempC: Double?,
     val locked: Boolean?,
     val chargingState: String,
-    val syncedToSite: Boolean = false
+    val syncedToSite: Boolean = false,
+    val payload: VehicleTelemetryPayload? = null
 )
 
 sealed class TeslaVaultTelemetryResult {
@@ -301,6 +341,7 @@ class TeslaTokenVaultClient(
 
     suspend fun deleteToken(): TeslaVaultStatusResult = withContext(Dispatchers.IO) {
         clearAccessCache()
+        TeslaFleetTelemetryCache.clear()
         prefs.clearTeslaApiToken()
         TeslaVaultStatusResult.Success(TeslaVaultStatus(configured = false))
     }
@@ -320,9 +361,10 @@ class TeslaTokenVaultClient(
                 } else if (finalRegion != region) {
                     prefs.saveTeslaApiToken(rawToken, provider, finalRegion, res.vin.ifBlank { savedVin })
                 }
-                val payload = TelemetryMapper.mapToVehiclePayload(res.rawJson)
                 val finalVin = res.vin.ifBlank { savedVin }
-                val synced = pushTelemetryToSiteIfLinked(res.rawJson, finalVin)
+                val payload = TelemetryMapper.mapToVehiclePayload(res.rawJson).copy(vin = finalVin.ifBlank { null })
+                TeslaFleetTelemetryCache.updateTelemetry(payload)
+                val synced = pushTelemetryToSiteIfLinked(res.rawJson, finalVin, payload)
                 TeslaVaultTelemetryResult.Success(
                     TeslaVaultTelemetrySummary(
                         vin = finalVin,
@@ -333,7 +375,8 @@ class TeslaTokenVaultClient(
                         outsideTempC = payload.outsideTemp,
                         locked = payload.locked,
                         chargingState = payload.charging?.state.orEmpty(),
-                        syncedToSite = synced
+                        syncedToSite = synced,
+                        payload = payload
                     )
                 )
             }
@@ -342,13 +385,295 @@ class TeslaTokenVaultClient(
         }
     }
 
-    private suspend fun pushTelemetryToSiteIfLinked(rawJson: String, vin: String): Boolean {
+    private fun resolveActiveFleetBearer(): Pair<String, String>? {
+        val rawToken = prefs.getTeslaApiToken()
+        if (rawToken.length < 16) return null
+        val provider = prefs.getTeslaApiProvider()
+        val region = prefs.getTeslaApiRegion().ifBlank { "eu" }
+        val base = FLEET_REGIONS[region] ?: FLEET_REGIONS.getValue("eu")
+        if (provider == "tesla_fleet") {
+            val ex = exchangeFleetRefreshToken(rawToken, region)
+            val tok = ex.accessToken ?: rawToken.takeIf { looksLikeTeslaAccessJwt(it) } ?: return null
+            if (!ex.rotatedRefreshToken.isNullOrBlank()) {
+                prefs.saveTeslaApiToken(ex.rotatedRefreshToken, provider, region, prefs.getTeslaApiVin())
+            }
+            return tok to base
+        }
+        if (provider == "tesla_access" && looksLikeTeslaAccessJwt(rawToken)) {
+            return rawToken to base
+        }
+        return null
+    }
+
+    suspend fun fetchFleetVehicles(): Result<List<FleetVehicleItem>> = withContext(Dispatchers.IO) {
+        val (bearer, base) = resolveActiveFleetBearer()
+            ?: return@withContext Result.failure(IllegalStateException("not_configured"))
+        val req = Request.Builder()
+            .url("$base/api/1/vehicles")
+            .header("Authorization", "Bearer $bearer")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                val arr = parseObj(resp.body?.string())?.get("response")?.jsonArray ?: return@use emptyList()
+                val items = arr.mapNotNull { el ->
+                    val o = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    val v = o["vin"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase().orEmpty()
+                    if (v.length != 17) return@mapNotNull null
+                    val name = o["display_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        .ifBlank { "Tesla …${v.takeLast(6)}" }
+                    val st = o["state"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "unknown" }
+                    FleetVehicleItem(vin = v, displayName = name, state = st)
+                }
+                TeslaFleetTelemetryCache.updateVehicles(items)
+                items
+            }
+        }
+    }
+
+    suspend fun fetchWallConnector(): Result<WallConnectorSummary?> = withContext(Dispatchers.IO) {
+        val (bearer, base) = resolveActiveFleetBearer()
+            ?: return@withContext Result.failure(IllegalStateException("not_configured"))
+        runCatching {
+            val prodReq = Request.Builder()
+                .url("$base/api/1/products")
+                .header("Authorization", "Bearer $bearer")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            val products = httpClient.newCall(prodReq).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                parseObj(resp.body?.string())?.get("response")?.jsonArray ?: return@use emptyList<JsonObject>()
+            }.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+
+            val site = products.firstOrNull { p ->
+                p["energy_site_id"] != null ||
+                    p["resource_type"]?.jsonPrimitive?.contentOrNull?.contains("wall", ignoreCase = true) == true ||
+                    p["components"]?.toString()?.contains("wall_connectors", ignoreCase = true) == true
+            } ?: return@runCatching null
+
+            val siteId = site["energy_site_id"]?.jsonPrimitive?.contentOrNull
+                ?: site["id"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+            val siteName = site["site_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                .ifBlank { "Gen3 Wall Connector" }
+
+            var powerKw: Double? = null
+            var state = "მზადაა"
+            val liveReq = Request.Builder()
+                .url("$base/api/1/energy_sites/$siteId/live_status")
+                .header("Authorization", "Bearer $bearer")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            runCatching {
+                httpClient.newCall(liveReq).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val live = parseObj(r.body?.string())?.get("response")?.jsonObject
+                        val wcs = live?.get("wall_connectors")?.let { runCatching { it.jsonArray }.getOrNull() }
+                        val firstWc = wcs?.firstOrNull()?.let { runCatching { it.jsonObject }.getOrNull() }
+                        val watts = firstWc?.get("wall_connector_power")?.jsonPrimitive?.doubleOrNull
+                            ?: live?.get("wall_connector_power")?.jsonPrimitive?.doubleOrNull
+                            ?: live?.get("load_power")?.jsonPrimitive?.doubleOrNull
+                        if (watts != null) {
+                            powerKw = ((watts / 1000.0) * 10.0).toInt() / 10.0
+                            if (watts > 200.0) state = "⚡ იტენება"
+                        }
+                    }
+                }
+            }
+
+            var dayKwh: Double? = null
+            var monthKwh: Double? = null
+            val histReq = Request.Builder()
+                .url("$base/api/1/energy_sites/$siteId/calendar_history?kind=energy&period=month")
+                .header("Authorization", "Bearer $bearer")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            runCatching {
+                httpClient.newCall(histReq).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val series = parseObj(r.body?.string())
+                            ?.get("response")?.jsonObject
+                            ?.get("time_series")?.let { runCatching { it.jsonArray }.getOrNull() }
+                        if (series != null && series.isNotEmpty()) {
+                            var monthWh = 0.0
+                            var lastDayWh = 0.0
+                            series.forEach { entry ->
+                                val o = runCatching { entry.jsonObject }.getOrNull() ?: return@forEach
+                                val wh = o["consumer_energy_imported_from_grid"]?.jsonPrimitive?.doubleOrNull
+                                    ?: o["grid_energy_imported"]?.jsonPrimitive?.doubleOrNull
+                                    ?: o["total_home_usage"]?.jsonPrimitive?.doubleOrNull
+                                    ?: 0.0
+                                monthWh += wh
+                                lastDayWh = wh
+                            }
+                            if (monthWh > 0.0) monthKwh = ((monthWh / 1000.0) * 10.0).toInt() / 10.0
+                            if (lastDayWh > 0.0) dayKwh = ((lastDayWh / 1000.0) * 10.0).toInt() / 10.0
+                        }
+                    }
+                }
+            }
+
+            val summary = WallConnectorSummary(
+                siteId = siteId,
+                name = siteName,
+                state = state,
+                powerKw = powerKw,
+                dayKwh = dayKwh,
+                monthKwh = monthKwh,
+                updatedAt = System.currentTimeMillis()
+            )
+            TeslaFleetTelemetryCache.updateWallConnector(summary)
+            val cfg = prefs.loadBridgeConfig()
+            if (cfg.isLinked && cfg.userKey.isNotBlank()) {
+                siteUploader.uploadWallConnector(cfg.userKey, summary)
+            }
+            summary
+        }
+    }
+
+    suspend fun sendFleetCommand(
+        commandId: String,
+        args: Map<String, String> = emptyMap(),
+        vinOverride: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val (bearer, base) = resolveActiveFleetBearer()
+            ?: return@withContext Result.failure(IllegalStateException("not_configured"))
+        val vin = SecurePrefsRepository.sanitizeVinKey(
+            vinOverride.ifBlank { prefs.loadBridgeConfig().vin.ifBlank { prefs.getTeslaApiVin() } }
+        )
+        if (vin.length != 17) return@withContext Result.failure(IllegalStateException("no_vehicle"))
+
+        val (endpoint, payloadJson) = when (commandId.lowercase()) {
+            "wake" -> "$base/api/1/vehicles/$vin/wake_up" to "{}"
+            "lock" -> "$base/api/1/vehicles/$vin/command/door_lock" to "{}"
+            "unlock" -> "$base/api/1/vehicles/$vin/command/door_unlock" to "{}"
+            "climate-on" -> "$base/api/1/vehicles/$vin/command/auto_conditioning_start" to "{}"
+            "climate-off" -> "$base/api/1/vehicles/$vin/command/auto_conditioning_stop" to "{}"
+            "climate-set-temp" -> {
+                val t = args["TEMP"]?.toDoubleOrNull() ?: args["temp"]?.toDoubleOrNull() ?: 21.0
+                "$base/api/1/vehicles/$vin/command/set_temps" to buildJsonObject {
+                    put("driver_temp", t)
+                    put("passenger_temp", t)
+                }.toString()
+            }
+            "windows-vent" -> "$base/api/1/vehicles/$vin/command/window_control" to buildJsonObject {
+                put("command", "vent"); put("lat", 0.0); put("lon", 0.0)
+            }.toString()
+            "windows-close" -> "$base/api/1/vehicles/$vin/command/window_control" to buildJsonObject {
+                put("command", "close"); put("lat", 0.0); put("lon", 0.0)
+            }.toString()
+            "charging-start" -> "$base/api/1/vehicles/$vin/command/charge_start" to "{}"
+            "charging-stop" -> "$base/api/1/vehicles/$vin/command/charge_stop" to "{}"
+            "charging-set-limit" -> {
+                val pct = args["PERCENT"]?.toIntOrNull() ?: args["limit"]?.toIntOrNull() ?: 80
+                "$base/api/1/vehicles/$vin/command/set_charge_limit" to buildJsonObject {
+                    put("percent", pct.coerceIn(50, 100))
+                }.toString()
+            }
+            "charging-set-amps" -> {
+                val amps = args["AMPS"]?.toIntOrNull() ?: args["amps"]?.toIntOrNull() ?: 16
+                "$base/api/1/vehicles/$vin/command/set_charging_amps" to buildJsonObject {
+                    put("charging_amps", amps.coerceIn(5, 48))
+                }.toString()
+            }
+            "trunk-open" -> "$base/api/1/vehicles/$vin/command/actuate_trunk" to buildJsonObject { put("which_trunk", "rear") }.toString()
+            "frunk-open" -> "$base/api/1/vehicles/$vin/command/actuate_trunk" to buildJsonObject { put("which_trunk", "front") }.toString()
+            "honk" -> "$base/api/1/vehicles/$vin/command/honk_horn" to "{}"
+            "flash-lights" -> "$base/api/1/vehicles/$vin/command/flash_lights" to "{}"
+            "sentry-mode" -> {
+                val on = args["ON"]?.equals("true", ignoreCase = true) ?: true
+                "$base/api/1/vehicles/$vin/command/set_sentry_mode" to buildJsonObject { put("on", on) }.toString()
+            }
+            "share-nav", "navigation-request" -> {
+                val addr = args["ADDRESS"] ?: args["address"] ?: args["text"] ?: ""
+                "$base/api/1/vehicles/$vin/command/navigation_request" to buildJsonObject {
+                    put("type", "share_ext_content_raw")
+                    put("locale", "ka-GE")
+                    put("timestamp_ms", System.currentTimeMillis().toString())
+                    put("value", buildJsonObject { put("android.intent.extra.TEXT", addr) })
+                }.toString()
+            }
+            else -> return@withContext Result.failure(IllegalArgumentException("unsupported:$commandId"))
+        }
+
+        val req = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $bearer")
+            .header("Accept", "application/json")
+            .post(payloadJson.toRequestBody(jsonMediaType))
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.code == 403 || resp.code == 406) {
+                    if (raw.contains("vehicle command protocol", ignoreCase = true) ||
+                        raw.contains("virtual key", ignoreCase = true) ||
+                        raw.contains("signed", ignoreCase = true)
+                    ) {
+                        throw IllegalStateException("virtual_key_required")
+                    }
+                }
+                if (!resp.isSuccessful) {
+                    val hint = extractErrorHint(raw)
+                    throw IllegalStateException("HTTP ${resp.code}${if (hint.isNotBlank()) " · $hint" else ""}")
+                }
+                "ok"
+            }
+        }
+    }
+
+    private suspend fun publishFleetStatusIfLinked(
+        connected: Boolean,
+        provider: String = "",
+        vin: String = "",
+        region: String = ""
+    ) {
+        val cfg = prefs.loadBridgeConfig()
+        if (!cfg.isLinked || cfg.userKey.isBlank()) return
+        runCatching {
+            siteUploader.uploadFleetStatus(cfg.userKey, connected, provider, vin, region)
+        }
+    }
+
+    private suspend fun pushTelemetryToSiteIfLinked(
+        rawJson: String,
+        vin: String,
+        preMapped: VehicleTelemetryPayload? = null
+    ): Boolean {
         val cfg = prefs.loadBridgeConfig()
         val targetVin = SecurePrefsRepository.sanitizeVinKey(vin.ifBlank { cfg.vin })
         if (!cfg.isLinked || cfg.userKey.isBlank() || targetVin.length != 17) return false
         return runCatching {
-            val payload = TelemetryMapper.mapToVehiclePayload(rawJson)
+            val payload = preMapped ?: TelemetryMapper.mapToVehiclePayload(rawJson)
             val writeRes = siteUploader.uploadVehicleTelemetry(cfg.userKey, targetVin, payload)
+            val rt = payload.route
+            if (rt?.lat != null && rt.lng != null) {
+                runCatching {
+                    siteUploader.uploadVehicleLocation(
+                        userKey = cfg.userKey,
+                        vin = targetVin,
+                        location = VehicleLocationRecord(
+                            lat = rt.lat,
+                            lng = rt.lng,
+                            heading = rt.heading?.toDouble(),
+                            accuracy = 10.0,
+                            speedKmh = payload.speed,
+                            updatedAt = System.currentTimeMillis(),
+                            source = "tesla_fleet"
+                        )
+                    )
+                }
+            }
+            publishFleetStatusIfLinked(
+                connected = true,
+                provider = prefs.getTeslaApiProvider(),
+                vin = targetVin,
+                region = prefs.getTeslaApiRegion()
+            )
             writeRes is RtdbWriteResult.Success
         }.getOrDefault(false)
     }
@@ -489,8 +814,13 @@ class TeslaTokenVaultClient(
                 resolvedVin
             }
         }
+        val dataUrl = if (base.contains("fleet-api", ignoreCase = true)) {
+            "$base/api/1/vehicles/$targetId/vehicle_data?endpoints=charge_state%3Bclimate_state%3Bdrive_state%3Blocation_data%3Bvehicle_config%3Bvehicle_state"
+        } else {
+            "$base/api/1/vehicles/$targetId/vehicle_data"
+        }
         val dataReq = Request.Builder()
-            .url("$base/api/1/vehicles/$targetId/vehicle_data")
+            .url(dataUrl)
             .header("Authorization", "Bearer $bearerToken")
             .header("Accept", "application/json")
             .header("User-Agent", TESLA_USER_AGENT)

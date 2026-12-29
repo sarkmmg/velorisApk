@@ -569,6 +569,8 @@ fun TeslaTokenVaultCard(
                                             feedbackIsError = res.code != "asleep"
                                         }
                                     }
+                                    client.fetchWallConnector()
+                                    client.fetchFleetVehicles()
                                 } finally {
                                     busy = false
                                 }
@@ -630,6 +632,127 @@ fun TeslaTokenVaultCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+
+                // Virtual Key 1-tap pairing for internet commands (https://tesla.com/_ak/t-you-8ea41.web.app)
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://tesla.com/_ak/t-you-8ea41.web.app"))
+                            )
+                        }
+                    },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = null,
+                        tint = S3xyCyan,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.tesla_vault_virtual_key_button),
+                        color = TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+
+                val fleetVehicles by com.teslakey.companion.server.TeslaFleetTelemetryCache.vehicles.collectAsState()
+                val wallConnector by com.teslakey.companion.server.TeslaFleetTelemetryCache.wallConnector.collectAsState()
+
+                if (fleetVehicles.size > 1) {
+                    Surface(
+                        color = SurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "🚘 Tesla ანგარიშის მანქანები (${fleetVehicles.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondary
+                            )
+                            fleetVehicles.forEach { car ->
+                                val isActive = car.vin.equals(vin, ignoreCase = true) || car.vin.equals(status.vin, ignoreCase = true)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${if (isActive) "✅ " else "• "}${car.displayName} (…${car.vin.takeLast(6)})",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isActive) EmeraldNominal else TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = car.state,
+                                        fontSize = 10.5.sp,
+                                        color = if (car.state.equals("online", ignoreCase = true)) EmeraldNominal else TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                wallConnector?.let { wc ->
+                    Surface(
+                        color = EmeraldNominal.copy(alpha = 0.09f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "🏠 ${wc.name}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = wc.state.ifBlank { "მზადაა" },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = EmeraldNominal
+                                )
+                            }
+                            val pwr = wc.powerKw?.let { "${it} kW" } ?: "0.0 kW"
+                            val day = wc.dayKwh?.let { "დღეს ${it} kWh" } ?: ""
+                            val mon = wc.monthKwh?.let { "თვე ${it} kWh" } ?: ""
+                            val line = listOf(pwr, day, mon).filter { it.isNotBlank() }.joinToString(" · ")
+                            Text(
+                                text = line,
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                        }
                     }
                 }
             }

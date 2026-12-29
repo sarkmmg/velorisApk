@@ -412,6 +412,145 @@ fun TelemetryScreen(
                         fontFamily = FontFamily.Monospace,
                         color = TextSecondary
                     )
+                    telemetry.softwareUpdate?.let { swu ->
+                        val pct = swu.installPct?.takeIf { it > 0 } ?: swu.downloadPct ?: 0
+                        if (!swu.version.isNullOrBlank() || pct > 0) {
+                            Text(
+                                text = "⬇️ განახლება ${swu.version.orEmpty()}: $pct% (${swu.status.orEmpty()})",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldNominal
+                            )
+                        }
+                    }
+                    telemetry.batteryHealth?.let { bh ->
+                        if (bh.healthPct != null) {
+                            Text(
+                                text = "💚 ბატარეის ჯანმრთელობა: ~${bh.healthPct}% (100% ≈ ${bh.estFullKm ?: "--"} km)",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldNominal
+                            )
+                        }
+                    }
+                    if (telemetry.charging?.batteryHeaterOn == true || telemetry.charging?.preconditioning == true) {
+                        Text(
+                            text = "🔥 ბატარეის გათბობა / Preconditioning აქტიურია",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberWarning
+                        )
+                    }
+                    telemetry.charging?.let { ch ->
+                        if (ch.fastChargerPresent == true || (ch.powerKw ?: 0.0) > 0.2) {
+                            val kind = if (ch.fastChargerPresent == true || (ch.powerKw ?: 0.0) >= 23.0) {
+                                "⚡ ჩქარი DC${ch.fastChargerType?.let { " ($it)" } ?: ""}"
+                            } else {
+                                "🔌 ნელი AC${ch.chargerPhases?.let { " · ${it}P" } ?: ""}"
+                            }
+                            Text(
+                                text = "$kind${ch.energyAddedKwh?.let { " · +${it} kWh" } ?: ""}",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Fleet Extended Status Card (4 windows, seats/steering, modes, config, active route)
+            val hasFleetDetails = telemetry.windows != null || telemetry.seats != null ||
+                telemetry.modes != null || telemetry.config != null || telemetry.route != null
+            if (hasFleetDetails) {
+                Surface(
+                    color = SurfaceCard,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, HairlineBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Fleet API · სრული სტატუსი და კომპლექტაცია",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        telemetry.windows?.let { w ->
+                            fun wStr(b: Boolean?) = when (b) { true -> "ღია"; false -> "დახ."; null -> "—" }
+                            Text(
+                                text = "🪟 ფანჯრები: FL ${wStr(w.fl)} · FR ${wStr(w.fr)} · RL ${wStr(w.rl)} · RR ${wStr(w.rr)}",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        telemetry.seats?.let { s ->
+                            val parts = buildList {
+                                s.fl?.takeIf { it > 0 }?.let { add("მძღ.$it") }
+                                s.fr?.takeIf { it > 0 }?.let { add("მგზ.$it") }
+                                s.rl?.takeIf { it > 0 }?.let { add("უ.მარცხ.$it") }
+                                s.rc?.takeIf { it > 0 }?.let { add("უ.შუა$it") }
+                                s.rr?.takeIf { it > 0 }?.let { add("უ.მარჯვ.$it") }
+                                if (s.steeringWheel == true) add("საჭე🔥")
+                            }
+                            Text(
+                                text = "🔥 გათბობა: ${if (parts.isEmpty()) "გამორთული" else parts.joinToString(" · ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (parts.isEmpty()) TextSecondary else AmberWarning
+                            )
+                        }
+                        telemetry.modes?.let { m ->
+                            val mParts = buildList {
+                                m.pinToDrive?.let { add("PIN:${if (it) "ON" else "OFF"}") }
+                                m.valet?.let { add("Valet:${if (it) "ON" else "OFF"}") }
+                                m.speedLimitActive?.let { add("Limit:${if (it) "${m.speedLimitKmh ?: ""}km/h" else "OFF"}") }
+                                m.climateKeeper?.takeIf { it.isNotBlank() && it != "off" }?.let { add("Climate:$it") }
+                                m.cabinOverheat?.takeIf { it.isNotBlank() }?.let { add("Overheat:$it") }
+                                m.dashcam?.takeIf { it.isNotBlank() }?.let { add("Dashcam:$it") }
+                                if (m.inService == true) add("🔧 Service")
+                            }
+                            if (mParts.isNotEmpty()) {
+                                Text(
+                                    text = "🛡️ ${mParts.joinToString(" · ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        telemetry.config?.let { c ->
+                            val cParts = listOfNotNull(
+                                c.exteriorColor?.let { "ფერი: $it" },
+                                c.wheelType?.let { "დისკები: $it" },
+                                c.driverAssist?.let { "FSD: $it" },
+                                c.trim?.let { "Trim: $it" }
+                            )
+                            if (cParts.isNotEmpty()) {
+                                Text(
+                                    text = "🎨 ${cParts.joinToString(" · ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        telemetry.route?.let { r ->
+                            val rParts = buildList {
+                                r.destination?.let { add("🧭 $it") }
+                                r.kmToArrival?.let { add("${it.roundToInt()} km") }
+                                r.minToArrival?.let { add("${it} წთ") }
+                                r.energyAtArrival?.let { add("🔋 ჩასვლისას $it%") }
+                                r.powerKw?.let { add("⚡ ${it} kW") }
+                            }
+                            if (rParts.isNotEmpty()) {
+                                Text(
+                                    text = rParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = EmeraldNominal
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

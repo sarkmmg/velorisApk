@@ -535,8 +535,8 @@
     <string name="tesla_vault_desc">ინახება მხოლოდ შენს ტელეფონში, Android Keystore-ში (AES-256-GCM). არასდროს იგზავნება Render-ზე ან Firebase-ში — აპი პირდაპირ უკავშირდება Tesla API-ს და საიტზე მხოლოდ მზა ტელემეტრია იგზავნება.</string>
     <string name="tesla_vault_input_label">Tesla API ტოკენი (დაფარული)</string>
     <string name="tesla_vault_save_button">დაშიფვრა და შენახვა</string>
-    <string name="tesla_vault_refresh_button">განახლება / სინქი</string>
-    <string name="tesla_vault_delete_button">ტოკენის წაშლა</string>
+    <string name="tesla_vault_refresh_button">განახლება</string>
+    <string name="tesla_vault_delete_button">წაშლა</string>
     <string name="tesla_vault_saved_ok">ტოკენი დაშიფრულია Android Keystore-ში (AES-256-GCM) და შემოწმებულია.</string>
     <string name="tesla_vault_deleted_ok">დაშიფრული ტოკენი წაიშალა მოწყობილობიდან.</string>
     <string name="tesla_vault_synced_site">საიტზე გაგზავნილია</string>
@@ -546,10 +546,11 @@
     <string name="tesla_vault_err_no_vehicle">ამ ტოკენზე მანქანა ვერ მოიძებნა.</string>
     <string name="tesla_vault_err_asleep">მანქანა ძილშია — ტოკენი შეინახა, მონაცემები გაღვიძებისას განახლდება.</string>
     <string name="tesla_vault_err_generic">Tesla API-სთან კავშირი ვერ დამყარდა — შეამოწმე ინტერნეტი ან რეგიონი (EU/NA).</string>
-    <string name="tesla_vault_err_owner_blocked">Tesla-მ დაბლოკა ძველი Owner API (HTTP 403) — სცადე Tesla Access ტოკენი, Teslemetry ან Tessie.</string>
+    <string name="tesla_vault_err_owner_blocked">Tesla-მ დაბლოკა ძველი Owner API (HTTP 403) — გამოიყენე „Tesla-თი შესვლა“.</string>
     <string name="tesla_vault_google_reauth_button">Google სესიის დადასტურება</string>
-    <string name="tesla_vault_fleet_signin_button">Tesla-თი შესვლა (ოფიციალური Fleet API)</string>
+    <string name="tesla_vault_fleet_signin_button">Tesla-თი შესვლა</string>
     <string name="tesla_vault_fleet_signin_hint">ოფიციალური Tesla OAuth 2.0 — შენი ტოკენი დაშიფრულია მხოლოდ ამ ტელეფონში.</string>
+    <string name="tesla_vault_virtual_key_button">ვირტუალური გასაღების დამატება</string>
     <string name="tesla_vault_manual_section_toggle">ხელით ტოკენი (Teslemetry / Tessie / სხვა)</string>
     <string name="tesla_vault_err_fleet_unconfigured">Render-ზე ჯერ არ არის დამატებული TESLA_FLEET_CLIENT_ID / TESLA_FLEET_CLIENT_SECRET.</string>
     <string name="tesla_vault_err_oauth_cancelled">Tesla-თი შესვლა გაუქმდა ან უარყოფილია.</string>

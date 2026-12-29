@@ -426,6 +426,38 @@ class TeslaMediaServerClient(
         patchJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/telemetry", bodyJson)
     }
 
+    suspend fun uploadWallConnector(
+        userKey: String,
+        summary: com.teslakey.companion.telemetry.WallConnectorSummary
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext RtdbWriteResult.Error("Missing userKey")
+        val bodyJson = json.encodeToString(
+            com.teslakey.companion.telemetry.WallConnectorSummary.serializer(),
+            summary
+        )
+        putJson("${encodeSegment(cleanKey)}/wallConnector", bodyJson)
+    }
+
+    suspend fun uploadFleetStatus(
+        userKey: String,
+        connected: Boolean,
+        provider: String,
+        vin: String,
+        region: String
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext RtdbWriteResult.Error("Missing userKey")
+        val bodyJson = kotlinx.serialization.json.buildJsonObject {
+            put("connected", kotlinx.serialization.json.JsonPrimitive(connected))
+            put("provider", kotlinx.serialization.json.JsonPrimitive(provider))
+            put("vin", kotlinx.serialization.json.JsonPrimitive(vin))
+            put("region", kotlinx.serialization.json.JsonPrimitive(region))
+            put("updatedAt", kotlinx.serialization.json.JsonPrimitive(System.currentTimeMillis()))
+        }.toString()
+        putJson("${encodeSegment(cleanKey)}/fleetStatus", bodyJson)
+    }
+
     suspend fun syncVehicleSettings(
         userKey: String,
         vin: String,
