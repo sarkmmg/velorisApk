@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,11 +68,12 @@ private val VAULT_PROVIDERS = listOf(
 private val VAULT_REGIONS = listOf("eu" to "EU", "na" to "NA", "ap" to "AP")
 
 /**
- * Encrypted Tesla API Token Vault card for ConnectionScreen.
+ * Direct-on-device encrypted Tesla API Token card.
  *
- * - Token input is strictly password-masked (no reveal toggle) and kept in transient RAM only
- *   (remember, never rememberSaveable) and wiped immediately after submission.
- * - Token is encrypted server-side with AES-256-GCM + HKDF-SHA256 and never returned back.
+ * - Token input is strictly password-masked (no reveal toggle), kept in transient RAM only
+ *   (remember, never rememberSaveable), and wiped immediately after saving.
+ * - Stored strictly inside hardware-backed Android Keystore AES-256-GCM EncryptedSharedPreferences.
+ * - Never sent to Render or Firebase; only normalized telemetry is pushed to the website.
  */
 @Composable
 fun TeslaTokenVaultCard(
@@ -80,7 +82,8 @@ fun TeslaTokenVaultCard(
     authRefreshKey: Any = Unit,
     onSignInWithGoogle: (() -> Unit)? = null
 ) {
-    val client = remember { TeslaTokenVaultClient() }
+    val context = LocalContext.current
+    val client = remember(context) { TeslaTokenVaultClient(context) }
     val scope = rememberCoroutineScope()
 
     var status by remember { mutableStateOf(TeslaVaultStatus()) }
@@ -90,21 +93,17 @@ fun TeslaTokenVaultCard(
     var busy by remember { mutableStateOf(false) }
     var feedbackText by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
-    var needsGoogleAuth by remember { mutableStateOf(false) }
     var liveSummary by remember { mutableStateOf<TeslaVaultTelemetrySummary?>(null) }
 
-    val errAuthRequired = stringResource(R.string.tesla_vault_err_auth)
-    val errVaultNotCfg = stringResource(R.string.tesla_vault_err_server_cfg)
     val errBadToken = stringResource(R.string.tesla_vault_err_bad_token)
     val errNoVehicle = stringResource(R.string.tesla_vault_err_no_vehicle)
     val errAsleep = stringResource(R.string.tesla_vault_err_asleep)
     val errGeneric = stringResource(R.string.tesla_vault_err_generic)
     val msgSaved = stringResource(R.string.tesla_vault_saved_ok)
     val msgDeleted = stringResource(R.string.tesla_vault_deleted_ok)
+    val msgSynced = stringResource(R.string.tesla_vault_synced_site)
 
     fun mapError(code: String): String = when (code) {
-        "auth_required", "unauthorized" -> errAuthRequired
-        "vault_not_configured" -> errVaultNotCfg
         "bad_token" -> errBadToken
         "no_vehicle" -> errNoVehicle
         "asleep" -> errAsleep
@@ -117,16 +116,8 @@ fun TeslaTokenVaultCard(
                 status = res.status
                 selectedProvider = res.status.provider
                 selectedRegion = res.status.region
-                needsGoogleAuth = false
-                if (feedbackText == errAuthRequired) feedbackText = null
             }
-            is TeslaVaultStatusResult.Error -> {
-                if (res.code == "auth_required" || res.code == "unauthorized") {
-                    needsGoogleAuth = true
-                    feedbackText = errAuthRequired
-                    feedbackIsError = true
-                }
-            }
+            is TeslaVaultStatusResult.Error -> Unit
         }
     }
 
@@ -207,7 +198,7 @@ fun TeslaTokenVaultCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "AES-256-GCM · $pLabel$vinSuffix",
+                                text = "Keystore AES-256 · $pLabel$vinSuffix",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = TextPrimary
@@ -221,8 +212,9 @@ fun TeslaTokenVaultCard(
                                 false -> "🔓"
                                 null -> ""
                             }
+                            val syncTag = if (s.syncedToSite) " · $msgSynced" else ""
                             Text(
-                                text = "🔋 $batt · $range $lockStr ${s.chargingState}".trim(),
+                                text = "🔋 $batt · $range $lockStr ${s.chargingState}$syncTag".trim(),
                                 fontSize = 11.5.sp,
                                 color = TextSecondary
                             )
@@ -299,7 +291,7 @@ fun TeslaTokenVaultCard(
                 }
             }
 
-            // Password-masked Tesla token input (never visible, never persisted locally)
+            // Password-masked Tesla token input (never visible, stored only in hardware Keystore AES-256-GCM)
             OutlinedTextField(
                 value = tokenInput,
                 onValueChange = { tokenInput = it },
@@ -338,6 +330,10 @@ fun TeslaTokenVaultCard(
                                     status = res.status
                                     feedbackText = msgSaved
                                     feedbackIsError = false
+                                    when (val tRes = client.fetchLiveTelemetry()) {
+                                        is TeslaVaultTelemetryResult.Success -> liveSummary = tRes.summary
+                                        is TeslaVaultTelemetryResult.Error -> Unit
+                                    }
                                 }
                                 is TeslaVaultStatusResult.Error -> {
                                     feedbackText = mapError(res.code)
@@ -468,44 +464,23 @@ fun TeslaTokenVaultCard(
                     border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (feedbackIsError) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = feedbackText.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextPrimary,
-                                lineHeight = 16.sp
-                            )
-                        }
-                        if (needsGoogleAuth && onSignInWithGoogle != null) {
-                            OutlinedButton(
-                                onClick = onSignInWithGoogle,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.7f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(38.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.tesla_vault_google_reauth_button),
-                                    color = TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = if (feedbackIsError) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = feedbackText.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            lineHeight = 16.sp
+                        )
                     }
                 }
             }

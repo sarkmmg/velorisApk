@@ -479,6 +479,49 @@ class SecurePrefsRepository(context: Context) {
         return cleaned
     }
 
+    fun saveTeslaApiToken(
+        rawToken: String,
+        provider: String,
+        region: String,
+        vin: String
+    ) {
+        val cleanToken = rawToken.trim()
+        if (cleanToken.isEmpty()) return
+        prefs.edit()
+            .putString(KEY_TESLA_API_TOKEN, cleanToken)
+            .putString(KEY_TESLA_API_PROVIDER, provider.trim().lowercase().ifBlank { "tesla_refresh" })
+            .putString(KEY_TESLA_API_REGION, region.trim().lowercase().ifBlank { "eu" })
+            .putString(KEY_TESLA_API_VIN, sanitizeVinKey(vin))
+            .putLong(KEY_TESLA_API_UPDATED_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    /** Returns the stored Tesla API token from AES-256-GCM EncryptedSharedPreferences (never log or expose to UI). */
+    fun getTeslaApiToken(): String = prefs.getString(KEY_TESLA_API_TOKEN, "")?.trim().orEmpty()
+
+    fun hasTeslaApiToken(): Boolean = getTeslaApiToken().length >= 16
+
+    fun getTeslaApiProvider(): String =
+        prefs.getString(KEY_TESLA_API_PROVIDER, "tesla_refresh")?.trim()?.lowercase().orEmpty().ifBlank { "tesla_refresh" }
+
+    fun getTeslaApiRegion(): String =
+        prefs.getString(KEY_TESLA_API_REGION, "eu")?.trim()?.lowercase().orEmpty().ifBlank { "eu" }
+
+    fun getTeslaApiVin(): String =
+        sanitizeVinKey(prefs.getString(KEY_TESLA_API_VIN, "") ?: "")
+
+    fun getTeslaApiUpdatedAt(): Long = prefs.getLong(KEY_TESLA_API_UPDATED_AT, 0L)
+
+    fun clearTeslaApiToken() {
+        prefs.edit()
+            .remove(KEY_TESLA_API_TOKEN)
+            .remove(KEY_TESLA_API_PROVIDER)
+            .remove(KEY_TESLA_API_REGION)
+            .remove(KEY_TESLA_API_VIN)
+            .remove(KEY_TESLA_API_UPDATED_AT)
+            .apply()
+    }
+
     companion object {
         const val DEFAULT_SERVER_BASE_URL = "https://teslamedia.onrender.com"
         const val RTDB_BASE_URL = "https://t-you-8ea41-default-rtdb.europe-west1.firebasedatabase.app/teslamedia"
@@ -666,6 +709,11 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_VENT_AUTO_CLOSE_MINUTES = "s3xy_vent_auto_close_minutes"
         private const val KEY_VEHICLES_JSON = "s3xy_vehicles_garage_json"
         private const val KEY_FIREBASE_ID_TOKEN = "s3xy_firebase_id_token"
+        private const val KEY_TESLA_API_TOKEN = "s3xy_tesla_api_token_enc"
+        private const val KEY_TESLA_API_PROVIDER = "s3xy_tesla_api_provider"
+        private const val KEY_TESLA_API_REGION = "s3xy_tesla_api_region"
+        private const val KEY_TESLA_API_VIN = "s3xy_tesla_api_vin"
+        private const val KEY_TESLA_API_UPDATED_AT = "s3xy_tesla_api_updated_at"
 
         private const val LEGACY_PAIR_CODE = "teslamedia_pair_code"
         private const val LEGACY_PAIR_TOKEN = "teslamedia_pair_token"
