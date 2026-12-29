@@ -148,7 +148,7 @@ class TeslaTokenVaultClient(
         if (rawToken.length < 16) return@withContext TeslaVaultTelemetryResult.Error("not_configured")
         val provider = prefs.getTeslaApiProvider()
         val region = prefs.getTeslaApiRegion()
-        val savedVin = prefs.getTeslaApiVin().ifBlank { prefs.loadBridgeConfig().vin }
+        val savedVin = prefs.loadBridgeConfig().vin.ifBlank { prefs.getTeslaApiVin() }
 
         when (val res = fetchRawFromProvider(rawToken, provider, region, savedVin)) {
             is RawFetchResult.Ok -> {
