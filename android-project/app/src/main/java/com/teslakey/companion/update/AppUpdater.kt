@@ -44,6 +44,13 @@ data class UpdateInfo(
     val releaseNotes: String
 )
 
+data class ReleaseHistoryItem(
+    val tagName: String,
+    val versionLabel: String,
+    val publishedDate: String,
+    val notes: String
+)
+
 sealed interface UpdateCheckResult {
     data class UpdateAvailable(val info: UpdateInfo) : UpdateCheckResult
     data class UpToDate(val latestTag: String?, val remoteCode: Int?) : UpdateCheckResult
@@ -411,13 +418,59 @@ class AppUpdater(
         }
     }
 
+    suspend fun fetchReleaseHistory(limit: Int = 10): List<ReleaseHistoryItem> = withContext(Dispatchers.IO) {
+        val count = limit.coerceIn(1, 20)
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("https://api.github.com/repos/$REPO_SLUG/releases?per_page=$count").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = API_TIMEOUT_MS
+                readTimeout = API_TIMEOUT_MS
+                instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            }
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val bodyText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = runCatching { jsonParser.parseToJsonElement(bodyText) as? JsonArray }.getOrNull()
+                ?: return@withContext emptyList()
+            arr.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (tag.isBlank()) return@mapNotNull null
+                val published = obj["published_at"]?.jsonPrimitive?.contentOrNull?.take(10).orEmpty()
+                val rawBody = obj["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val cleaned = rawBody.lines()
+                    .map { it.trimEnd() }
+                    .filterNot { it.startsWith("## ") }
+                    .joinToString("\n")
+                    .trim()
+                    .ifBlank { rawBody }
+                ReleaseHistoryItem(
+                    tagName = tag,
+                    versionLabel = normalizeVersionLabel(tag),
+                    publishedDate = published,
+                    notes = cleaned
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun installViaPackageInstallerSession(context: Context, apkFile: File) {
         val packageInstaller = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             setSize(apkFile.length())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             }
         }
 

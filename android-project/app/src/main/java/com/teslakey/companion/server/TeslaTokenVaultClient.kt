@@ -5,10 +5,14 @@ import android.util.Base64
 import com.teslakey.companion.data.SecurePrefsRepository
 import com.teslakey.companion.telemetry.TelemetryMapper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -23,9 +27,41 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
+data class TeslaFleetCallbackPayload(
+    val code: String = "",
+    val state: String = "",
+    val error: String = "",
+    val receivedAtMs: Long = System.currentTimeMillis()
+)
+
+object TeslaFleetOAuthHolder {
+    private val _pending = MutableStateFlow<TeslaFleetCallbackPayload?>(null)
+    val pending: StateFlow<TeslaFleetCallbackPayload?> = _pending.asStateFlow()
+
+    @Volatile
+    var expectedState: String = ""
+
+    fun emit(code: String, state: String, error: String) {
+        _pending.value = TeslaFleetCallbackPayload(code = code, state = state, error = error)
+    }
+
+    fun consume() {
+        _pending.value = null
+    }
+}
+
+data class TeslaFleetOAuthConfig(
+    val configured: Boolean = false,
+    val clientId: String = "",
+    val domain: String = "",
+    val redirectUri: String = "",
+    val authorizeUrl: String = "https://auth.tesla.com/oauth2/v3/authorize",
+    val scopes: String = "openid offline_access user_data vehicle_device_data vehicle_location"
+)
+
 data class TeslaVaultStatus(
     val configured: Boolean = false,
-    val provider: String = "tesla_refresh",
+    val provider: String = "tesla_fleet",
     val region: String = "eu",
     val vin: String = "",
     val updatedAt: Long = 0L
@@ -119,6 +155,100 @@ class TeslaTokenVaultClient(
         }
     }
 
+    private fun serverBaseUrl(): String {
+        val raw = prefs.loadBridgeConfig().serverBaseUrl.trim().trimEnd('/')
+        return raw.ifBlank { TeslaMediaServerClient.SERVER_BASE.trimEnd('/') }
+    }
+
+    suspend fun fetchFleetOAuthConfig(): Result<TeslaFleetOAuthConfig> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${serverBaseUrl()}/api/tesla-fleet/config")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val obj = parseObj(resp.body?.string())
+                if (!resp.isSuccessful || obj == null) {
+                    throw IllegalStateException("HTTP ${resp.code}")
+                }
+                TeslaFleetOAuthConfig(
+                    configured = obj["configured"]?.jsonPrimitive?.booleanOrNull == true,
+                    clientId = obj["clientId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    domain = obj["domain"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    redirectUri = obj["redirectUri"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    authorizeUrl = obj["authorizeUrl"]?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { it.startsWith("https://") }
+                        ?: "https://auth.tesla.com/oauth2/v3/authorize",
+                    scopes = obj["scopes"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        .ifBlank { "openid offline_access user_data vehicle_device_data vehicle_location" }
+                )
+            }
+        }
+    }
+
+    suspend fun exchangeFleetOAuthCode(
+        code: String,
+        region: String,
+        vin: String
+    ): TeslaVaultStatusResult = withContext(Dispatchers.IO) {
+        val cleanCode = code.trim()
+        if (cleanCode.length < 8) return@withContext TeslaVaultStatusResult.Error("bad_token")
+        val cleanRegion = region.trim().lowercase().takeIf { it in FLEET_REGIONS } ?: "eu"
+        var resolvedVin = SecurePrefsRepository.sanitizeVinKey(vin)
+
+        val body = buildJsonObject {
+            put("code", cleanCode)
+            put("region", cleanRegion)
+        }.toString()
+        val req = Request.Builder()
+            .url("${serverBaseUrl()}/api/tesla-fleet/exchange")
+            .header("Accept", "application/json")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        val exObj = runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                resp.code to parseObj(resp.body?.string())
+            }
+        }.getOrNull() ?: return@withContext TeslaVaultStatusResult.Error("network", "server unreachable")
+
+        val (httpCode, obj) = exObj
+        if (httpCode !in 200..299 || obj?.get("ok")?.jsonPrimitive?.booleanOrNull != true) {
+            val errCode = obj?.get("error")?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "exchange_failed" }
+            val detail = obj?.get("detail")?.jsonPrimitive?.contentOrNull.orEmpty()
+            return@withContext TeslaVaultStatusResult.Error(errCode, detail)
+        }
+
+        val accessToken = obj["access_token"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val expiresSec = (obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 28800L).coerceIn(300L, 28800L)
+        if (accessToken.length < 16) return@withContext TeslaVaultStatusResult.Error("exchange_failed")
+
+        val tokenToStore = if (refreshToken.length >= 16) refreshToken else accessToken
+        synchronized(accessCacheLock) {
+            cachedRefreshHash = tokenToStore.hashCode()
+            cachedAccessToken = accessToken
+            cachedAccessExpMs = System.currentTimeMillis() + expiresSec * 1000L
+        }
+
+        when (val check = tryFleetRegions(accessToken, cleanRegion, resolvedVin, rotatedRefresh = tokenToStore)) {
+            is RawFetchResult.Ok -> {
+                if (resolvedVin.isBlank() && check.vin.length == 17) resolvedVin = check.vin
+                val finalRegion = check.resolvedRegion.ifBlank { cleanRegion }
+                prefs.saveTeslaApiToken(tokenToStore, "tesla_fleet", finalRegion, resolvedVin)
+                pushTelemetryToSiteIfLinked(check.rawJson, resolvedVin)
+                TeslaVaultStatusResult.Success(currentStatus())
+            }
+            is RawFetchResult.Asleep -> {
+                if (resolvedVin.isBlank() && check.vin.length == 17) resolvedVin = check.vin
+                val finalRegion = check.resolvedRegion.ifBlank { cleanRegion }
+                prefs.saveTeslaApiToken(tokenToStore, "tesla_fleet", finalRegion, resolvedVin)
+                TeslaVaultStatusResult.Success(currentStatus())
+            }
+            is RawFetchResult.Err -> TeslaVaultStatusResult.Error(check.code, check.detail)
+        }
+    }
+
     suspend fun getStatus(): TeslaVaultStatusResult = withContext(Dispatchers.IO) {
         TeslaVaultStatusResult.Success(currentStatus())
     }
@@ -150,7 +280,8 @@ class TeslaTokenVaultClient(
                 }
                 if (check.resolvedProvider.isNotBlank()) cleanProvider = check.resolvedProvider
                 val tokenToStore = check.rotatedRefreshToken?.takeIf { it.length >= 16 } ?: trimmed
-                prefs.saveTeslaApiToken(tokenToStore, cleanProvider, cleanRegion, resolvedVin)
+                val finalRegion = check.resolvedRegion.ifBlank { cleanRegion }
+                prefs.saveTeslaApiToken(tokenToStore, cleanProvider, finalRegion, resolvedVin)
                 pushTelemetryToSiteIfLinked(check.rawJson, resolvedVin)
                 TeslaVaultStatusResult.Success(currentStatus())
             }
@@ -160,7 +291,8 @@ class TeslaTokenVaultClient(
                 }
                 if (check.resolvedProvider.isNotBlank()) cleanProvider = check.resolvedProvider
                 val tokenToStore = check.rotatedRefreshToken?.takeIf { it.length >= 16 } ?: trimmed
-                prefs.saveTeslaApiToken(tokenToStore, cleanProvider, cleanRegion, resolvedVin)
+                val finalRegion = check.resolvedRegion.ifBlank { cleanRegion }
+                prefs.saveTeslaApiToken(tokenToStore, cleanProvider, finalRegion, resolvedVin)
                 TeslaVaultStatusResult.Success(currentStatus())
             }
             is RawFetchResult.Err -> TeslaVaultStatusResult.Error(check.code, check.detail)
@@ -182,8 +314,11 @@ class TeslaTokenVaultClient(
 
         when (val res = fetchRawFromProvider(rawToken, provider, region, savedVin)) {
             is RawFetchResult.Ok -> {
-                if (!res.rotatedRefreshToken.isNullOrBlank() && provider == "tesla_refresh") {
-                    prefs.saveTeslaApiToken(res.rotatedRefreshToken, provider, region, res.vin.ifBlank { savedVin })
+                val finalRegion = res.resolvedRegion.ifBlank { region }
+                if (!res.rotatedRefreshToken.isNullOrBlank() && (provider == "tesla_refresh" || provider == "tesla_fleet")) {
+                    prefs.saveTeslaApiToken(res.rotatedRefreshToken, provider, finalRegion, res.vin.ifBlank { savedVin })
+                } else if (finalRegion != region) {
+                    prefs.saveTeslaApiToken(rawToken, provider, finalRegion, res.vin.ifBlank { savedVin })
                 }
                 val payload = TelemetryMapper.mapToVehiclePayload(res.rawJson)
                 val finalVin = res.vin.ifBlank { savedVin }
@@ -223,13 +358,15 @@ class TeslaTokenVaultClient(
             val vin: String,
             val rawJson: String,
             val resolvedProvider: String = "",
-            val rotatedRefreshToken: String? = null
+            val rotatedRefreshToken: String? = null,
+            val resolvedRegion: String = ""
         ) : RawFetchResult()
 
         data class Asleep(
             val vin: String,
             val resolvedProvider: String = "",
-            val rotatedRefreshToken: String? = null
+            val rotatedRefreshToken: String? = null,
+            val resolvedRegion: String = ""
         ) : RawFetchResult()
 
         data class Err(val code: String, val detail: String = "") : RawFetchResult()
@@ -452,6 +589,83 @@ class TeslaTokenVaultClient(
         return sawOwnerBlocked ?: lastErr ?: RawFetchResult.Err("bad_token")
     }
 
+    private fun exchangeFleetRefreshToken(refreshToken: String, region: String): RefreshExchangeResult {
+        val now = System.currentTimeMillis()
+        synchronized(accessCacheLock) {
+            if (cachedRefreshHash == refreshToken.hashCode() && cachedAccessToken != null && cachedAccessExpMs - 60_000L > now) {
+                return RefreshExchangeResult(accessToken = cachedAccessToken, httpCode = 200)
+            }
+        }
+        val body = buildJsonObject {
+            put("refresh_token", refreshToken)
+            put("region", region)
+        }.toString()
+        val req = Request.Builder()
+            .url("${serverBaseUrl()}/api/tesla-fleet/refresh")
+            .header("Accept", "application/json")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val obj = parseObj(resp.body?.string())
+                if (!resp.isSuccessful || obj?.get("ok")?.jsonPrimitive?.booleanOrNull != true) {
+                    val err = obj?.get("error")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val detail = obj?.get("detail")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    return@use RefreshExchangeResult(
+                        httpCode = resp.code,
+                        errorSummary = listOf("Fleet HTTP ${resp.code}", err, detail).filter { it.isNotBlank() }.joinToString(" · ")
+                    )
+                }
+                val tok = obj["access_token"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val rotated = obj["refresh_token"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.length >= 16 }
+                if (tok.length < 16) {
+                    return@use RefreshExchangeResult(httpCode = resp.code, errorSummary = "empty access_token")
+                }
+                val expiresSec = (obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 28800L).coerceIn(300L, 28800L)
+                synchronized(accessCacheLock) {
+                    cachedRefreshHash = (rotated ?: refreshToken).hashCode()
+                    cachedAccessToken = tok
+                    cachedAccessExpMs = System.currentTimeMillis() + expiresSec * 1000L
+                }
+                RefreshExchangeResult(accessToken = tok, rotatedRefreshToken = rotated, httpCode = 200)
+            }
+        }.getOrElse {
+            RefreshExchangeResult(httpCode = 0, errorSummary = "Fleet refresh network error")
+        }
+    }
+
+    private fun tryFleetRegions(
+        bearerToken: String,
+        preferredRegion: String,
+        vin: String,
+        rotatedRefresh: String? = null
+    ): RawFetchResult {
+        val ordered = listOf(preferredRegion.lowercase(), "eu", "na", "ap")
+            .filter { it in FLEET_REGIONS }
+            .distinct()
+        var lastErr: RawFetchResult.Err? = null
+        for (reg in ordered) {
+            val host = FLEET_REGIONS.getValue(reg)
+            when (val r = fetchFromTeslaHost(host, bearerToken, vin, useNumericId = false)) {
+                is RawFetchResult.Ok -> return r.copy(
+                    resolvedProvider = "tesla_fleet",
+                    rotatedRefreshToken = rotatedRefresh,
+                    resolvedRegion = reg
+                )
+                is RawFetchResult.Asleep -> return r.copy(
+                    resolvedProvider = "tesla_fleet",
+                    rotatedRefreshToken = rotatedRefresh,
+                    resolvedRegion = reg
+                )
+                is RawFetchResult.Err -> {
+                    if (r.code == "no_vehicle") return r
+                    lastErr = r
+                }
+            }
+        }
+        return lastErr ?: RawFetchResult.Err("bad_token")
+    }
+
     private fun fetchRawFromProvider(
         rawToken: String,
         provider: String,
@@ -460,6 +674,19 @@ class TeslaTokenVaultClient(
     ): RawFetchResult {
         if (provider == "teslemetry") return fetchFromTeslaHost(TESLEMETRY_BASE, rawToken, vin, useNumericId = false)
         if (provider == "tessie") return fetchFromTessie(rawToken, vin)
+
+        if (provider == "tesla_fleet") {
+            val ex = exchangeFleetRefreshToken(rawToken, region)
+            if (ex.accessToken != null) {
+                val res = tryFleetRegions(ex.accessToken, region, vin, ex.rotatedRefreshToken)
+                if (res is RawFetchResult.Err && res.code == "bad_token") clearAccessCache()
+                return res
+            }
+            if (looksLikeTeslaAccessJwt(rawToken)) {
+                return tryFleetRegions(rawToken, region, vin, null)
+            }
+            return RawFetchResult.Err("bad_token", ex.errorSummary)
+        }
 
         if (provider == "tesla_refresh") {
             val ex = exchangeRefreshToken(rawToken)

@@ -14,6 +14,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+          fetch-tags: true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -93,11 +96,33 @@ jobs:
           path: S3XY-Drive.apk
           if-no-files-found: error
 
+      - name: Generate Dynamic Release Notes
+        run: |
+          V_NAME="v1.0.${{ github.run_number }}"
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          {
+            echo "## S3XY Drive $V_NAME"
+            echo ""
+            echo "### 🔄 ცვლილებები"
+            if [ -n "$LAST_TAG" ]; then
+              LOGS=$(git log "${LAST_TAG}..HEAD" --no-merges --pretty=format:"- %s" -n 8)
+            else
+              LOGS=$(git log -n 3 --no-merges --pretty=format:"- %s")
+            fi
+            if [ -n "$LOGS" ]; then
+              printf '%s\n' "$LOGS"
+            else
+              COMMIT_MSG=$(git log -1 --pretty=%s)
+              echo "- ${COMMIT_MSG:-ტექნიკური გაუმჯობესებები და შეცდომების გასწორება}"
+            fi
+          } > release_notes.md
+          cat release_notes.md
+
       - name: Publish New APK Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "v1.0.${{ github.run_number }}"
-          name: "S3XY Drive APK (Build ${{ github.run_number }})"
-          body: "ავტომატურად აწყობილი S3XY Drive Android APK (Build ${{ github.run_number }}). დააჭირე ქვემოთ S3XY-Drive.apk-ს ჩამოსატვირთად."
+          name: "S3XY Drive v1.0.${{ github.run_number }}"
+          body_path: release_notes.md
           files: S3XY-Drive.apk
           make_latest: true

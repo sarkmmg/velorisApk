@@ -548,4 +548,15 @@
     <string name="tesla_vault_err_generic">Could not reach Tesla API. Check network or region (EU/NA).</string>
     <string name="tesla_vault_err_owner_blocked">Tesla blocked legacy Owner API (HTTP 403). Try Tesla Access Token, Teslemetry, or Tessie.</string>
     <string name="tesla_vault_google_reauth_button">Confirm Google Session</string>
+    <string name="tesla_vault_fleet_signin_button">Sign in with Tesla (Fleet API)</string>
+    <string name="tesla_vault_fleet_signin_hint">Official Tesla OAuth 2.0 — your token stays encrypted only on this phone.</string>
+    <string name="tesla_vault_manual_section_toggle">Manual Token (Teslemetry / Tessie / Advanced)</string>
+    <string name="tesla_vault_err_fleet_unconfigured">Tesla Fleet OAuth is not configured on Render yet (TESLA_FLEET_CLIENT_ID / SECRET).</string>
+    <string name="tesla_vault_err_oauth_cancelled">Tesla sign-in was cancelled or denied.</string>
+    <string name="tesla_vault_err_oauth_state">Security state mismatch — please try Sign in with Tesla again.</string>
+    <string name="update_history_button">What\'s New / Version History</string>
+    <string name="update_history_title">Update History</string>
+    <string name="update_history_empty">No release history found yet.</string>
+    <string name="update_history_loading">Loading release history…</string>
+    <string name="update_history_close">Close</string>
 </resources>

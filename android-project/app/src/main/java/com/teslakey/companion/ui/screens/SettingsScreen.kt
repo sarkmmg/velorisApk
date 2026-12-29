@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Palette
@@ -109,7 +110,9 @@ import com.teslakey.companion.ui.theme.TeslaCrimson
 import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
 import com.teslakey.companion.update.AppUpdateUiState
+import com.teslakey.companion.update.AppUpdater
 import com.teslakey.companion.update.ManualUpdateCheckStatus
+import com.teslakey.companion.update.ReleaseHistoryItem
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1253,6 +1256,150 @@ fun SettingsScreen(
                         )
                     }
                     else -> Unit
+                }
+
+                var showHistoryDialog by remember { mutableStateOf(false) }
+                var loadingHistory by remember { mutableStateOf(false) }
+                var historyItems by remember { mutableStateOf<List<ReleaseHistoryItem>>(emptyList()) }
+                val historyUpdater = remember(context) { AppUpdater(context.applicationContext) }
+
+                OutlinedButton(
+                    onClick = {
+                        showHistoryDialog = true
+                        if (historyItems.isEmpty() && !loadingHistory) {
+                            loadingHistory = true
+                            scope.launch {
+                                try {
+                                    historyItems = historyUpdater.fetchReleaseHistory(10)
+                                } finally {
+                                    loadingHistory = false
+                                }
+                            }
+                        }
+                    },
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.update_history_button),
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+
+                if (showHistoryDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showHistoryDialog = false },
+                        containerColor = SurfaceCard,
+                        shape = RoundedCornerShape(20.dp),
+                        title = {
+                            Text(
+                                text = stringResource(R.string.update_history_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                        },
+                        text = {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 360.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                when {
+                                    loadingHistory -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = S3xyCyan
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.update_history_loading),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                    }
+                                    historyItems.isEmpty() -> {
+                                        Text(
+                                            text = stringResource(R.string.update_history_empty),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    else -> {
+                                        historyItems.forEach { item ->
+                                            Surface(
+                                                color = SurfaceElevated,
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, HairlineBorder),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = item.versionLabel,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = S3xyCyan
+                                                        )
+                                                        if (item.publishedDate.isNotBlank()) {
+                                                            Text(
+                                                                text = item.publishedDate,
+                                                                fontFamily = FontFamily.Monospace,
+                                                                fontSize = 10.5.sp,
+                                                                color = TextSecondary
+                                                            )
+                                                        }
+                                                    }
+                                                    if (item.notes.isNotBlank()) {
+                                                        Text(
+                                                            text = item.notes,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextPrimary,
+                                                            lineHeight = 16.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showHistoryDialog = false }) {
+                                Text(
+                                    text = stringResource(R.string.update_history_close),
+                                    color = S3xyCyan,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    )
                 }
 
                 Text(

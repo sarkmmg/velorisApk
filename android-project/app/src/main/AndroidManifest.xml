@@ -119,6 +119,16 @@
                 <data android:scheme="teslamedia" />
             </intent-filter>
 
+            <!-- Tesla Fleet API OAuth callback deep link s3xydrive://tesla-callback -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="s3xydrive"
+                    android:host="tesla-callback" />
+            </intent-filter>
+
             <!-- Long-press on S3XY Mirror Quick Settings tile opens Settings screen -->
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />

@@ -1097,6 +1097,13 @@ class MainActivity : FragmentActivity() {
         }
         if (intent.action == Intent.ACTION_VIEW) {
             val dataUri = intent.data ?: return
+            if (dataUri.scheme == "s3xydrive" && dataUri.host == "tesla-callback") {
+                val code = dataUri.getQueryParameter("code").orEmpty().trim()
+                val state = dataUri.getQueryParameter("state").orEmpty().trim()
+                val err = dataUri.getQueryParameter("error").orEmpty().trim()
+                com.teslakey.companion.server.TeslaFleetOAuthHolder.emit(code, state, err)
+                return
+            }
             val urlString = dataUri.toString()
             val parsedPair = TeslaMediaServerClient.parsePairingInput(urlString)
             if (parsedPair is PairInputResult.PairKey) {

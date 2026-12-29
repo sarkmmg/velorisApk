@@ -548,4 +548,15 @@
     <string name="tesla_vault_err_generic">Tesla API-სთან კავშირი ვერ დამყარდა — შეამოწმე ინტერნეტი ან რეგიონი (EU/NA).</string>
     <string name="tesla_vault_err_owner_blocked">Tesla-მ დაბლოკა ძველი Owner API (HTTP 403) — სცადე Tesla Access ტოკენი, Teslemetry ან Tessie.</string>
     <string name="tesla_vault_google_reauth_button">Google სესიის დადასტურება</string>
+    <string name="tesla_vault_fleet_signin_button">Tesla-თი შესვლა (ოფიციალური Fleet API)</string>
+    <string name="tesla_vault_fleet_signin_hint">ოფიციალური Tesla OAuth 2.0 — შენი ტოკენი დაშიფრულია მხოლოდ ამ ტელეფონში.</string>
+    <string name="tesla_vault_manual_section_toggle">ხელით ტოკენი (Teslemetry / Tessie / სხვა)</string>
+    <string name="tesla_vault_err_fleet_unconfigured">Render-ზე ჯერ არ არის დამატებული TESLA_FLEET_CLIENT_ID / TESLA_FLEET_CLIENT_SECRET.</string>
+    <string name="tesla_vault_err_oauth_cancelled">Tesla-თი შესვლა გაუქმდა ან უარყოფილია.</string>
+    <string name="tesla_vault_err_oauth_state">უსაფრთხოების state არ დაემთხვა — სცადე Tesla-თი შესვლა თავიდან.</string>
+    <string name="update_history_button">რა განახლდა / ვერსიების ისტორია</string>
+    <string name="update_history_title">განახლებების ისტორია</string>
+    <string name="update_history_empty">განახლებების ისტორია ჯერ არ მოიძებნა.</string>
+    <string name="update_history_loading">ისტორია იტვირთება…</string>
+    <string name="update_history_close">დახურვა</string>
 </resources>
