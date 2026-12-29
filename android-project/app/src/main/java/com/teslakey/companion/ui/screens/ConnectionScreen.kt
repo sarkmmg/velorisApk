@@ -61,6 +61,7 @@ import com.teslakey.companion.ui.components.AccountQrLinkDialog
 import com.teslakey.companion.ui.components.CarGatewayModeCard
 import com.teslakey.companion.ui.components.NfcKeyCardCard
 import com.teslakey.companion.ui.components.S3xyCyan
+import com.teslakey.companion.ui.components.TeslaTokenVaultCard
 import com.teslakey.companion.ui.components.VinScannerDialog
 import com.teslakey.companion.ui.theme.AmberWarning
 import com.teslakey.companion.ui.theme.EmeraldNominal
@@ -497,6 +498,9 @@ fun ConnectionScreen(
                 }
             }
         }
+
+        // Encrypted Tesla API Token Vault Card (AES-256-GCM server vault, password-masked)
+        TeslaTokenVaultCard(vin = vin)
 
         // Mandatory VIN Entry (Manual or Camera Scanner) & BLE Scan Card
         Surface(
