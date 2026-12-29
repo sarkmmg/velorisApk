@@ -1109,10 +1109,10 @@ private fun buildDarkLeafletMapHtml(initial: VehicleLocationRecord): String {
   if (typeof L === 'undefined') return;
   var fb = document.getElementById('fb'); if (fb) fb.remove();
   var map = L.map('map', { zoomControl: false, attributionControl: true }).setView([initLat, initLng], 15);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
     maxZoom: 19,
-    subdomains: 'abcd',
-    attribution: '&copy; OSM &copy; CARTO'
+    maxNativeZoom: 16,
+    attribution: '&copy; Esri'
   }).addTo(map);
   var hubs = [$chargerPointsJs];
   var hubIcon = L.divIcon({ className: '', html: '<div class="charger-dot"></div>', iconSize: [10,10], iconAnchor: [5,5] });
