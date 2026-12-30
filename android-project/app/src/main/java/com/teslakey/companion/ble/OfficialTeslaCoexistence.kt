@@ -65,17 +65,21 @@ object OfficialTeslaCoexistence {
 
     /**
      * Pure coexistence policy:
-     * - If Passive Phone Key is OFF, NEVER open persistent background `autoConnect=true` GATT
-     *   connections, and yield automatic foreground BLE hijacking whenever the official Tesla app
-     *   is installed or already holds an active GATT connection to the car.
-     * - Explicit manual user actions (tapping Connect or a BLE control button) are still allowed.
+     * - Door-lock / proximity automation (`Passive Phone Key`) stays strictly disabled unless the
+     *   user explicitly enables it.
+     * - Read-only telemetry sync (`backgroundTelemetrySyncEnabled == true`) IS allowed alongside
+     *   the official Tesla app because `GattClient` uses `CONNECTION_PRIORITY_BALANCED` and skips
+     *   OS-wide `refreshGattCache()` whenever `com.teslamotors.tesla` is installed.
+     * - If BOTH Passive Phone Key and Background Telemetry Sync are OFF, yield automatic BLE to
+     *   the official Tesla app completely.
      */
     fun shouldYieldAutoBleToOfficialApp(
         passivePhoneKeyEnabled: Boolean,
         officialTeslaInstalled: Boolean,
-        anotherAppHoldsVehicleGatt: Boolean
+        anotherAppHoldsVehicleGatt: Boolean,
+        backgroundTelemetrySyncEnabled: Boolean = false
     ): Boolean {
-        if (passivePhoneKeyEnabled) return false
+        if (passivePhoneKeyEnabled || backgroundTelemetrySyncEnabled) return false
         return officialTeslaInstalled || anotherAppHoldsVehicleGatt
     }
 }

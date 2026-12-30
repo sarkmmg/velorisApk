@@ -217,8 +217,8 @@ class QrPairingParserTest {
     }
 
     @Test
-    fun `releases BLE in background unless passive phone key or car gateway is explicitly enabled`() {
-        assertFalse(
+    fun `keeps read-only BLE and Fleet background telemetry running while keeping passive phone key opt-in`() {
+        assertTrue(
             com.teslakey.companion.ble.TeslaBleEngine.shouldKeepBleAliveInBackground(
                 passiveProximityEnabled = false,
                 backgroundTelemetrySyncEnabled = true
@@ -237,7 +237,7 @@ class QrPairingParserTest {
             )
         )
 
-        assertFalse(
+        assertTrue(
             com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = true,
                 passivePhoneKeyEnabled = false,
@@ -246,16 +246,18 @@ class QrPairingParserTest {
         )
         assertTrue(
             com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
-                bleEnabled = true,
-                passivePhoneKeyEnabled = true,
-                uploadTelemetryEnabled = false
+                bleEnabled = false,
+                passivePhoneKeyEnabled = false,
+                uploadTelemetryEnabled = true,
+                hasTeslaFleetToken = true
             )
         )
         assertFalse(
             com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = false,
                 passivePhoneKeyEnabled = true,
-                uploadTelemetryEnabled = true
+                uploadTelemetryEnabled = true,
+                hasTeslaFleetToken = false
             )
         )
         assertFalse(
@@ -285,33 +287,37 @@ class QrPairingParserTest {
     }
 
     @Test
-    fun `official Tesla coexistence yields auto-BLE when passive phone key is OFF`() {
+    fun `official Tesla coexistence allows read-only telemetry sync and yields when both proximity and telemetry are OFF`() {
         assertTrue(
             com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
                 passivePhoneKeyEnabled = false,
                 officialTeslaInstalled = true,
-                anotherAppHoldsVehicleGatt = false
+                anotherAppHoldsVehicleGatt = false,
+                backgroundTelemetrySyncEnabled = false
             )
         )
         assertTrue(
             com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
                 passivePhoneKeyEnabled = false,
                 officialTeslaInstalled = false,
-                anotherAppHoldsVehicleGatt = true
+                anotherAppHoldsVehicleGatt = true,
+                backgroundTelemetrySyncEnabled = false
             )
         )
         assertFalse(
             com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
                 passivePhoneKeyEnabled = false,
-                officialTeslaInstalled = false,
-                anotherAppHoldsVehicleGatt = false
+                officialTeslaInstalled = true,
+                anotherAppHoldsVehicleGatt = true,
+                backgroundTelemetrySyncEnabled = true
             )
         )
         assertFalse(
             com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
                 passivePhoneKeyEnabled = true,
                 officialTeslaInstalled = true,
-                anotherAppHoldsVehicleGatt = true
+                anotherAppHoldsVehicleGatt = true,
+                backgroundTelemetrySyncEnabled = false
             )
         )
     }

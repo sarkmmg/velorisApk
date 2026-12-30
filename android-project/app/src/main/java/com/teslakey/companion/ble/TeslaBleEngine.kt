@@ -275,7 +275,8 @@ class TeslaBleEngine(private val context: Context) {
         return OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
             passivePhoneKeyEnabled = passiveProximityEnabled,
             officialTeslaInstalled = installed,
-            anotherAppHoldsVehicleGatt = anotherConnected
+            anotherAppHoldsVehicleGatt = anotherConnected,
+            backgroundTelemetrySyncEnabled = backgroundTelemetrySyncEnabled
         )
     }
 
@@ -306,8 +307,7 @@ class TeslaBleEngine(private val context: Context) {
             val targetKey = effectiveBleKey()
             if (targetKey.isNotBlank() && _bleEnabled.value && !carGatewayModeEnabled && !manualDisconnectRequested) {
                 ensureController(targetKey)
-                // NEVER open persistent autoConnect GATT unless Passive Phone Key is explicitly enabled
-                if (passiveProximityEnabled && isBackgroundKeepAliveActive()) {
+                if (isBackgroundKeepAliveActive()) {
                     ensurePersistentBackgroundGatt()
                 }
             }
@@ -315,14 +315,13 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     /**
-     * Maintains a persistent BLE GATT connection using `autoConnect = true`
-     * ONLY when Passive Phone Key is explicitly enabled by the user.
-     * When Passive Phone Key is OFF, this is a strict no-op so the official Tesla Phone Key
-     * and vehicle security alarm are never disturbed.
+     * Maintains a gentle BALANCED-priority BLE GATT link (`autoConnect = true`) when background
+     * telemetry sync or Passive Phone Key is enabled. Never flushes OS GATT cache when the official
+     * Tesla app is installed, and NEVER runs proximity lock/unlock/drive when Passive Phone Key is OFF.
      */
     fun ensurePersistentBackgroundGatt() {
         if (!_bleEnabled.value || manualDisconnectRequested || carGatewayModeEnabled) return
-        if (!passiveProximityEnabled || !isBackgroundKeepAliveActive()) return
+        if (!isAppInForeground && !isBackgroundKeepAliveActive()) return
         val targetKey = effectiveBleKey()
         if (targetKey.isBlank()) return
         if (!BlePermissions.canConnect(context) || !BlePermissions.isBluetoothOn(context)) return
@@ -331,13 +330,12 @@ class TeslaBleEngine(private val context: Context) {
         if (persistentGattJob?.isActive == true || _isPairing.value || _isScanning.value) return
 
         persistentGattJob = scope.launch {
-            diagnosticsLog.info("Persistent BLE GATT watch active (autoConnect=true) for $targetKey")
+            diagnosticsLog.info("Persistent BLE GATT watch active (autoConnect=true, read-only safe) for $targetKey")
             while (
                 _bleEnabled.value &&
                 !manualDisconnectRequested &&
                 !carGatewayModeEnabled &&
-                passiveProximityEnabled &&
-                isBackgroundKeepAliveActive() &&
+                (isAppInForeground || isBackgroundKeepAliveActive()) &&
                 !_isScanning.value &&
                 !_isPairing.value
             ) {
@@ -363,13 +361,13 @@ class TeslaBleEngine(private val context: Context) {
                 try {
                     // Android OS natively reconnects with zero active scanning as soon as the vehicle enters range
                     val transport = linkFactory.waitForVehicle(currentKey)
-                    if (!_bleEnabled.value || manualDisconnectRequested || carGatewayModeEnabled || !passiveProximityEnabled || !isBackgroundKeepAliveActive()) {
+                    if (!_bleEnabled.value || manualDisconnectRequested || carGatewayModeEnabled || (!isAppInForeground && !isBackgroundKeepAliveActive())) {
                         transport.close()
                         return@launch
                     }
                     val attached = ctrl.attach(transport)
                     if (attached) {
-                        diagnosticsLog.info("Persistent BLE GATT connected for $currentKey")
+                        diagnosticsLog.info("Persistent BLE GATT connected (BALANCED) for $currentKey")
                         val vcsecReady = runCatching { ctrl.warmVcsecSession() }.getOrDefault(false)
                         if (vcsecReady) {
                             _enrollmentState.value = EnrollmentState.ENROLLED
@@ -429,10 +427,10 @@ class TeslaBleEngine(private val context: Context) {
             if (_bleEnabled.value && !manualDisconnectRequested) {
                 if (passiveProximityEnabled) {
                     ensureProximityMonitorRunning()
-                    val targetKey = effectiveBleKey()
-                    if (targetKey.isNotBlank() && _connectionState.value == BleConnectionState.DISCONNECTED) {
-                        ensurePersistentBackgroundGatt()
-                    }
+                }
+                val targetKey = effectiveBleKey()
+                if (targetKey.isNotBlank() && _connectionState.value == BleConnectionState.DISCONNECTED && (isAppInForeground || isBackgroundKeepAliveActive())) {
+                    ensurePersistentBackgroundGatt()
                 }
             }
         }
@@ -494,8 +492,10 @@ class TeslaBleEngine(private val context: Context) {
             if (targetKey.isNotBlank() && isAppInForeground && !yieldToOfficial) {
                 autoConnectIfRemembered(targetKey)
             }
-            if (passiveProximityEnabled) {
+            if (isBackgroundKeepAliveActive()) {
                 ensurePersistentBackgroundGatt()
+            }
+            if (passiveProximityEnabled) {
                 ensureProximityMonitorRunning()
             }
         }
@@ -512,10 +512,8 @@ class TeslaBleEngine(private val context: Context) {
             if (!yieldToOfficial) {
                 autoConnectAttempted = false
                 autoConnectIfRemembered(targetKey)
-            } else {
-                diagnosticsLog.info("Official Tesla app detected & Passive Phone Key OFF — keeping BLE on-demand (zero conflict)")
             }
-            if (passiveProximityEnabled) {
+            if (isBackgroundKeepAliveActive()) {
                 ensurePersistentBackgroundGatt()
             }
         }
@@ -1757,9 +1755,16 @@ class TeslaBleEngine(private val context: Context) {
         val now = System.currentTimeMillis()
         val lastUpdateMs = _lastUpdatedEpochMs.value
         val telemetryIsStale = lastUpdateMs != null && (now - lastUpdateMs > STALE_TELEMETRY_RECONNECT_MS)
+        val cachedLocked = rawControllerState.snapshot.isLocked == true || _closureState.value.locked
+        val cachedCharging = rawControllerState.snapshot.isCharging == true ||
+            _bleTelemetry.value?.charging?.state.equals("Charging", ignoreCase = true)
 
         // Never compete with recent user commands or duplicate back-to-back foreground/resume triggers
         if (now - lastUserCommandEpochMs < USER_COMMAND_QUIET_WINDOW_MS) return
+        // While backgrounded on a locked, non-charging car, throttle gentle body checks to once per 60s
+        if (!isAppInForeground && cachedLocked && !cachedCharging && (now - lastSilentPollCompletedMs < 60_000L)) {
+            return
+        }
         if (!telemetryIsStale && now - lastSilentPollCompletedMs < MIN_SILENT_POLL_INTERVAL_MS) return
         if (!silentPollInFlight.compareAndSet(false, true)) return
 
@@ -2252,7 +2257,7 @@ class TeslaBleEngine(private val context: Context) {
                 )
                 _proximityStatus.value = formatProximityStatus(decision.status)
             }
-            if (droppedUnexpectedly && _bleEnabled.value && !manualDisconnectRequested && passiveProximityEnabled) {
+            if (droppedUnexpectedly && _bleEnabled.value && !manualDisconnectRequested) {
                 if (isAppInForeground || isBackgroundKeepAliveActive()) {
                     scheduleAutoReconnect("Unexpected GATT disconnect")
                 }
@@ -2704,6 +2709,6 @@ class TeslaBleEngine(private val context: Context) {
             passiveProximityEnabled: Boolean,
             backgroundTelemetrySyncEnabled: Boolean,
             isCarGatewayMode: Boolean = false
-        ): Boolean = !isCarGatewayMode && passiveProximityEnabled
+        ): Boolean = !isCarGatewayMode && (passiveProximityEnabled || backgroundTelemetrySyncEnabled)
     }
 }

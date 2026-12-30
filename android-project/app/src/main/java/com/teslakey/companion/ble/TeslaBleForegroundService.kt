@@ -62,9 +62,11 @@ class TeslaBleForegroundService : Service() {
         container?.bleEngine?.preloadCryptoAndSessionInRam()
         container?.remoteCommandPoller?.start()
         container?.carGatewayManager?.syncWithConfig()
-        if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled == true && cfg.passivePhoneKeyEnabled) {
+        if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled == true && (cfg.passivePhoneKeyEnabled || cfg.uploadTelemetryEnabled)) {
             container?.bleEngine?.ensurePersistentBackgroundGatt()
-            container?.bleEngine?.ensureProximityMonitorRunning()
+            if (cfg.passivePhoneKeyEnabled) {
+                container?.bleEngine?.ensureProximityMonitorRunning()
+            }
         }
         startBackgroundPollLoop()
     }
@@ -80,9 +82,11 @@ class TeslaBleForegroundService : Service() {
         container?.bleEngine?.preloadCryptoAndSessionInRam()
         container?.remoteCommandPoller?.start()
         container?.carGatewayManager?.syncWithConfig()
-        if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled == true && cfg.passivePhoneKeyEnabled) {
+        if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled == true && (cfg.passivePhoneKeyEnabled || cfg.uploadTelemetryEnabled)) {
             container?.bleEngine?.ensurePersistentBackgroundGatt()
-            container?.bleEngine?.ensureProximityMonitorRunning()
+            if (cfg.passivePhoneKeyEnabled) {
+                container?.bleEngine?.ensureProximityMonitorRunning()
+            }
         }
         if (backgroundPollJob?.isActive != true) {
             startBackgroundPollLoop()
@@ -146,7 +150,7 @@ class TeslaBleForegroundService : Service() {
                 if (intent?.action == Intent.ACTION_SCREEN_ON) {
                     val container = (applicationContext as? TeslaMediaApplication)?.container ?: return
                     val cfg = container.prefsRepository.loadBridgeConfig()
-                    if (!cfg.isCarGatewayMode && !cfg.passivePhoneKeyEnabled) return
+                    if (!cfg.isCarGatewayMode && !cfg.passivePhoneKeyEnabled && !cfg.uploadTelemetryEnabled) return
                     serviceScope.launch {
                         runSingleBackgroundSyncCycle()
                     }
@@ -183,30 +187,55 @@ class TeslaBleForegroundService : Service() {
         container.bleEngine.setCarGatewayMode(cfg.isCarGatewayMode)
         container.bleEngine.setPassiveProximityEnabled(cfg.passivePhoneKeyEnabled)
         container.bleEngine.setBackgroundTelemetrySyncEnabled(cfg.uploadTelemetryEnabled)
+
+        val now = System.currentTimeMillis()
+        val hasFleetToken = container.prefsRepository.hasTeslaApiToken()
+
         // In Car Gateway Mode, NEVER maintain persistent BLE or proximity monitor (Walk-Away Lock safety!)
         if (cfg.isCarGatewayMode) {
             container.carGatewayManager.start()
-            return
-        }
-        // Only hold background BLE GATT when Passive Phone Key is explicitly enabled by the user
-        if (!cfg.bleEnabled || !cfg.passivePhoneKeyEnabled) {
-            return
-        }
-        container.bleEngine.ensurePersistentBackgroundGatt()
-        container.bleEngine.ensureProximityMonitorRunning()
-
-        val wakeLock = runCatching {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
-                setReferenceCounted(false)
-                acquire(POLL_WAKE_LOCK_TIMEOUT_MS)
+            if (cfg.uploadTelemetryEnabled && hasFleetToken && (now - lastFleetBgSyncMs >= FLEET_BG_SYNC_INTERVAL_MS)) {
+                lastFleetBgSyncMs = now
+                runCatching { container.fleetTokenClient.fetchLiveTelemetry() }
             }
-        }.getOrNull()
+            return
+        }
+
+        val shouldPollBleTelemetry = container.bleEngine.bleEnabled.value &&
+            cfg.bleEnabled &&
+            (cfg.passivePhoneKeyEnabled || cfg.uploadTelemetryEnabled)
+
+        val wakeLock = if (shouldPollBleTelemetry || (cfg.uploadTelemetryEnabled && hasFleetToken)) {
+            runCatching {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+                    setReferenceCounted(false)
+                    acquire(POLL_WAKE_LOCK_TIMEOUT_MS)
+                }
+            }.getOrNull()
+        } else null
 
         try {
-            container.bleEngine.pollSilentlyIfConnected()
-            container.uploader.flushIfPending()
-            S3xyDriveWidgetProvider.syncFromEngine(applicationContext, container.bleEngine)
+            if (shouldPollBleTelemetry) {
+                container.bleEngine.ensurePersistentBackgroundGatt()
+                // STRICT: ONLY start proximity auto-lock/unlock monitor if explicitly enabled by user
+                if (cfg.passivePhoneKeyEnabled) {
+                    container.bleEngine.ensureProximityMonitorRunning()
+                }
+                container.bleEngine.pollSilentlyIfConnected()
+                container.uploader.flushIfPending()
+                S3xyDriveWidgetProvider.syncFromEngine(applicationContext, container.bleEngine)
+            }
+
+            // Sleep-safe Tesla Fleet API background telemetry fallback (never wakes a sleeping car)
+            // Keeps website & widget 100% live even when BLE is disconnected or out of range.
+            val bleUpdatedAt = container.bleEngine.lastUpdatedEpochMs.value ?: 0L
+            val bleIsFresh = container.bleEngine.connectionState.value == BleConnectionState.CONNECTED &&
+                (now - bleUpdatedAt < FLEET_BG_SYNC_INTERVAL_MS)
+            if (cfg.uploadTelemetryEnabled && hasFleetToken && !bleIsFresh && (now - lastFleetBgSyncMs >= FLEET_BG_SYNC_INTERVAL_MS)) {
+                lastFleetBgSyncMs = now
+                runCatching { container.fleetTokenClient.fetchLiveTelemetry() }
+            }
         } finally {
             runCatching {
                 if (wakeLock?.isHeld == true) {
@@ -266,6 +295,7 @@ class TeslaBleForegroundService : Service() {
         internal const val NOTIFICATION_ID = 1001
         private const val INITIAL_POLL_DELAY_MS = 3_000L
         private const val BACKGROUND_POLL_INTERVAL_MS = 20_000L
+        private const val FLEET_BG_SYNC_INTERVAL_MS = 60_000L
         private const val POLL_WAKE_LOCK_TIMEOUT_MS = 15_000L
         private const val WAKE_LOCK_TAG = "s3xydrive:ble_background_poll"
         const val ACTION_STOP = "com.teslakey.companion.action.STOP_SERVICE"
@@ -273,11 +303,17 @@ class TeslaBleForegroundService : Service() {
         @Volatile
         internal var isServiceRunning: Boolean = false
 
+        @Volatile
+        private var lastFleetBgSyncMs: Long = 0L
+
         internal fun shouldRunBackgroundSync(
             bleEnabled: Boolean,
             passivePhoneKeyEnabled: Boolean,
             uploadTelemetryEnabled: Boolean,
-            isCarGatewayMode: Boolean = false
-        ): Boolean = isCarGatewayMode || (bleEnabled && passivePhoneKeyEnabled)
+            isCarGatewayMode: Boolean = false,
+            hasTeslaFleetToken: Boolean = false
+        ): Boolean = isCarGatewayMode ||
+            (bleEnabled && (passivePhoneKeyEnabled || uploadTelemetryEnabled)) ||
+            (uploadTelemetryEnabled && hasTeslaFleetToken)
     }
 }

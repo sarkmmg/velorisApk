@@ -40,6 +40,7 @@ class AppContainer(application: Application) {
     val uploader = TeslaMediaUploader(prefsRepository, serverClient, appScope)
     val remoteCommandPoller = RemoteCommandPoller(prefsRepository, serverClient, bleEngine, uploader, appScope)
     val carGatewayManager = CarGatewayManager(application.applicationContext, prefsRepository, serverClient, bleEngine, uploader, appScope)
+    val fleetTokenClient = com.teslakey.companion.server.TeslaTokenVaultClient(application.applicationContext)
     val appUpdater = AppUpdater(application.applicationContext)
     @Volatile
     var hasAutoCheckedUpdateThisSession: Boolean = false

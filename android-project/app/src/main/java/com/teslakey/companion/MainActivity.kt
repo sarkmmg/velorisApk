@@ -1386,12 +1386,13 @@ class MainActivity : FragmentActivity() {
     private var lastServiceGatewayMode: Boolean? = null
 
     private fun syncBackgroundServiceState() {
-        val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode) &&
+        val shouldRun = (hasPermissions || bridgeConfig.isCarGatewayMode || prefsRepository.hasTeslaApiToken()) &&
             TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = bridgeConfig.bleEnabled,
                 passivePhoneKeyEnabled = bridgeConfig.passivePhoneKeyEnabled,
                 uploadTelemetryEnabled = bridgeConfig.uploadTelemetryEnabled,
-                isCarGatewayMode = bridgeConfig.isCarGatewayMode
+                isCarGatewayMode = bridgeConfig.isCarGatewayMode,
+                hasTeslaFleetToken = prefsRepository.hasTeslaApiToken()
             )
         if (shouldRun) {
             val modeChanged = lastServiceGatewayMode != null && lastServiceGatewayMode != bridgeConfig.isCarGatewayMode
