@@ -220,6 +220,9 @@ class TeslaBleEngine(private val context: Context) {
     private val _lastUpdatedEpochMs = MutableStateFlow<Long?>(null)
     val lastUpdatedEpochMs: StateFlow<Long?> = _lastUpdatedEpochMs.asStateFlow()
 
+    private val _lastInfotainmentEpochMs = MutableStateFlow<Long?>(null)
+    val lastInfotainmentEpochMs: StateFlow<Long?> = _lastInfotainmentEpochMs.asStateFlow()
+
     private val _commandConfirmation = MutableStateFlow<CommandConfirmationState?>(null)
     val commandConfirmation: StateFlow<CommandConfirmationState?> = _commandConfirmation.asStateFlow()
 
@@ -793,6 +796,7 @@ class TeslaBleEngine(private val context: Context) {
             _bleLocation.value = null
             lastUploadedBleLocation = null
             _lastUpdatedEpochMs.value = null
+            _lastInfotainmentEpochMs.value = null
             proximityEngine.reset()
         }
         activeVin = normalized
@@ -1355,6 +1359,7 @@ class TeslaBleEngine(private val context: Context) {
         _hasLiveBleTelemetry.value = false
         _bleTelemetry.value = null
         _lastUpdatedEpochMs.value = null
+        _lastInfotainmentEpochMs.value = null
         _commandConfirmation.value = null
         _currentRssi.value = null
         _proximityStatus.value = null
@@ -1758,11 +1763,12 @@ class TeslaBleEngine(private val context: Context) {
         val cachedLocked = rawControllerState.snapshot.isLocked == true || _closureState.value.locked
         val cachedCharging = rawControllerState.snapshot.isCharging == true ||
             _bleTelemetry.value?.charging?.state.equals("Charging", ignoreCase = true)
+        val cachedUserPresent = rawControllerState.snapshot.isUserPresent == true
 
         // Never compete with recent user commands or duplicate back-to-back foreground/resume triggers
         if (now - lastUserCommandEpochMs < USER_COMMAND_QUIET_WINDOW_MS) return
-        // While backgrounded on a locked, non-charging car, throttle gentle body checks to once per 60s
-        if (!isAppInForeground && cachedLocked && !cachedCharging && (now - lastSilentPollCompletedMs < 60_000L)) {
+        // While backgrounded on a locked, unoccupied, non-charging car, throttle gentle checks to once per 60s
+        if (!isAppInForeground && cachedLocked && !cachedCharging && !cachedUserPresent && (now - lastSilentPollCompletedMs < 60_000L)) {
             return
         }
         if (!telemetryIsStale && now - lastSilentPollCompletedMs < MIN_SILENT_POLL_INTERVAL_MS) return
@@ -1801,11 +1807,13 @@ class TeslaBleEngine(private val context: Context) {
             val isChargingNow = rawControllerState.snapshot.isCharging == true ||
                 _bleTelemetry.value?.charging?.state.equals("Charging", ignoreCase = true)
             val isLockedNow = rawControllerState.snapshot.isLocked == true || _closureState.value.locked
+            val isUserPresentNow = rawControllerState.snapshot.isUserPresent == true
 
             if (bodyRes is CommandOutcome.Success && !ctrl.hasUrgentCommandPending()) {
                 val isAwake = rawControllerState.snapshot.isAsleep != true
-                // Never hammer Infotainment categories in background while the car is locked & not charging
-                val allowInfotainmentPoll = isAppInForeground || isChargingNow || !isLockedNow
+                // Tesla auto-locks doors when driving (>8 km/h), so allow live Infotainment telemetry
+                // whenever the car is already awake (wake = false NEVER wakes a sleeping car).
+                val allowInfotainmentPoll = isAppInForeground || isChargingNow || !isLockedNow || isUserPresentNow || isAwake
                 if ((isAwake || isChargingNow) && allowInfotainmentPoll && VinUtils.isValidVin(activeVin)) {
                     val cycle = pollCycleCounter.getAndIncrement()
                     val categories = if (cycle % FULL_TELEMETRY_EVERY_N_POLLS == 0) {
@@ -2306,9 +2314,10 @@ class TeslaBleEngine(private val context: Context) {
             isAwake = snap.isAsleep == false
         )
 
+        val infotainmentLatestMs = snap.categories.values.maxOfOrNull { it.atMillis }
         val snapshotLatestMs = listOfNotNull(
             snap.bodyUpdatedAtMillis,
-            snap.categories.values.maxOfOrNull { it.atMillis }
+            infotainmentLatestMs
         ).maxOrNull()
         val hasRealBlePacket = snapshotLatestMs != null && (
             snap.body != null ||
@@ -2320,6 +2329,9 @@ class TeslaBleEngine(private val context: Context) {
             )
         if (snapshotLatestMs != null) {
             _lastUpdatedEpochMs.value = snapshotLatestMs
+        }
+        if (infotainmentLatestMs != null && (snap.charge != null || snap.climate != null || snap.drive != null)) {
+            _lastInfotainmentEpochMs.value = infotainmentLatestMs
         }
         if (hasRealBlePacket) {
             _hasLiveBleTelemetry.value = true

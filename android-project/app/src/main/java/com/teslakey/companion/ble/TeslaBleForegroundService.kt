@@ -228,10 +228,12 @@ class TeslaBleForegroundService : Service() {
             }
 
             // Sleep-safe Tesla Fleet API background telemetry fallback (never wakes a sleeping car)
-            // Keeps website & widget 100% live even when BLE is disconnected or out of range.
-            val bleUpdatedAt = container.bleEngine.lastUpdatedEpochMs.value ?: 0L
+            // Uses infotainment timestamp (charge/climate/drive), NOT body closure pings, so auto-locked
+            // driving or body-only BLE replies never mask stale battery/climate telemetry.
+            val bleInfotainmentAt = container.bleEngine.lastInfotainmentEpochMs.value ?: 0L
             val bleIsFresh = container.bleEngine.connectionState.value == BleConnectionState.CONNECTED &&
-                (now - bleUpdatedAt < FLEET_BG_SYNC_INTERVAL_MS)
+                bleInfotainmentAt > 0L &&
+                (now - bleInfotainmentAt < FLEET_BG_SYNC_INTERVAL_MS)
             if (cfg.uploadTelemetryEnabled && hasFleetToken && !bleIsFresh && (now - lastFleetBgSyncMs >= FLEET_BG_SYNC_INTERVAL_MS)) {
                 lastFleetBgSyncMs = now
                 runCatching { container.fleetTokenClient.fetchLiveTelemetry() }
