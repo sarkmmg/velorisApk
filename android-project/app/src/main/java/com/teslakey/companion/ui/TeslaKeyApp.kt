@@ -150,6 +150,7 @@ enum class TeslaKeyDestination {
     QR_PAIR,
     WEBSHELL,
     CONNECTION,
+    OBD2,
     SETTINGS
 }
 
@@ -596,26 +597,20 @@ fun TeslaKeyApp(
                                 HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 6.dp))
                             }
 
-                            DrawerSectionHeader(stringResource(R.string.drawer_section_services))
-                            NavigationDrawerItem(
-                                selected = effectiveDestination == TeslaKeyDestination.QR_PAIR,
-                                onClick = { navigateFromDrawer(TeslaKeyDestination.QR_PAIR) },
-                                icon = { Icon(Icons.Rounded.QrCode2, contentDescription = null) },
-                                label = { Text(stringResource(R.string.nav_qr_pair), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                colors = drawerItemColors()
+                            val obd2State by com.teslakey.companion.obd2.Obd2ScannerManager.state.collectAsState()
+                            val showConnectDot = rememberFeatureUnseen(
+                                FeatureHighlightStore.FEATURE_CONNECT_HUB,
+                                FeatureHighlightStore.FEATURE_OBD2
                             )
-
-                            HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 6.dp))
-                            DrawerSectionHeader(stringResource(R.string.drawer_section_system))
-
+                            DrawerSectionHeader("კავშირი")
                             NavigationDrawerItem(
-                                selected = effectiveDestination == TeslaKeyDestination.CONNECTION,
+                                selected = effectiveDestination == TeslaKeyDestination.CONNECTION || effectiveDestination == TeslaKeyDestination.QR_PAIR,
                                 onClick = { navigateFromDrawer(TeslaKeyDestination.CONNECTION) },
                                 icon = {
                                     val drawerBtTint = when {
                                         isBluetoothEnabled && connectionState == BleConnectionState.CONNECTED && sessionReady -> EmeraldNominal
                                         isBluetoothEnabled && (connectionState == BleConnectionState.CONNECTING || connectionState == BleConnectionState.SCANNING || connectionState == BleConnectionState.CONNECTED) -> AmberWarning
-                                        else -> TeslaCrimson
+                                        else -> S3xyCyan
                                     }
                                     Icon(
                                         imageVector = when {
@@ -627,9 +622,25 @@ fun TeslaKeyApp(
                                         tint = drawerBtTint
                                     )
                                 },
-                                label = { Text(stringResource(R.string.connection_setup_title), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = { Text("Connect", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                badge = if (showConnectDot) { { TeslaBlueDot(visible = true, size = 7.dp) } } else null,
                                 colors = drawerItemColors()
                             )
+
+                            if (obd2State.isConnected) {
+                                val sohBadge = obd2State.liveData.realSohPct?.let { "${it.toInt()}%" } ?: "●"
+                                NavigationDrawerItem(
+                                    selected = effectiveDestination == TeslaKeyDestination.OBD2,
+                                    onClick = { navigateFromDrawer(TeslaKeyDestination.OBD2) },
+                                    icon = { Icon(Icons.Rounded.Speed, contentDescription = null, tint = EmeraldNominal) },
+                                    label = { Text("OBD2 სკანერი", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    badge = { Text(sohBadge, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = EmeraldNominal) },
+                                    colors = drawerItemColors()
+                                )
+                            }
+
+                            HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 6.dp))
+                            DrawerSectionHeader(stringResource(R.string.drawer_section_system))
 
                             NavigationDrawerItem(
                                 selected = effectiveDestination == TeslaKeyDestination.SETTINGS,
@@ -654,7 +665,11 @@ fun TeslaKeyApp(
                                     actionIconContentColor = TextPrimary
                                 ),
                                 navigationIcon = {
-                                    val showDrawerDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_TELEMETRY_DECK)
+                                    val showDrawerDot = rememberFeatureUnseen(
+                                        FeatureHighlightStore.FEATURE_TELEMETRY_DECK,
+                                        FeatureHighlightStore.FEATURE_CONNECT_HUB,
+                                        FeatureHighlightStore.FEATURE_OBD2
+                                    )
                                     Box(modifier = Modifier.padding(start = 10.dp, end = 4.dp)) {
                                         Surface(
                                             color = SurfaceCard,
@@ -691,7 +706,8 @@ fun TeslaKeyApp(
                                         TeslaKeyDestination.TELEMETRY -> stringResource(R.string.nav_telemetry)
                                         TeslaKeyDestination.QR_PAIR -> stringResource(R.string.connect_teslamedia_title)
                                         TeslaKeyDestination.WEBSHELL -> stringResource(R.string.nav_webshell)
-                                        TeslaKeyDestination.CONNECTION -> stringResource(R.string.connection_setup_title)
+                                        TeslaKeyDestination.CONNECTION -> "Connect"
+                                        TeslaKeyDestination.OBD2 -> "OBD2 სკანერი"
                                         TeslaKeyDestination.SETTINGS -> stringResource(R.string.nav_settings)
                                     }
                                     Row(
@@ -1077,6 +1093,7 @@ fun TeslaKeyApp(
                                             FeatureHighlightStore.FEATURE_VEH_HEALTH,
                                             FeatureHighlightStore.FEATURE_ALERTS
                                         )
+                                        val showClimateDot = rememberFeatureUnseen(FeatureHighlightStore.FEATURE_SMART_CLIMATE)
                                         val showSettingsDot = rememberFeatureUnseen(
                                             FeatureHighlightStore.FEATURE_FLEET_OAUTH,
                                             FeatureHighlightStore.FEATURE_CHANGELOG
@@ -1085,6 +1102,7 @@ fun TeslaKeyApp(
                                             val selected = effectiveDestination == dest
                                             val hasDot = when (dest) {
                                                 TeslaKeyDestination.OVERVIEW -> showOverviewDot
+                                                TeslaKeyDestination.CLIMATE -> showClimateDot
                                                 TeslaKeyDestination.SETTINGS -> showSettingsDot
                                                 else -> false
                                             }
@@ -1293,7 +1311,13 @@ fun TeslaKeyApp(
                                 nfcKeyCardState = nfcKeyCardState,
                                 onToggleNfcKeyCard = onToggleNfcKeyCard,
                                 onRegenerateNfcKey = onRegenerateNfcKey,
-                                onOpenNfcSettings = onOpenNfcSettings
+                                onOpenNfcSettings = onOpenNfcSettings,
+                                onOpenQrPairing = { onSelectDestination(TeslaKeyDestination.QR_PAIR) },
+                                onOpenObd2 = { onSelectDestination(TeslaKeyDestination.OBD2) },
+                                onSelectFleetVehicle = selectOrAddFleetVehicle
+                            )
+                            TeslaKeyDestination.OBD2 -> com.teslakey.companion.ui.screens.Obd2ScannerScreen(
+                                onOpenConnect = { onSelectDestination(TeslaKeyDestination.CONNECTION) }
                             )
                             TeslaKeyDestination.SETTINGS -> SettingsScreen(
                                 config = config,

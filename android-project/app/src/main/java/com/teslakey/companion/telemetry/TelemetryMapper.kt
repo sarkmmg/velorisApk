@@ -46,18 +46,51 @@ object TelemetryMapper {
     private fun JsonObject?.int(key: String): Int? = this?.get(key)?.jsonPrimitive?.intOrNull
     private fun JsonObject?.dbl(key: String): Double? = this?.get(key)?.jsonPrimitive?.doubleOrNull
 
-    fun computeBatteryHealth(batteryPct: Int?, rangeKm: Int?, carType: String? = null): BatteryHealthEstimate? {
+    fun computeBatteryHealth(
+        batteryPct: Int?,
+        rangeKm: Int?,
+        carType: String? = null,
+        trim: String? = null,
+        wheelType: String? = null,
+        vin: String? = null,
+        usableBatteryPct: Int? = null
+    ): BatteryHealthEstimate? {
         if (batteryPct == null || rangeKm == null || batteryPct < 15 || rangeKm < 20) return null
         val estFullKm = ((rangeKm.toDouble() / batteryPct.toDouble()) * 100.0).roundToInt()
         val ct = carType?.lowercase().orEmpty()
+        val tr = trim?.lowercase().orEmpty()
+        val wh = wheelType?.lowercase().orEmpty()
+        val year = vin?.let { com.teslakey.companion.ble.VinUtils.parseVinInfo(it)?.modelYear }
+        val isPerf = tr.startsWith("p") || "perf" in tr || "uberturbine" in wh || "arachnid" in wh
+        val isPlaid = "plaid" in tr
+        val isSr = "50" in tr || "rwd" in tr || "sr" in tr
         val baseline = when {
-            ct.contains("models") -> 630
-            ct.contains("modelx") -> 540
-            ct.contains("model3") -> 530
-            else -> 505
+            "models" in ct -> if (isPlaid) 637 else 652
+            "modelx" in ct -> if (isPlaid) 536 else 560
+            "model3" in ct -> when {
+                isPerf -> 507
+                isSr -> 438
+                else -> 568
+            }
+            "cybertruck" in ct -> 547
+            else -> when { // Model Y
+                isPerf -> if (year != null && year <= 2020) 468 else 488
+                isSr -> 393
+                "induction" in wh || "20" in wh -> 495
+                else -> 509
+            }
         }
         val pct = ((estFullKm.toDouble() / baseline.toDouble()) * 100.0).roundToInt().coerceIn(60, 100)
-        return BatteryHealthEstimate(estFullKm = estFullKm, healthPct = pct, ratedBaselineKm = baseline)
+        val coldPct = if (usableBatteryPct != null && batteryPct > usableBatteryPct) {
+            (batteryPct - usableBatteryPct).coerceAtLeast(0)
+        } else null
+        return BatteryHealthEstimate(
+            estFullKm = estFullKm,
+            healthPct = pct,
+            ratedBaselineKm = baseline,
+            coldBufferPct = coldPct,
+            method = "bms_epa"
+        )
     }
 
     fun isVehicleAsleep(rawJson: String): Boolean {
@@ -357,15 +390,24 @@ object TelemetryMapper {
         }
         val shiftGear = if (isActivelyCharging) "P" else (driveState.str("shift_state") ?: "P")
 
+        val vinStr = container.str("vin")
         return VehicleTelemetryPayload(
-            vin = container.str("vin"),
+            vin = vinStr,
             gear = shiftGear,
             speed = speedKmh,
             battery = battery,
             rangeKm = rangeKm,
             odometerKm = odometerKm,
             charging = charging,
-            batteryHealth = computeBatteryHealth(battery, rangeKm, carType),
+            batteryHealth = computeBatteryHealth(
+                batteryPct = rawBattery ?: battery,
+                rangeKm = rangeKm,
+                carType = carType,
+                trim = vehicleConfig.str("trim_badging"),
+                wheelType = vehicleConfig.str("wheel_type"),
+                vin = vinStr,
+                usableBatteryPct = usableBattery
+            ),
             insideTemp = insideTemp,
             outsideTemp = outsideTemp,
             targetTemp = targetTemp,
@@ -480,6 +522,8 @@ object TelemetryMapper {
                     bh.estFullKm?.let { put("estFullKm", JsonPrimitive(it)) }
                     bh.healthPct?.let { put("healthPct", JsonPrimitive(it)) }
                     bh.ratedBaselineKm?.let { put("ratedBaselineKm", JsonPrimitive(it)) }
+                    bh.coldBufferPct?.let { put("coldBufferPct", JsonPrimitive(it)) }
+                    bh.method?.let { put("method", JsonPrimitive(it)) }
                 }
                 if (bhObj.isNotEmpty()) put("batteryHealth", bhObj)
             }
@@ -562,6 +606,17 @@ object TelemetryMapper {
                     t.rr?.let { put("rr", JsonPrimitive(it)) }
                 }
                 if (tObj.isNotEmpty()) put("tires", tObj)
+            }
+            payload.vehicleAlerts?.let { list ->
+                val arr = kotlinx.serialization.json.JsonArray(list.map { a ->
+                    buildJsonObject {
+                        put("code", JsonPrimitive(a.code))
+                        a.time?.let { put("time", JsonPrimitive(it)) }
+                        put("severity", JsonPrimitive(a.severity))
+                        put("source", JsonPrimitive(a.source))
+                    }
+                })
+                put("vehicleAlerts", arr)
             }
             put("updatedAt", JsonPrimitive(payload.updatedAt ?: System.currentTimeMillis()))
         }

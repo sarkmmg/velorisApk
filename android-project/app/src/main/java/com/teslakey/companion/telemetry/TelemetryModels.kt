@@ -32,7 +32,9 @@ data class TirePressuresBar(
 data class BatteryHealthEstimate(
     val estFullKm: Int? = null,
     val healthPct: Int? = null,
-    val ratedBaselineKm: Int? = null
+    val ratedBaselineKm: Int? = null,
+    val coldBufferPct: Int? = null,
+    val method: String? = null
 )
 
 @Serializable

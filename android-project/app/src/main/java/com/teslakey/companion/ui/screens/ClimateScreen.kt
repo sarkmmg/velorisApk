@@ -951,6 +951,9 @@ fun ClimateScreen(
                 }
             }
         }
+
+        // Smart Weekday & Time Climate Scheduler (temp + per-seat heaters + steering wheel + defrost)
+        com.teslakey.companion.ui.components.SmartClimateScheduleCard()
     }
 }
 

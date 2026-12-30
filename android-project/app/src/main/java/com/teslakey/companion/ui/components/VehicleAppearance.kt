@@ -596,9 +596,11 @@ private fun VehicleVinSpecsRows(
                         )
                     }
                     if (health.estFullKm != null) {
+                        val basePart = health.ratedBaselineKm?.let { " / ეტალონი $it კმ" } ?: ""
+                        val coldPart = health.coldBufferPct?.takeIf { it > 0 }?.let { " · ❄️ $it% ცივი რეზერვი" } ?: ""
                         Text(
-                            text = "100% დატენვა ≈ ${health.estFullKm} კმ · სავარაუდო ჯანმრთელობა",
-                            fontSize = 10.5.sp,
+                            text = "100% ≈ ${health.estFullKm} კმ$basePart · BMS შეფასება (რეზერვის გარეშე)$coldPart",
+                            fontSize = 10.sp,
                             lineHeight = 14.sp,
                             color = TextSecondary
                         )

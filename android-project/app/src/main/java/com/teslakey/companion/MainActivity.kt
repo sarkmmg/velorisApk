@@ -189,6 +189,8 @@ class MainActivity : FragmentActivity() {
         bleEngine.setBackgroundTelemetrySyncEnabled(bridgeConfig.uploadTelemetryEnabled)
         bleEngine.setBleEnabled(bridgeConfig.bleEnabled)
         com.teslakey.companion.ui.components.FeatureHighlightStore.init(applicationContext)
+        com.teslakey.companion.obd2.Obd2ScannerManager.init(applicationContext)
+        com.teslakey.companion.climate.ClimateScheduleStore.init(applicationContext)
         carGatewayManager.syncWithConfig()
         refreshSystemFlags()
         syncBackgroundServiceState()

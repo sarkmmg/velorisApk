@@ -123,9 +123,17 @@ fun ConnectionScreen(
     nfcKeyCardState: NfcKeyCardUiState = NfcKeyCardUiState(),
     onToggleNfcKeyCard: (Boolean) -> Unit = {},
     onRegenerateNfcKey: () -> Unit = {},
-    onOpenNfcSettings: () -> Unit = {}
+    onOpenNfcSettings: () -> Unit = {},
+    onOpenQrPairing: () -> Unit = {},
+    onOpenObd2: () -> Unit = {},
+    onSelectFleetVehicle: ((vin: String, displayName: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.teslakey.companion.ui.components.FeatureHighlightStore.markSeen(
+            com.teslakey.companion.ui.components.FeatureHighlightStore.FEATURE_CONNECT_HUB
+        )
+    }
     var showVinScanner by rememberSaveable { mutableStateOf(false) }
     var showAccountQrDialog by rememberSaveable { mutableStateOf(false) }
     var checkExistingAccountInDialog by rememberSaveable { mutableStateOf(false) }
@@ -499,8 +507,74 @@ fun ConnectionScreen(
             }
         }
 
-        // Encrypted Tesla API Token Vault Card (AES-256-GCM server vault, password-masked)
-        TeslaTokenVaultCard(vin = vin)
+        // 1. Official Tesla Fleet API (Online OAuth + Virtual Key + Multi-Car)
+        TeslaTokenVaultCard(
+            vin = vin,
+            onSelectFleetVehicle = onSelectFleetVehicle
+        )
+
+        // 2. OBD2 / CAN-Bus Bluetooth Scanner (real SoH%, Buffer kWh, Cell Balance, Live Monitor)
+        com.teslakey.companion.ui.components.Obd2ConnectCard(
+            onOpenObd2Screen = onOpenObd2
+        )
+
+        // 3. TeslaMedia Website / Browser Pairing (QR + 6-digit code)
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(
+                1.dp,
+                if (isAccountLinked) EmeraldNominal.copy(alpha = 0.45f) else HairlineBorder
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenQrPairing)
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = if (isAccountLinked) EmeraldNominal else S3xyCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "TeslaMedia ბრაუზერთან დაკავშირება",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (isAccountLinked && accountUserKey.isNotBlank()) {
+                                "✅ დაწყვილებულია · კოდი $accountUserKey"
+                            } else {
+                                "6-ნიშნა კოდით ან QR-ით მანქანის ბრაუზერზე მიბმა"
+                            },
+                            fontSize = 11.sp,
+                            color = if (isAccountLinked) EmeraldNominal else TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = "გახსნა →",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = S3xyCyan
+                )
+            }
+        }
 
         // Mandatory VIN Entry (Manual or Camera Scanner) & BLE Scan Card
         Surface(

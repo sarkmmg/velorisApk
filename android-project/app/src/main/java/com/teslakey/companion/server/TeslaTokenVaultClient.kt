@@ -571,6 +571,34 @@ class TeslaTokenVaultClient(
                     put("passenger_temp", t)
                 }.toString()
             }
+            "seat-heater" -> {
+                val seatStr = (args["SEAT"] ?: args["seat"] ?: "0").lowercase()
+                val heaterId = when (seatStr) {
+                    "0", "front-left", "fl", "driver" -> 0
+                    "1", "front-right", "fr", "passenger" -> 1
+                    "2", "2nd-row-left", "rl", "rear-left" -> 2
+                    "4", "2nd-row-center", "rc", "rear-center" -> 4
+                    "5", "2nd-row-right", "rr", "rear-right" -> 5
+                    else -> seatStr.toIntOrNull() ?: 0
+                }
+                val level = (args["LEVEL"] ?: args["level"])?.toIntOrNull()?.coerceIn(0, 3) ?: 1
+                "$base/api/1/vehicles/$vin/command/remote_seat_heater_request" to buildJsonObject {
+                    put("heater", heaterId)
+                    put("level", level)
+                }.toString()
+            }
+            "steering-wheel-heater" -> {
+                val on = (args["ON"] ?: args["on"])?.equals("true", ignoreCase = true) ?: true
+                "$base/api/1/vehicles/$vin/command/remote_steering_wheel_heater_request" to buildJsonObject {
+                    put("on", on)
+                }.toString()
+            }
+            "climate-defrost" -> {
+                val on = (args["ON"] ?: args["on"])?.equals("true", ignoreCase = true) ?: true
+                "$base/api/1/vehicles/$vin/command/set_preconditioning_max" to buildJsonObject {
+                    put("on", on)
+                }.toString()
+            }
             "windows-vent" -> "$base/api/1/vehicles/$vin/command/window_control" to buildJsonObject {
                 put("command", "vent"); put("lat", 0.0); put("lon", 0.0)
             }.toString()
