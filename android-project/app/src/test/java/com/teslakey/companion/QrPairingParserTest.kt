@@ -1430,7 +1430,47 @@ class QrPairingParserTest {
         val frunkRemote = TeslaMediaServerClient.bleCommandToRemoteCommand("frunk-open")
         assertEquals("frunk-open", TeslaMediaServerClient.resolveRemoteBleCommand(frunkRemote!!, true, false, false, false)?.commandId)
     }
+
+    @Test
+    fun `encodeObd2SummaryJson encodes real SoH, brick min-max, buffer, 12V, and anomaly count`() {
+        val live = com.teslakey.companion.obd2.Obd2LiveTelemetry(
+            realSohPct = 93.44,
+            nominalFullPackKwh = 70.12,
+            nominalRemainingKwh = 51.34,
+            energyBufferKwh = 3.21,
+            cellMinV = 3.9124,
+            cellMaxV = 3.9446,
+            cellImbalanceMv = 32,
+            minVoltageBrick = 14,
+            maxVoltageBrick = 78,
+            cellMinTempC = 24.5,
+            cellMaxTempC = 27.2,
+            aux12vVoltage = 14.15,
+            brickVoltages = mapOf(1 to 3.92, 14 to 3.912, 78 to 3.945),
+            rawFramesRead = 42,
+            lastUpdatedMs = 1_700_000_000_000L
+        )
+        val anomaly = com.teslakey.companion.obd2.Obd2AnomalyAlert(
+            code = "BRICK_IMB",
+            severity = com.teslakey.companion.obd2.Obd2AnomalySeverity.WARNING,
+            titleKa = "ბანკების დისბალანსი",
+            detailKa = "32 mV"
+        )
+        val json = TeslaMediaServerClient.encodeObd2SummaryJson(live, listOf(anomaly), nowMs = 1_700_000_000_123L)
+        assertTrue(json.contains("\"realSohPct\":93.4"))
+        assertTrue(json.contains("\"nominalFullPackKwh\":70.1"))
+        assertTrue(json.contains("\"energyBufferKwh\":3.2"))
+        assertTrue(json.contains("\"cellImbalanceMv\":32"))
+        assertTrue(json.contains("\"minVoltageBrick\":14"))
+        assertTrue(json.contains("\"maxVoltageBrick\":78"))
+        assertTrue(json.contains("\"aux12vVoltage\":14.15"))
+        assertTrue(json.contains("\"brickCount\":3"))
+        assertTrue(json.contains("\"anomalyCount\":1"))
+        assertTrue(json.contains("\"topAnomaly\":\"ბანკების დისბალანსი\""))
+        assertTrue(json.contains("\"updatedAt\":1700000000123"))
+    }
 }
+
 
 
 

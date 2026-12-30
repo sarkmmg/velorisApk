@@ -108,12 +108,38 @@ class AppContainer(application: Application) {
                 }
             }
         }
+        // Stream live OBD2 CAN-Bus battery brick summary to Firebase RTDB (throttled every 10s or on anomaly change)
+        appScope.launch {
+            var lastUploadedAtMs = 0L
+            var lastAnomalyCount = -1
+            com.teslakey.companion.obd2.Obd2ScannerManager.state.collect { obdState ->
+                val live = obdState.liveData
+                if (live.rawFramesRead <= 0 || live.lastUpdatedMs <= 0L) return@collect
+                val now = System.currentTimeMillis()
+                val anomCount = obdState.activeAnomalies.size
+                val due = (now - lastUploadedAtMs) >= OBD2_SYNC_MIN_INTERVAL_MS || anomCount != lastAnomalyCount
+                if (!due) return@collect
+                val currentCfg = prefsRepository.loadBridgeConfig()
+                if (!currentCfg.uploadTelemetryEnabled || currentCfg.userKey.isBlank() || currentCfg.vin.isBlank()) return@collect
+                lastUploadedAtMs = now
+                lastAnomalyCount = anomCount
+                runCatching {
+                    serverClient.uploadObd2Summary(
+                        userKey = currentCfg.userKey,
+                        vin = currentCfg.vin,
+                        live = live,
+                        anomalies = obdState.activeAnomalies
+                    )
+                }
+            }
+        }
         remoteCommandPoller.start()
         carGatewayManager.syncWithConfig()
     }
 
     companion object {
         private const val BLE_LINK_HEARTBEAT_INTERVAL_MS = 15_000L
+        private const val OBD2_SYNC_MIN_INTERVAL_MS = 10_000L
     }
 }
 

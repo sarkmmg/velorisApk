@@ -426,6 +426,21 @@ class TeslaMediaServerClient(
         patchJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/telemetry", bodyJson)
     }
 
+    suspend fun uploadObd2Summary(
+        userKey: String,
+        vin: String,
+        live: com.teslakey.companion.obd2.Obd2LiveTelemetry,
+        anomalies: List<com.teslakey.companion.obd2.Obd2AnomalyAlert>
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext RtdbWriteResult.Error("Blocked OBD2 upload without a valid live VIN")
+        }
+        val bodyJson = encodeObd2SummaryJson(live, anomalies)
+        patchJson("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/telemetry/obd2", bodyJson)
+    }
+
     suspend fun uploadWallConnector(
         userKey: String,
         summary: com.teslakey.companion.telemetry.WallConnectorSummary
@@ -944,6 +959,31 @@ class TeslaMediaServerClient(
         private val JPEG_MEDIA_TYPE = "image/jpeg".toMediaType()
         private val SIX_DIGIT_CODE_REGEX = Regex("^\\d{6}$")
         private val parserJson = Json { ignoreUnknownKeys = true }
+
+        fun encodeObd2SummaryJson(
+            live: com.teslakey.companion.obd2.Obd2LiveTelemetry,
+            anomalies: List<com.teslakey.companion.obd2.Obd2AnomalyAlert>,
+            nowMs: Long = System.currentTimeMillis()
+        ): String {
+            return buildJsonObject {
+                live.realSohPct?.let { put("realSohPct", kotlin.math.round(it * 10.0) / 10.0) }
+                live.nominalFullPackKwh?.let { put("nominalFullPackKwh", kotlin.math.round(it * 10.0) / 10.0) }
+                live.nominalRemainingKwh?.let { put("nominalRemainingKwh", kotlin.math.round(it * 10.0) / 10.0) }
+                live.energyBufferKwh?.let { put("energyBufferKwh", kotlin.math.round(it * 10.0) / 10.0) }
+                live.cellMinV?.let { put("cellMinV", kotlin.math.round(it * 1000.0) / 1000.0) }
+                live.cellMaxV?.let { put("cellMaxV", kotlin.math.round(it * 1000.0) / 1000.0) }
+                live.cellImbalanceMv?.let { put("cellImbalanceMv", it) }
+                live.minVoltageBrick?.let { put("minVoltageBrick", it) }
+                live.maxVoltageBrick?.let { put("maxVoltageBrick", it) }
+                live.cellMinTempC?.let { put("cellMinTempC", kotlin.math.round(it * 10.0) / 10.0) }
+                live.cellMaxTempC?.let { put("cellMaxTempC", kotlin.math.round(it * 10.0) / 10.0) }
+                live.aux12vVoltage?.let { put("aux12vVoltage", kotlin.math.round(it * 100.0) / 100.0) }
+                if (live.brickVoltages.isNotEmpty()) put("brickCount", live.brickVoltages.size)
+                put("anomalyCount", anomalies.size)
+                anomalies.firstOrNull()?.let { put("topAnomaly", it.titleKa) }
+                put("updatedAt", nowMs)
+            }.toString()
+        }
 
         fun parseActiveBleLinkJson(rawJson: String?): ActiveBleLinkRecord? {
             if (rawJson.isNullOrBlank() || rawJson.trim() == "null") return null
