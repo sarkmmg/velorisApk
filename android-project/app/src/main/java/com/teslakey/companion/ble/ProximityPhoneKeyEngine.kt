@@ -217,8 +217,8 @@ class ProximityPhoneKeyEngine(
         val belowStart = walkAwayBelowSinceMs
         val walkAwayDurationMet = belowStart != null && (input.nowMs - belowStart >= walkAwayDurationMs)
         val canWalkAwayLock = input.isLocked == false &&
-            input.anyDoorOpen != true &&
-            input.userPresentInCar != true &&
+            input.anyDoorOpen == false &&
+            input.userPresentInCar == false &&
             !input.isDriving &&
             walkAwayDurationMet &&
             (input.nowMs - lastAutoLockMs >= lockCooldownMs)

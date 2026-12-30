@@ -142,8 +142,8 @@
     <string name="charge_schedule_cancel">Cancel Sched.</string>
     <string name="honk_horn">Honk</string>
     <string name="flash_lights">Flash Lights</string>
-    <string name="passive_mode_title">Phone Key (Auto Lock / Unlock / Start)</string>
-    <string name="passive_mode_desc">Locks automatically when you walk away, unlocks silently right at the door, and enables keyless driving when you get in.</string>
+    <string name="passive_mode_title">Phone Key (Auto Lock / Unlock)</string>
+    <string name="passive_mode_desc">Enable only if you do not use the official Tesla app Phone Key. Running both BLE phone keys in the background can cause conflicts or trigger the car alarm.</string>
     <string name="require_biometric_title">Require PIN / Biometric on Unlock</string>
     <string name="biometric_unlock_title">Confirm Vehicle Command</string>
     <string name="biometric_unlock_subtitle">Biometric or device credential verification required</string>

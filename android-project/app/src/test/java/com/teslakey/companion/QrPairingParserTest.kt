@@ -217,8 +217,8 @@ class QrPairingParserTest {
     }
 
     @Test
-    fun `keeps BLE and foreground service running in background when telemetry upload is enabled`() {
-        assertTrue(
+    fun `releases BLE in background unless passive phone key or car gateway is explicitly enabled`() {
+        assertFalse(
             com.teslakey.companion.ble.TeslaBleEngine.shouldKeepBleAliveInBackground(
                 passiveProximityEnabled = false,
                 backgroundTelemetrySyncEnabled = true
@@ -237,11 +237,18 @@ class QrPairingParserTest {
             )
         )
 
-        assertTrue(
+        assertFalse(
             com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
                 bleEnabled = true,
                 passivePhoneKeyEnabled = false,
                 uploadTelemetryEnabled = true
+            )
+        )
+        assertTrue(
+            com.teslakey.companion.ble.TeslaBleForegroundService.shouldRunBackgroundSync(
+                bleEnabled = true,
+                passivePhoneKeyEnabled = true,
+                uploadTelemetryEnabled = false
             )
         )
         assertFalse(
@@ -258,6 +265,23 @@ class QrPairingParserTest {
                 uploadTelemetryEnabled = false
             )
         )
+    }
+
+    @Test
+    fun `walk-away lock NEVER triggers when cabin occupancy or door state is unknown`() {
+        val engine = com.teslakey.companion.ble.ProximityPhoneKeyEngine()
+        var t = 200_000L
+        repeat(20) {
+            t += 400L
+            val d = engine.evaluate(
+                com.teslakey.companion.ble.ProximityInput(
+                    connected = true, rssiDbm = -92, isLocked = false,
+                    anyDoorOpen = false, userPresentInCar = null,
+                    isDriving = false, isRemoteStartActive = false, nowMs = t
+                )
+            )
+            assertEquals(com.teslakey.companion.ble.ProximityAction.NONE, d.action)
+        }
     }
 
     @Test

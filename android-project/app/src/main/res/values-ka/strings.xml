@@ -142,8 +142,8 @@
     <string name="charge_schedule_cancel">გაუქმება</string>
     <string name="honk_horn">სიგნალი</string>
     <string name="flash_lights">ფარები</string>
-    <string name="passive_mode_title">ტელეფონის გასაღები (ავტო ჩაკეტვა / გაღება / დაქოქვა)</string>
-    <string name="passive_mode_desc">მოშორებისას ავტომატურად კეტავს, კართან მისვლისას ჩუმად აღებს და ჩაჯდომისას ავტომატურად ქოქავს მანქანას.</string>
+    <string name="passive_mode_title">ტელეფონის გასაღები (ავტო ჩაკეტვა / გაღება)</string>
+    <string name="passive_mode_desc">ჩართეთ მხოლოდ იმ შემთხვევაში, თუ ოფიციალურ Tesla აპს არ იყენებთ. ორივე აპის ერთდროულმა ფონურმა BLE-მ შესაძლოა გამოიწვიოს კონფლიქტი ან სიგნალიზაციის ჩართვა.</string>
     <string name="require_biometric_title">ტელეფონის PIN/ბიომეტრია გაღებაზე</string>
     <string name="biometric_unlock_title">დაადასტურეთ ბრძანება</string>
     <string name="biometric_unlock_subtitle">საჭიროა ბიომეტრიული ან მოწყობილობის პაროლით დადასტურება</string>
