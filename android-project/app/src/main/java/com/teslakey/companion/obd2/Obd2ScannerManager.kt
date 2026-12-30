@@ -109,14 +109,15 @@ object Obd2ScannerManager {
     }
 
     @SuppressLint("MissingPermission")
-    fun refreshBondedDevices(context: Context = appContext ?: return) {
-        if (!hasBluetoothConnectPermission(context)) {
+    fun refreshBondedDevices(context: Context? = null) {
+        val ctx = context ?: appContext ?: return
+        if (!hasBluetoothConnectPermission(ctx)) {
             _state.value = _state.value.copy(
                 lastError = "Bluetooth კავშირის უფლება საჭიროა OBD2 სკანერის საპოვნელად"
             )
             return
         }
-        val adapter = getBluetoothAdapter(context)
+        val adapter = getBluetoothAdapter(ctx)
         if (adapter == null || !adapter.isEnabled) {
             _state.value = _state.value.copy(
                 bondedDevices = emptyList(),
@@ -140,12 +141,13 @@ object Obd2ScannerManager {
     }
 
     @SuppressLint("MissingPermission")
-    fun connect(address: String, displayName: String = "", context: Context = appContext ?: return) {
-        if (!hasBluetoothConnectPermission(context)) {
+    fun connect(address: String, displayName: String = "", context: Context? = null) {
+        val ctx = context ?: appContext ?: return
+        if (!hasBluetoothConnectPermission(ctx)) {
             _state.value = _state.value.copy(lastError = "Bluetooth უფლება არ არის მიცემული")
             return
         }
-        val adapter = getBluetoothAdapter(context)
+        val adapter = getBluetoothAdapter(ctx)
         if (adapter == null || !adapter.isEnabled) {
             _state.value = _state.value.copy(lastError = "Bluetooth გამორთულია")
             return
