@@ -308,6 +308,50 @@ fun Obd2ConnectCard(
                 }
             }
 
+            if (state.isConnected || state.savedAdapterAddress.isNotBlank()) {
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "ავტო-დაკავშირება + ბანკების კონტროლი",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = if (state.standbyForCarSleep) {
+                                    "😴 ძილის დაცვა: ჩაკეტილზე პაუზაშია, გაღებაზე მიებმება"
+                                } else {
+                                    "გაღებაზე/მგზავრობაზე თავისით ებმება და აკონტროლებს ანომალიებს"
+                                },
+                                fontSize = 10.sp,
+                                color = if (state.standbyForCarSleep) S3xyCyan else TextSecondary,
+                                lineHeight = 13.5.sp
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = state.autoConnectEnabled,
+                            onCheckedChange = { Obd2ScannerManager.setAutoConnectEnabled(it) },
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                checkedThumbColor = TextPrimary,
+                                checkedTrackColor = EmeraldNominal
+                            )
+                        )
+                    }
+                }
+            }
+
             if (!state.lastError.isNullOrBlank()) {
                 Text(
                     text = "⚠️ ${state.lastError}",

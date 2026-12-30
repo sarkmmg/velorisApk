@@ -285,6 +285,91 @@ class QrPairingParserTest {
     }
 
     @Test
+    fun `official Tesla coexistence yields auto-BLE when passive phone key is OFF`() {
+        assertTrue(
+            com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
+                passivePhoneKeyEnabled = false,
+                officialTeslaInstalled = true,
+                anotherAppHoldsVehicleGatt = false
+            )
+        )
+        assertTrue(
+            com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
+                passivePhoneKeyEnabled = false,
+                officialTeslaInstalled = false,
+                anotherAppHoldsVehicleGatt = true
+            )
+        )
+        assertFalse(
+            com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
+                passivePhoneKeyEnabled = false,
+                officialTeslaInstalled = false,
+                anotherAppHoldsVehicleGatt = false
+            )
+        )
+        assertFalse(
+            com.teslakey.companion.ble.OfficialTeslaCoexistence.shouldYieldAutoBleToOfficialApp(
+                passivePhoneKeyEnabled = true,
+                officialTeslaInstalled = true,
+                anotherAppHoldsVehicleGatt = true
+            )
+        )
+    }
+
+    @Test
+    fun `OBD2 sleep-safe auto-connect pauses while car is locked-parked and decodes 0x401 bricks and anomalies`() {
+        // Sleep safety: locked + parked + not charging -> pause auto-connect
+        assertTrue(
+            com.teslakey.companion.obd2.Obd2BatteryAnalyzer.isVehicleLockedAndIdle(
+                locked = true, charging = false, gear = "P", speedKmh = 0.0
+            )
+        )
+        assertFalse(
+            com.teslakey.companion.obd2.Obd2BatteryAnalyzer.shouldAllowAutoConnect(
+                autoConnectEnabled = true,
+                savedAdapterAddress = "00:1D:A5:68:98:8A",
+                carLockedAndParked = true
+            )
+        )
+        // Driving or charging -> allow auto-connect
+        assertFalse(
+            com.teslakey.companion.obd2.Obd2BatteryAnalyzer.isVehicleLockedAndIdle(
+                locked = true, charging = true, gear = "P", speedKmh = 0.0
+            )
+        )
+        assertTrue(
+            com.teslakey.companion.obd2.Obd2BatteryAnalyzer.shouldAllowAutoConnect(
+                autoConnectEnabled = true,
+                savedAdapterAddress = "00:1D:A5:68:98:8A",
+                carLockedAndParked = false
+            )
+        )
+
+        // CAN 0x401 decoding (mux=0 -> bricks #1, #2, #3 at 3.950V, 3.810V, 3.945V => 140mV critical imbalance!)
+        val v1 = 39500 // 3.9500 V
+        val v2 = 38100 // 3.8100 V (weakest brick #2)
+        val v3 = 39450 // 3.9450 V
+        val frame401 = byteArrayOf(
+            0x00, 0x00,
+            (v1 and 0xFF).toByte(), ((v1 ushr 8) and 0xFF).toByte(),
+            (v2 and 0xFF).toByte(), ((v2 ushr 8) and 0xFF).toByte(),
+            (v3 and 0xFF).toByte(), ((v3 ushr 8) and 0xFF).toByte()
+        )
+        val decoded = com.teslakey.companion.obd2.Obd2BatteryAnalyzer.applyCan401Frame(
+            com.teslakey.companion.obd2.Obd2LiveTelemetry(aux12vVoltage = 11.4),
+            frame401
+        )
+        assertEquals(3, decoded.brickVoltages.size)
+        assertEquals(2, decoded.minVoltageBrick)
+        assertEquals(1, decoded.maxVoltageBrick)
+        assertEquals(140, decoded.cellImbalanceMv)
+
+        val alerts = com.teslakey.companion.obd2.Obd2BatteryAnalyzer.evaluateAnomalies(decoded, nowMs = 1_000L)
+        assertTrue(alerts.any { it.code == "CELL_IMBALANCE_CRITICAL" && it.detailKa.contains("#2") })
+        assertTrue(alerts.any { it.code == "LOW_12V_BATTERY" })
+    }
+
+    @Test
     fun `proximity phone key handles 400ms walk-away lock, silent approach, close unlock, door chime, and auto drive`() {
         assertEquals(400L, com.teslakey.companion.ble.TeslaBleEngine.PROXIMITY_POLL_INTERVAL_MS)
         val engine = com.teslakey.companion.ble.ProximityPhoneKeyEngine()

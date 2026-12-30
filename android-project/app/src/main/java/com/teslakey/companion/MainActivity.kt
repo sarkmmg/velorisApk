@@ -368,6 +368,21 @@ class MainActivity : FragmentActivity() {
             }
 
             LaunchedEffect(
+                effectiveClosureState.locked,
+                effectiveTelemetry?.charging?.state,
+                effectiveTelemetry?.gear,
+                effectiveTelemetry?.speed
+            ) {
+                val isCharging = effectiveTelemetry?.charging?.state.equals("Charging", ignoreCase = true)
+                com.teslakey.companion.obd2.Obd2ScannerManager.onVehicleStateChanged(
+                    locked = effectiveTelemetry?.locked ?: effectiveClosureState.locked,
+                    charging = isCharging,
+                    gear = effectiveTelemetry?.gear,
+                    speedKmh = effectiveTelemetry?.speed
+                )
+            }
+
+            LaunchedEffect(
                 hasPermissions,
                 isBluetoothEnabled,
                 bleEnabled,

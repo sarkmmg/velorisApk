@@ -627,14 +627,25 @@ fun TeslaKeyApp(
                                 colors = drawerItemColors()
                             )
 
-                            if (obd2State.isConnected) {
-                                val sohBadge = obd2State.liveData.realSohPct?.let { "${it.toInt()}%" } ?: "●"
+                            if (obd2State.isConnected || obd2State.savedAdapterAddress.isNotBlank()) {
+                                val hasAnomaly = obd2State.activeAnomalies.isNotEmpty()
+                                val badgeText = when {
+                                    hasAnomaly -> "⚠️ ${obd2State.activeAnomalies.size}"
+                                    obd2State.standbyForCarSleep -> "😴"
+                                    obd2State.isConnected -> obd2State.liveData.realSohPct?.let { "${it.toInt()}%" } ?: "●"
+                                    else -> "AUTO"
+                                }
+                                val badgeTint = when {
+                                    hasAnomaly -> TeslaCrimson
+                                    obd2State.isConnected -> EmeraldNominal
+                                    else -> S3xyCyan
+                                }
                                 NavigationDrawerItem(
                                     selected = effectiveDestination == TeslaKeyDestination.OBD2,
                                     onClick = { navigateFromDrawer(TeslaKeyDestination.OBD2) },
-                                    icon = { Icon(Icons.Rounded.Speed, contentDescription = null, tint = EmeraldNominal) },
+                                    icon = { Icon(Icons.Rounded.Speed, contentDescription = null, tint = badgeTint) },
                                     label = { Text("OBD2 სკანერი", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    badge = { Text(sohBadge, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = EmeraldNominal) },
+                                    badge = { Text(badgeText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = badgeTint) },
                                     colors = drawerItemColors()
                                 )
                             }

@@ -20,9 +20,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -32,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,11 +44,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.teslakey.companion.obd2.Obd2AnomalySeverity
 import com.teslakey.companion.obd2.Obd2ScannerManager
 import com.teslakey.companion.ui.components.FeatureHighlightStore
 import com.teslakey.companion.ui.components.S3xyCyan
@@ -59,16 +65,19 @@ import com.teslakey.companion.ui.theme.TextSecondary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun Obd2ScannerScreen(
     onOpenConnect: () -> Unit
 ) {
+    val context = LocalContext.current
     val state by Obd2ScannerManager.state.collectAsState()
     val live = state.liveData
 
     LaunchedEffect(Unit) {
         FeatureHighlightStore.markSeen(FeatureHighlightStore.FEATURE_OBD2)
+        Obd2ScannerManager.onAppForegrounded(context)
     }
 
     Column(
@@ -78,13 +87,17 @@ fun Obd2ScannerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header Status Card
+        // 1. Header Status & Controls Card
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(18.dp),
             border = BorderStroke(
                 1.dp,
-                if (state.isConnected) EmeraldNominal.copy(alpha = 0.55f) else HairlineBorder
+                when {
+                    state.activeAnomalies.any { it.severity == Obd2AnomalySeverity.CRITICAL } -> TeslaCrimson.copy(alpha = 0.7f)
+                    state.isConnected -> EmeraldNominal.copy(alpha = 0.55f)
+                    else -> HairlineBorder
+                }
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -116,73 +129,64 @@ fun Obd2ScannerScreen(
                                 color = TextPrimary
                             )
                             Text(
-                                text = if (state.isConnected) {
-                                    "● დაკავშირებულია: ${state.adapterName}"
-                                } else {
-                                    "გათიშულია — დააკავშირე Connect მენიუდან"
+                                text = when {
+                                    state.isConnected -> "● დაკავშირებულია: ${state.adapterName}"
+                                    state.standbyForCarSleep -> "😴 ძილის დაცვა (მანქანა ჩაკეტილია — გაღვიძებაზე ავტომატურად მიებმება)"
+                                    state.isConnecting -> "⏳ უკავშირდება ${state.adapterName}…"
+                                    state.savedAdapterAddress.isNotBlank() -> "შენახულია: ${state.savedAdapterName} (მოლოდინში)"
+                                    else -> "გათიშულია — დააკავშირე Connect მენიუდან"
                                 },
                                 fontSize = 11.sp,
-                                color = if (state.isConnected) EmeraldNominal else TextSecondary,
-                                maxLines = 1,
+                                color = when {
+                                    state.isConnected -> EmeraldNominal
+                                    state.standbyForCarSleep -> S3xyCyan
+                                    else -> TextSecondary
+                                },
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                     state.adapterVoltageV?.let { v ->
+                        val vColor = if (v < 11.8) AmberWarning else S3xyCyan
                         Surface(
-                            color = S3xyCyan.copy(alpha = 0.14f),
+                            color = vColor.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.4f))
+                            border = BorderStroke(1.dp, vColor.copy(alpha = 0.4f))
                         ) {
                             Text(
                                 text = "${String.format(Locale.US, "%.1f", v)}V",
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = S3xyCyan,
+                                color = vColor,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }
                 }
 
-                // Continuous Monitor Toggle
-                Surface(
-                    color = SurfaceElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "მუდმივი ლაივ კონტროლი",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "ავტომატური CAN წაკითხვა ყოველ 3.5 წამში",
-                                fontSize = 10.5.sp,
-                                color = TextSecondary
-                            )
-                        }
-                        Switch(
-                            checked = state.continuousMonitor,
-                            onCheckedChange = { Obd2ScannerManager.setContinuousMonitor(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = TextPrimary,
-                                checkedTrackColor = EmeraldNominal
-                            )
-                        )
-                    }
-                }
+                // Toggles: Sleep-safe Auto-Connect, Live Monitoring, Anomaly Notifications
+                ObdToggleRow(
+                    title = "ავტო-დაკავშირება (ძილის დაცვით)",
+                    subtitle = "ავტომატურად ებმება გაღებაზე/მგზავრობაზე; ჩაკეტილზე ითიშება, რომ სიგნალიზაცია/ძილი არ დაარღვიოს",
+                    checked = state.autoConnectEnabled,
+                    onCheckedChange = { Obd2ScannerManager.setAutoConnectEnabled(it) }
+                )
+
+                ObdToggleRow(
+                    title = "მუდმივი ლაივ კონტროლი",
+                    subtitle = "პასიური CAN წაკითხვა (0x352 / 0x132 / 0x332 / 0x401) ყოველ 3.5 წამში",
+                    checked = state.continuousMonitor,
+                    onCheckedChange = { Obd2ScannerManager.setContinuousMonitor(it) }
+                )
+
+                ObdToggleRow(
+                    title = "ბატარეის ანომალიის შეტყობინებები",
+                    subtitle = "Push გაფრთხილება ბანკის დისბალანსზე (>50 mV), გადახურებაზე (>50°C), <3.05V ან 12V ვარდნაზე",
+                    checked = state.anomalyNotificationsEnabled,
+                    onCheckedChange = { Obd2ScannerManager.setAnomalyNotificationsEnabled(it) }
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -210,13 +214,30 @@ fun Obd2ScannerScreen(
                             Text(" გათიშვა", fontSize = 12.sp, color = TeslaCrimson, fontWeight = FontWeight.SemiBold)
                         }
                     } else {
-                        Button(
+                        if (state.savedAdapterAddress.isNotBlank()) {
+                            Button(
+                                onClick = {
+                                    Obd2ScannerManager.connect(
+                                        state.savedAdapterAddress,
+                                        state.savedAdapterName,
+                                        context
+                                    )
+                                },
+                                enabled = !state.isConnecting,
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldNominal),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) {
+                                Text("დაკავშირება", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        OutlinedButton(
                             onClick = onOpenConnect,
-                            colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                            border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.6f)),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                            modifier = Modifier.weight(1f).height(42.dp)
                         ) {
-                            Text("Connect-იდან სკანერის მიბმა", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Text("Connect მენიუ", fontSize = 12.sp, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -231,7 +252,119 @@ fun Obd2ScannerScreen(
             }
         }
 
-        // Real CAN-bus Battery Health (SoH + Nominal Full Pack + Energy Buffer)
+        // 2. Live Anomaly Detection & Alert History Card
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                1.dp,
+                when {
+                    state.activeAnomalies.any { it.severity == Obd2AnomalySeverity.CRITICAL } -> TeslaCrimson.copy(alpha = 0.65f)
+                    state.activeAnomalies.isNotEmpty() -> AmberWarning.copy(alpha = 0.55f)
+                    else -> EmeraldNominal.copy(alpha = 0.3f)
+                }
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (state.activeAnomalies.isNotEmpty()) Icons.Rounded.Warning else Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = when {
+                                state.activeAnomalies.any { it.severity == Obd2AnomalySeverity.CRITICAL } -> TeslaCrimson
+                                state.activeAnomalies.isNotEmpty() -> AmberWarning
+                                else -> EmeraldNominal
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "ბატარეის ანომალიების კონტროლი",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                    }
+                    if (state.anomalyHistory.isNotEmpty()) {
+                        TextButton(
+                            onClick = { Obd2ScannerManager.clearAnomalyHistory() },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("გასუფთავება", fontSize = 11.sp, color = TextSecondary)
+                        }
+                    }
+                }
+
+                if (state.activeAnomalies.isEmpty()) {
+                    Text(
+                        text = "✅ აქტიური ანომალიები არ ფიქსირდება — ყველა წაკითხული ბანკა და 12V ნორმაშია.",
+                        fontSize = 11.5.sp,
+                        color = EmeraldNominal
+                    )
+                } else {
+                    state.activeAnomalies.forEach { alert ->
+                        val tint = if (alert.severity == Obd2AnomalySeverity.CRITICAL) TeslaCrimson else AmberWarning
+                        Surface(
+                            color = tint.copy(alpha = 0.13f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "${if (alert.severity == Obd2AnomalySeverity.CRITICAL) "🚨" else "⚠️"} ${alert.titleKa}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tint
+                                )
+                                Text(
+                                    text = alert.detailKa,
+                                    fontSize = 11.sp,
+                                    color = TextPrimary,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.anomalyHistory.isNotEmpty()) {
+                    Text(
+                        text = "ბოლო ჩანაწერები (${state.anomalyHistory.size}):",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextSecondary
+                    )
+                    val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+                    state.anomalyHistory.take(4).forEach { hist ->
+                        Text(
+                            text = "• [${fmt.format(Date(hist.detectedAtMs))}] ${hist.titleKa}",
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Real CAN-bus Battery Health (SoH + Nominal Full Pack + Energy Buffer)
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(18.dp),
@@ -309,7 +442,7 @@ fun Obd2ScannerScreen(
             }
         }
 
-        // Cell Balance & HV Pack
+        // 4. Cell Balance & HV Pack (with Min/Max Brick Indices!)
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(18.dp),
@@ -337,19 +470,24 @@ fun Obd2ScannerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ObdMetricBox(
-                        label = "Min უჯრედი",
+                        label = live.minVoltageBrick?.let { "Min (ბანკა #$it)" } ?: "Min უჯრედი",
                         value = live.cellMinV?.let { "${String.format(Locale.US, "%.3f", it)} V" } ?: "—",
+                        accent = if ((live.cellMinV ?: 4.0) < 3.05) TeslaCrimson else TextPrimary,
                         modifier = Modifier.weight(1f)
                     )
                     ObdMetricBox(
-                        label = "Max უჯრედი",
+                        label = live.maxVoltageBrick?.let { "Max (ბანკა #$it)" } ?: "Max უჯრედი",
                         value = live.cellMaxV?.let { "${String.format(Locale.US, "%.3f", it)} V" } ?: "—",
                         modifier = Modifier.weight(1f)
                     )
                     ObdMetricBox(
                         label = "დისბალანსი Δ",
                         value = live.cellImbalanceMv?.let { "$it mV" } ?: "—",
-                        accent = if ((live.cellImbalanceMv ?: 0) > 25) AmberWarning else EmeraldNominal,
+                        accent = when {
+                            (live.cellImbalanceMv ?: 0) >= 100 -> TeslaCrimson
+                            (live.cellImbalanceMv ?: 0) >= 50 -> AmberWarning
+                            else -> EmeraldNominal
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -372,13 +510,111 @@ fun Obd2ScannerScreen(
                         value = if (live.cellMinTempC != null && live.cellMaxTempC != null) {
                             "${live.cellMinTempC.toInt()}..${live.cellMaxTempC.toInt()}°C"
                         } else "—",
+                        accent = if ((live.cellMaxTempC ?: 0.0) >= 50.0) AmberWarning else TextPrimary,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
 
-        // DTC Fault Scanner
+        // 5. Per-Brick (Individual Battery Banks) Grid — CAN 0x401
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.GridView, contentDescription = null, tint = S3xyCyan, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "თითოეული ბანკის კონტროლი (0x401)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                    }
+                    Text(
+                        text = "${live.brickVoltages.size}/96 ბანკა",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = S3xyCyan
+                    )
+                }
+
+                if (live.brickVoltages.isEmpty()) {
+                    Text(
+                        text = "ბანკების ინდივიდუალური ძაბვები ავტომატურად შეივსება OBD2-ის მანქანასთან დაკავშირებისთანავე (CAN 0x401).",
+                        fontSize = 11.5.sp,
+                        color = TextSecondary,
+                        lineHeight = 16.sp
+                    )
+                } else {
+                    val valuesSorted = live.brickVoltages.values.sorted()
+                    val medianV = valuesSorted[valuesSorted.size / 2]
+                    val entries = live.brickVoltages.entries.toList()
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        entries.chunked(4).forEach { rowBricks ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                rowBricks.forEach { (idx, v) ->
+                                    val diffMv = ((v - medianV) * 1000.0).toInt()
+                                    val cellColor = when {
+                                        abs(diffMv) >= 50 || v < 3.05 || v > 4.26 -> TeslaCrimson
+                                        abs(diffMv) >= 25 -> AmberWarning
+                                        else -> EmeraldNominal
+                                    }
+                                    Surface(
+                                        color = cellColor.copy(alpha = 0.10f),
+                                        shape = RoundedCornerShape(9.dp),
+                                        border = BorderStroke(1.dp, cellColor.copy(alpha = 0.35f)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = "#$idx",
+                                                fontSize = 9.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = TextSecondary
+                                            )
+                                            Text(
+                                                text = String.format(Locale.US, "%.3f", v),
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                color = cellColor
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat(4 - rowBricks.size) {
+                                    Box(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. DTC Fault Scanner
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(18.dp),
@@ -453,6 +689,52 @@ fun Obd2ScannerScreen(
                     color = TextSecondary
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ObdToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        color = SurfaceElevated,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = title,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 10.sp,
+                    color = TextSecondary,
+                    lineHeight = 13.5.sp
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = TextPrimary,
+                    checkedTrackColor = EmeraldNominal
+                )
+            )
         }
     }
 }

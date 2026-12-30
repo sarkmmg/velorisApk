@@ -132,6 +132,7 @@ class TeslaMediaApplication : Application() {
                 container.bleEngine.onAppForegrounded()
                 container.uploader.startLocationTracking()
                 container.carGatewayManager.syncWithConfig()
+                com.teslakey.companion.obd2.Obd2ScannerManager.onAppForegrounded(this@TeslaMediaApplication)
                 startForegroundPolling()
             }
 

@@ -968,10 +968,17 @@ fun VehicleOverviewScreen(
         )
 
         // Passive Phone-Key Proximity Card
+        val ctxForCoexist = androidx.compose.ui.platform.LocalContext.current
+        val officialTeslaInstalled = androidx.compose.runtime.remember(ctxForCoexist) {
+            com.teslakey.companion.ble.OfficialTeslaCoexistence.isOfficialTeslaAppInstalled(ctxForCoexist)
+        }
         Surface(
             color = SurfaceCard,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HairlineBorder)
+            border = BorderStroke(
+                1.dp,
+                if (officialTeslaInstalled && passivePhoneKeyEnabled) AmberWarning.copy(alpha = 0.65f) else HairlineBorder
+            )
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 Row(
@@ -998,6 +1005,28 @@ fun VehicleOverviewScreen(
                         onCheckedChange = onTogglePassivePhoneKey,
                         colors = SwitchDefaults.colors(checkedTrackColor = TeslaCrimson)
                     )
+                }
+                if (officialTeslaInstalled) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val badgeColor = if (passivePhoneKeyEnabled) AmberWarning else EmeraldNominal
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (passivePhoneKeyEnabled) {
+                                "⚠️ ოფიციალური Tesla აპი დაყენებულია — ორივე BLE გასაღების ერთდროულმა მუშაობამ შეიძლება სიგნალიზაცია ჩართოს."
+                            } else {
+                                "🛡️ ოფიციალური Tesla აპი დაფიქსირდა — ფონური BLE ავტომატურად დათმობილია კონფლიქტის გარეშე."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
                 }
                 if (currentRssi != null || !proximityStatus.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))

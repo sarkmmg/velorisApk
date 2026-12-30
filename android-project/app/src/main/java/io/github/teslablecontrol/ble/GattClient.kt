@@ -75,8 +75,6 @@ internal class GattClient(
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             log.info("Bluetooth state $newState (status $status)")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                // Drop BLE connection interval to 7.5ms-15ms immediately on link establishment
-                runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
                 connected.complete(Unit)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 val error = LinkException(LinkFailure.CONNECTION_FAILED, "Bluetooth link closed (status $status)")
@@ -176,6 +174,14 @@ internal class GattClient(
             }
             if (timeout == null) connected.await() else withTimeout(timeout) { connected.await() }
 
+            // Use BALANCED priority on passive/background links so we never disturb the official Tesla app;
+            // only use HIGH priority on explicit direct foreground commands.
+            runCatching {
+                g.requestConnectionPriority(
+                    if (autoConnect) BluetoothGatt.CONNECTION_PRIORITY_BALANCED else BluetoothGatt.CONNECTION_PRIORITY_HIGH
+                )
+            }
+
             // A larger MTU means fewer writes per message; 23 bytes still works if refused.
             runCatching { operation(PendingOp.MTU, 5.seconds) { g.requestMtu(517) } }
                 .onFailure { log.warn("MTU negotiation failed; using ${BleFraming.DEFAULT_MTU}") }
@@ -186,9 +192,17 @@ internal class GattClient(
             }
             var service = g.getService(SERVICE)
             if (service == null) {
-                log.warn("Tesla service 0x0211 not in initial GATT cache; refreshing cache and retrying discovery")
-                refreshGattCache(g)
-                delay(GATT_CLOSE_SETTLE_MS)
+                val officialInstalled = runCatching {
+                    com.teslakey.companion.ble.OfficialTeslaCoexistence.isOfficialTeslaAppInstalled(context)
+                }.getOrDefault(false)
+                if (!officialInstalled) {
+                    log.warn("Tesla service 0x0211 not in initial GATT cache; refreshing cache and retrying discovery")
+                    refreshGattCache(g)
+                    delay(GATT_CLOSE_SETTLE_MS)
+                } else {
+                    log.warn("Tesla service 0x0211 not in initial GATT cache; skipping OS-wide cache flush to protect official Tesla app")
+                    delay(GATT_CLOSE_SETTLE_MS)
+                }
                 if (operation(PendingOp.DISCOVER, 10.seconds) { g.discoverServices() } == BluetoothGatt.GATT_SUCCESS) {
                     service = g.getService(SERVICE)
                 }
@@ -200,8 +214,9 @@ internal class GattClient(
             val fromVehicle = resolvedService.getCharacteristic(FROM_VEHICLE)
                 ?: throw LinkException(LinkFailure.CONNECTION_FAILED, "vehicle read characteristic missing")
             subscribe(g, fromVehicle)
-            // Keep HIGH connection priority (7.5ms-15ms interval) for <300ms proximity unlock and instant drive start
-            runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+            if (!autoConnect) {
+                runCatching { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+            }
         } catch (e: TimeoutCancellationException) {
             close()
             throw LinkException(LinkFailure.CONNECTION_FAILED, "timed out connecting to the car", e)
