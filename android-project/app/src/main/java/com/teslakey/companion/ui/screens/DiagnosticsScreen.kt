@@ -1589,7 +1589,7 @@ fun DiagnosticsScreen(
         val currentRec = activeRecord
         val shouldRouteAsFollowUp = currentRec != null &&
             attachedPhotos.isEmpty() &&
-            offlineBundle.matchedCodes.isEmpty() &&
+            offlineBundle.isEmpty &&
             inputText.isNotBlank()
 
         Surface(
