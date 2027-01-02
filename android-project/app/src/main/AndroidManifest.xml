@@ -69,6 +69,11 @@
 
     <queries>
         <package android:name="com.teslamotors.tesla" />
+        <package android:name="ru.yandex.yandexnavi" />
+        <package android:name="ru.yandex.yandexmaps" />
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.waze" />
+        <package android:name="com.android.vending" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="application/vnd.android.package-archive" />
@@ -134,55 +139,52 @@
             </intent-filter>
         </activity>
 
-        <!-- Headless silent trampoline for shared URLs (YouTube, video, maps) — never opens MainActivity -->
+        <!-- Headless silent trampoline for Bolt Driver, Yandex Pro/Go, Waze & shared links — NEVER opens MainActivity -->
         <activity
             android:name=".SilentShareActivity"
             android:excludeFromRecents="true"
             android:exported="true"
+            android:label="TeslaMedia"
             android:launchMode="singleInstance"
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter android:label="S3XY Drive · მანქანაში გაგზავნა">
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
-        </activity>
-
-        <!-- Toggleable alias for Bolt Driver / Yandex Pro navigation Intents (geo:, google.navigation:, yandexnavi:, yandexmaps:) -->
-        <activity-alias
-            android:name=".SilentNavForwardAlias"
-            android:enabled="true"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:label="S3XY Drive · მანქანაში ნავიგაცია"
-            android:targetActivity=".SilentShareActivity">
-            <intent-filter>
+            <intent-filter android:label="TeslaMedia">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="geo" />
             </intent-filter>
-            <intent-filter>
+            <intent-filter android:label="TeslaMedia">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="google.navigation" />
             </intent-filter>
-            <intent-filter>
+            <intent-filter android:label="TeslaMedia">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="yandexnavi" />
             </intent-filter>
-            <intent-filter>
+            <intent-filter android:label="TeslaMedia">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="yandexmaps" />
             </intent-filter>
-        </activity-alias>
+            <intent-filter android:label="TeslaMedia">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="waze" />
+            </intent-filter>
+            <intent-filter android:label="TeslaMedia">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".mirror.MirrorPermissionActivity"

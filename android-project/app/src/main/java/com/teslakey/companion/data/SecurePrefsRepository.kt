@@ -218,7 +218,8 @@ class SecurePrefsRepository(context: Context) {
             userKey = resolvedUserKey,
             personalTheme = normalizePersonalTheme(prefs.getString(KEY_PERSONAL_THEME, "") ?: ""),
             globalDefaultTheme = normalizeThemeMode(prefs.getString(KEY_GLOBAL_DEFAULT_THEME, THEME_S3XY) ?: THEME_S3XY),
-            ventAutoCloseMinutes = prefs.getInt(KEY_VENT_AUTO_CLOSE_MINUTES, 0).coerceIn(0, 240)
+            ventAutoCloseMinutes = prefs.getInt(KEY_VENT_AUTO_CLOSE_MINUTES, 0).coerceIn(0, 240),
+            taxiNavForwardTarget = getTaxiNavForwardTarget()
         )
     }
 
@@ -535,7 +536,7 @@ class SecurePrefsRepository(context: Context) {
     }
 
     fun getDiagnosticsTtsProvider(): String =
-        (prefs.getString(KEY_DIAG_TTS_PROVIDER, "eko") ?: "eko").trim().lowercase()
+        (prefs.getString(KEY_DIAG_TTS_PROVIDER, "giuu") ?: "giuu").trim().lowercase()
 
     fun saveDiagnosticsTtsProvider(providerId: String) {
         val clean = if (providerId.equals("giuu", ignoreCase = true)) "giuu" else "eko"
@@ -554,6 +555,14 @@ class SecurePrefsRepository(context: Context) {
 
     fun setDiagnosticsCloudSyncEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DIAG_CLOUD_SYNC, enabled).apply()
+    }
+
+    fun getTaxiNavForwardTarget(): String =
+        TaxiNavForwardTarget.fromId(prefs.getString(KEY_TAXI_NAV_FORWARD_TARGET, TaxiNavForwardTarget.NONE.id)).id
+
+    fun setTaxiNavForwardTarget(targetId: String) {
+        val clean = TaxiNavForwardTarget.fromId(targetId).id
+        prefs.edit().putString(KEY_TAXI_NAV_FORWARD_TARGET, clean).apply()
     }
 
     fun setOnboardingCompleted(done: Boolean) {
@@ -832,10 +841,53 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_DIAG_TTS_PROVIDER = "s3xy_tscanner_tts_provider"
         private const val KEY_DIAG_TTS_SPEED = "s3xy_tscanner_tts_speed"
         private const val KEY_DIAG_CLOUD_SYNC = "s3xy_tscanner_cloud_sync"
+        private const val KEY_TAXI_NAV_FORWARD_TARGET = "s3xy_taxi_nav_forward_target"
 
         private const val LEGACY_PAIR_CODE = "teslamedia_pair_code"
         private const val LEGACY_PAIR_TOKEN = "teslamedia_pair_token"
         private const val LEGACY_PAIR_STATUS = "teslamedia_pair_status"
+    }
+}
+
+enum class TaxiNavForwardTarget(
+    val id: String,
+    val labelKa: String,
+    val shortLabelKa: String,
+    val subtitleKa: String,
+    val packageName: String?
+) {
+    NONE(
+        id = "none",
+        labelKa = "არაფერი (დარჩეს იქვე)",
+        shortLabelKa = "ფონური",
+        subtitleKa = "არ გახსნის სხვა აპს — რჩებით იქვე, Bolt Driver-ში ან Yandex Pro-ში",
+        packageName = null
+    ),
+    YANDEX_NAVI(
+        id = "yandex_navi",
+        labelKa = "Yandex Navigator",
+        shortLabelKa = "Yandex",
+        subtitleKa = "მანქანაში გაგზავნისთანავე გახსნის Yandex Navigator-ს (ან Yandex Maps-ს)",
+        packageName = "ru.yandex.yandexnavi"
+    ),
+    GOOGLE_MAPS(
+        id = "google_maps",
+        labelKa = "Google Maps",
+        shortLabelKa = "Maps",
+        subtitleKa = "მანქანაში გაგზავნისთანავე გახსნის Google Maps ნავიგაციას",
+        packageName = "com.google.android.apps.maps"
+    ),
+    WAZE(
+        id = "waze",
+        labelKa = "Waze",
+        shortLabelKa = "Waze",
+        subtitleKa = "მანქანაში გაგზავნისთანავე გახსნის Waze ნავიგაციას",
+        packageName = "com.waze"
+    );
+
+    companion object {
+        fun fromId(id: String?): TaxiNavForwardTarget =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: NONE
     }
 }
 
@@ -867,7 +919,8 @@ data class BridgeConfig(
     val userKey: String = "",
     val personalTheme: String = "",
     val globalDefaultTheme: String = SecurePrefsRepository.THEME_S3XY,
-    val ventAutoCloseMinutes: Int = 0
+    val ventAutoCloseMinutes: Int = 0,
+    val taxiNavForwardTarget: String = TaxiNavForwardTarget.NONE.id
 ) {
     val effectiveBleKey: String
         get() = vin.trim().uppercase().takeIf { it.length == 17 } ?: bleVehicleKey.trim()

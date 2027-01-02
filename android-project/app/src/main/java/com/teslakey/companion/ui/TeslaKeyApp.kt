@@ -93,6 +93,7 @@ import com.teslakey.companion.ble.VinUtils
 import com.teslakey.companion.data.BridgeConfig
 import com.teslakey.companion.data.LocaleHelper
 import com.teslakey.companion.data.SecurePrefsRepository
+import com.teslakey.companion.data.TaxiNavForwardTarget
 import com.teslakey.companion.data.VehicleGarageEntry
 import com.teslakey.companion.nfc.NfcKeyCardUiState
 import com.teslakey.companion.server.AccountVehicleRecord
@@ -126,6 +127,9 @@ import com.teslakey.companion.ui.screens.PendingShareEvent
 import com.teslakey.companion.ui.screens.PermissionsOnboardingScreen
 import com.teslakey.companion.ui.screens.QrPairingScreen
 import com.teslakey.companion.ui.screens.SettingsScreen
+import com.teslakey.companion.ui.screens.TaxiCheckerboardIcon
+import com.teslakey.companion.ui.screens.TaxiDriverScreen
+import com.teslakey.companion.ui.screens.TaxiYellow
 import com.teslakey.companion.ui.screens.TelemetryScreen
 import com.teslakey.companion.ui.screens.VehicleOverviewScreen
 import com.teslakey.companion.ui.screens.WebShellScreen
@@ -151,6 +155,7 @@ enum class TeslaKeyDestination {
     LOCATION_CHARGERS,
     TELEMETRY,
     DIAGNOSTICS,
+    TAXI_MODE,
     QR_PAIR,
     WEBSHELL,
     CONNECTION,
@@ -264,6 +269,7 @@ fun TeslaKeyApp(
     isIgnoringBatteryOptimizations: Boolean = false,
     onToggleCarGatewayMode: (Boolean) -> Unit = {},
     onToggleAutoForwardNav: (Boolean) -> Unit = {},
+    onSelectTaxiForwardTarget: (TaxiNavForwardTarget) -> Unit = {},
     onRequestIgnoreBatteryOptimizations: () -> Unit = {},
     isMirroring: Boolean = false,
     mirrorWidth: Int = 0,
@@ -316,7 +322,8 @@ fun TeslaKeyApp(
             activeDestination != TeslaKeyDestination.SETTINGS &&
             activeDestination != TeslaKeyDestination.WEBSHELL &&
             activeDestination != TeslaKeyDestination.QR_PAIR &&
-            activeDestination != TeslaKeyDestination.DIAGNOSTICS
+            activeDestination != TeslaKeyDestination.DIAGNOSTICS &&
+            activeDestination != TeslaKeyDestination.TAXI_MODE
         ) {
             onSelectDestination(TeslaKeyDestination.CONNECTION)
         }
@@ -328,7 +335,8 @@ fun TeslaKeyApp(
         activeDestination == TeslaKeyDestination.SETTINGS ||
             activeDestination == TeslaKeyDestination.WEBSHELL ||
             activeDestination == TeslaKeyDestination.QR_PAIR ||
-            activeDestination == TeslaKeyDestination.DIAGNOSTICS -> activeDestination
+            activeDestination == TeslaKeyDestination.DIAGNOSTICS ||
+            activeDestination == TeslaKeyDestination.TAXI_MODE -> activeDestination
         else -> TeslaKeyDestination.CONNECTION
     }
 
@@ -689,6 +697,30 @@ fun TeslaKeyApp(
                                 colors = drawerItemColors()
                             )
 
+                            val taxiTarget = TaxiNavForwardTarget.fromId(config.taxiNavForwardTarget)
+                            NavigationDrawerItem(
+                                selected = effectiveDestination == TeslaKeyDestination.TAXI_MODE,
+                                onClick = { navigateFromDrawer(TeslaKeyDestination.TAXI_MODE) },
+                                icon = { TaxiCheckerboardIcon(modifier = Modifier.size(22.dp)) },
+                                label = {
+                                    Text(
+                                        text = "ტაქსისტებისთვის",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                badge = {
+                                    Text(
+                                        text = taxiTarget.shortLabelKa,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = if (config.autoForwardNavEnabled) TaxiYellow else TextSecondary
+                                    )
+                                },
+                                colors = drawerItemColors()
+                            )
+
                             HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 6.dp))
                             DrawerSectionHeader(stringResource(R.string.drawer_section_system))
 
@@ -755,6 +787,7 @@ fun TeslaKeyApp(
                                         TeslaKeyDestination.LOCATION_CHARGERS -> stringResource(R.string.nav_location_chargers)
                                         TeslaKeyDestination.TELEMETRY -> stringResource(R.string.nav_telemetry)
                                         TeslaKeyDestination.DIAGNOSTICS -> "დიაგნოსტიკა"
+                                        TeslaKeyDestination.TAXI_MODE -> "ტაქსისტებისთვის"
                                         TeslaKeyDestination.QR_PAIR -> stringResource(R.string.connect_teslamedia_title)
                                         TeslaKeyDestination.WEBSHELL -> stringResource(R.string.nav_webshell)
                                         TeslaKeyDestination.CONNECTION -> "Connect"
@@ -1297,6 +1330,11 @@ fun TeslaKeyApp(
                                 telemetry = bleTelemetry,
                                 hasCameraPermission = hasCameraPermission,
                                 onRequestCameraPermission = onRequestCameraPermission
+                            )
+                            TeslaKeyDestination.TAXI_MODE -> TaxiDriverScreen(
+                                config = config,
+                                onToggleAutoForwardNav = onToggleAutoForwardNav,
+                                onSelectTaxiForwardTarget = onSelectTaxiForwardTarget
                             )
                             TeslaKeyDestination.QR_PAIR -> QrPairingScreen(
                                 isLinked = config.isLinked,

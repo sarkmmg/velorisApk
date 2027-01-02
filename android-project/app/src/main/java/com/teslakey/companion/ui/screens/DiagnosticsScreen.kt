@@ -30,14 +30,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -55,6 +58,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -64,6 +68,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -96,9 +102,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -181,7 +189,7 @@ fun DiagnosticsScreen(
     }
 
     DisposableEffect(voiceService) {
-        onDispose { voiceService.stopSpeaking() }
+        onDispose { voiceService.shutdown() }
     }
 
     val vehicleCtx = remember(config.vin, config.vehicleModelId, config.vehicles) {
@@ -508,10 +516,17 @@ fun DiagnosticsScreen(
 
     val fleetAlertCount = telemetry?.vehicleAlerts?.size ?: 0
     val obdErrorCount = obdState.liveData.dtcCodes.size + obdState.activeAnomalies.size
+    var showAttachMenu by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
+    ) {
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -879,21 +894,32 @@ fun DiagnosticsScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "ცოცხალი წყაროები (Fleet + OBD2)",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = "Fleet: $fleetAlertCount · OBD2: $obdErrorCount",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = if (fleetAlertCount + obdErrorCount > 0) AmberWarning else TextSecondary
-                        )
+                        Surface(
+                            color = if (fleetAlertCount + obdErrorCount > 0) AmberWarning.copy(alpha = 0.14f) else SurfaceElevated,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Fleet: $fleetAlertCount · OBD2: $obdErrorCount",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = if (fleetAlertCount + obdErrorCount > 0) AmberWarning else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                     OutlinedButton(
                         onClick = { importActiveVehicleErrors() },
@@ -914,166 +940,29 @@ fun DiagnosticsScreen(
                 }
             }
 
-            // Multimodal Input Composer (Camera + Gallery + Text + Voice ka-GE)
-            Surface(
-                color = SurfaceCard,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, HairlineBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            if (isAnalyzing) {
+                Surface(
+                    color = S3xyCyan.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { launchCameraCapture() },
-                            border = BorderStroke(1.dp, HairlineBorder),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 42.dp)
-                        ) {
-                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
-                            Text("კამერა", color = TextPrimary, fontSize = 11.5.sp, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
-                        }
-                        OutlinedButton(
-                            onClick = { galleryLauncher.launch("image/*") },
-                            border = BorderStroke(1.dp, HairlineBorder),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 42.dp)
-                        ) {
-                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = S3xyCyan, modifier = Modifier.size(16.dp))
-                            Text("გალერეა", color = TextPrimary, fontSize = 11.5.sp, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) startGeorgianStt()
-                                else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            },
-                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f).heightIn(min = 42.dp)
-                        ) {
-                            Icon(Icons.Rounded.Mic, contentDescription = null, tint = TeslaCrimson, modifier = Modifier.size(16.dp))
-                            Text("ხმით", color = TextPrimary, fontSize = 11.5.sp, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
-                        }
-                    }
-
-                    // Attached screenshots preview strip
-                    if (attachedPhotos.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            attachedPhotos.forEach { photo ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(SurfaceElevated)
-                                ) {
-                                    if (photo.thumbnail != null) {
-                                        Image(
-                                            bitmap = photo.thumbnail,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                    Surface(
-                                        color = ObsidianBackground.copy(alpha = 0.8f),
-                                        shape = CircleShape,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(3.dp)
-                                            .size(20.dp)
-                                            .clickable {
-                                                attachedPhotos = attachedPhotos.filterNot { it.id == photo.id }
-                                            }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "წაშლა", tint = TextPrimary, modifier = Modifier.size(13.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = {
-                            Text(
-                                text = "ჩაწერეთ კოდი (მაგ. BMS_a079, VCFRONT_a192, GTW_w072) ან სიმპტომი...",
-                                fontSize = 12.sp
-                            )
-                        },
-                        minLines = 2,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    // Quick code chips
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TeslaAlertsKnowledgeBase.QUICK_TESLA_CODES.forEach { code ->
-                            Surface(
-                                color = SurfaceElevated,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, HairlineBorder),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        if (!inputText.contains(code, ignoreCase = true)) {
-                                            inputText = if (inputText.isBlank()) code else "$inputText $code"
-                                        }
-                                    }
-                            ) {
-                                Text(
-                                    text = code,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    color = S3xyCyan,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = { runGeminiAnalysis() },
-                        enabled = !isAnalyzing,
-                        colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
-                        if (isAnalyzing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = TextPrimary
-                            )
-                            Text("AI აანალიზებს...", color = TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
-                        } else {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
-                            Text("AI დიაგნოსტიკა (Gemini)", color = TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
-                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = S3xyCyan
+                        )
+                        Text(
+                            text = "Gemini AI აანალიზებს მონაცემებს...",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -1724,7 +1613,237 @@ fun DiagnosticsScreen(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    // Fixed Gemini/ChatGPT-style Bottom Composer Bar (Scanner Tab)
+    if (activeTab == 0) {
+        val canSend = inputText.isNotBlank() || attachedPhotos.isNotEmpty()
+        Surface(
+            color = ObsidianBackground,
+            tonalElevation = 2.dp,
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = HairlineBorder)
+
+                // Selected image thumbnails strip directly above the bottom bar
+                if (attachedPhotos.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        attachedPhotos.forEach { photo ->
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SurfaceElevated)
+                            ) {
+                                if (photo.thumbnail != null) {
+                                    Image(
+                                        bitmap = photo.thumbnail,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Surface(
+                                    color = ObsidianBackground.copy(alpha = 0.85f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(18.dp)
+                                        .clickable {
+                                            attachedPhotos = attachedPhotos.filterNot { it.id == photo.id }
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "წაშლა",
+                                            tint = TextPrimary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compact auto-expanding pill input bar
+                Surface(
+                    color = SurfaceCard,
+                    shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (canSend) S3xyCyan.copy(alpha = 0.55f) else HairlineBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Left: "+" popup menu for Camera & Gallery
+                        Box {
+                            Surface(
+                                color = SurfaceElevated,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showAttachMenu = true }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "ფოტოს დამატება",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false },
+                                containerColor = SurfaceCard
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("კამერა", color = TextPrimary, fontSize = 13.5.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CameraAlt,
+                                            contentDescription = null,
+                                            tint = S3xyCyan,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        launchCameraCapture()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("გალერეა", color = TextPrimary, fontSize = 13.5.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PhotoLibrary,
+                                            contentDescription = null,
+                                            tint = EmeraldNominal,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        galleryLauncher.launch("image/*")
+                                    }
+                                )
+                            }
+                        }
+
+                        // Middle: single-line text input that auto-expands up to 5 lines
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = "ჩაწერეთ კოდი ან სიმპტომი...",
+                                    color = TextSecondary,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                textStyle = TextStyle(
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp
+                                ),
+                                cursorBrush = SolidColor(S3xyCyan),
+                                minLines = 1,
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // Right: Microphone (ka-GE voice input)
+                        Surface(
+                            color = SurfaceElevated,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) startGeorgianStt()
+                                    else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "ხმოვანი შეყვანა",
+                                    tint = if (canSend) TextSecondary else S3xyCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        // Right: Send / Analyze button when text or images are attached
+                        if (canSend || isAnalyzing) {
+                            Surface(
+                                color = TeslaCrimson,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isAnalyzing) { runGeminiAnalysis() }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isAnalyzing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = TextPrimary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Send,
+                                            contentDescription = "AI ანალიზი",
+                                            tint = TextPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     }
 }
 
@@ -1877,57 +1996,88 @@ private fun CardVoiceCopyActions(
     onCopy: (String) -> Unit,
     onSpeak: (String, String) -> Unit
 ) {
+    val context = LocalContext.current
     val isThisSpeaking = speakingItemId == itemId
     Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 1. Listen / Stop icon
         Surface(
-            color = if (isThisSpeaking) TeslaCrimson.copy(alpha = 0.22f) else SurfaceElevated,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, if (isThisSpeaking) TeslaCrimson else HairlineBorder),
+            color = if (isThisSpeaking) TeslaCrimson.copy(alpha = 0.18f) else Color.Transparent,
+            shape = CircleShape,
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .size(34.dp)
+                .clip(CircleShape)
                 .clickable { onSpeak(itemId, textToShare) }
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+            Box(contentAlignment = Alignment.Center) {
                 if (isThisSpeaking && isTtsLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = TextPrimary)
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 1.6.dp,
+                        color = S3xyCyan
+                    )
                 } else {
                     Icon(
                         imageVector = if (isThisSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
-                        contentDescription = null,
-                        tint = if (isThisSpeaking) TeslaCrimson else S3xyCyan,
-                        modifier = Modifier.size(14.dp)
+                        contentDescription = if (isThisSpeaking) "გაჩერება" else "მოსმენა",
+                        tint = if (isThisSpeaking) TeslaCrimson else TextSecondary,
+                        modifier = Modifier.size(17.dp)
                     )
                 }
-                Text(
-                    text = if (isThisSpeaking) "გაჩერდი" else "მოსმენა",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isThisSpeaking) TeslaCrimson else TextPrimary,
-                    maxLines = 1
-                )
             }
         }
+
+        // 2. Copy icon
         Surface(
-            color = SurfaceElevated,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, HairlineBorder),
+            color = Color.Transparent,
+            shape = CircleShape,
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .size(34.dp)
+                .clip(CircleShape)
                 .clickable { onCopy(textToShare) }
         ) {
-            Box(modifier = Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+            Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Rounded.ContentCopy,
                     contentDescription = "კოპირება",
                     tint = TextSecondary,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // 3. Share icon (Android ACTION_SEND text/plain with cleaned Georgian text)
+        Surface(
+            color = Color.Transparent,
+            shape = CircleShape,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable {
+                    val cleaned = DiagnosticTextCleaner.cleanForDisplay(textToShare)
+                    if (cleaned.isNotBlank()) {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Tesla დიაგნოსტიკა (TScanner)")
+                            putExtra(Intent.EXTRA_TEXT, cleaned)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "გაზიარება").apply {
+                            if (context !is Activity) {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        }
+                        runCatching { context.startActivity(chooser) }
+                    }
+                }
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = "გაზიარება",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

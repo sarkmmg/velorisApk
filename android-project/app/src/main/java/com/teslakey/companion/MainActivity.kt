@@ -817,6 +817,10 @@ class MainActivity : FragmentActivity() {
                         prefsRepository.setAutoForwardNavEnabled(enabled)
                         SilentShareIntentParser.setNavForwardAliasEnabled(this, enabled)
                     },
+                    onSelectTaxiForwardTarget = { target ->
+                        bridgeConfig = bridgeConfig.copy(taxiNavForwardTarget = target.id)
+                        prefsRepository.setTaxiNavForwardTarget(target.id)
+                    },
                     onRequestIgnoreBatteryOptimizations = {
                         requestIgnoreBatteryOptimizations()
                     },

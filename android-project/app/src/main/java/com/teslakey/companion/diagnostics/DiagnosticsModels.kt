@@ -29,12 +29,12 @@ enum class DriveabilityLevel(val key: String, val georgianLabel: String) {
 }
 
 enum class TtsProviderOption(val id: String, val label: String, val endpointUrl: String) {
-    EKO("eko", "Eko", "https://ekonails-app.onrender.com/tts"),
-    GIUU("giuu", "Giuu", "https://tscanner-tts.sarkmmg.workers.dev/");
+    GIUU("giuu", "Giuu", "https://tscanner-tts.sarkmmg.workers.dev/"),
+    EKO("eko", "Eko", "https://ekonails-app.onrender.com/tts");
 
     companion object {
         fun fromId(id: String?): TtsProviderOption =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: EKO
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: GIUU
     }
 }
 
