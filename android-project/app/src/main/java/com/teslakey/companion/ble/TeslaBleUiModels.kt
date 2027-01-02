@@ -33,3 +33,19 @@ data class VehicleClosureState(
     val chargePortOpen: Boolean = false,
     val isAwake: Boolean = false
 )
+
+enum class BleKeyPairedState {
+    UNPAIRED,
+    VERIFYING,
+    PENDING_APPROVAL,
+    VERIFIED,
+    UNAUTHORIZED
+}
+
+data class BleKeyStatusInfo(
+    val hasLocalKeyPair: Boolean = false,
+    val publicKeyFingerprint: String? = null,
+    val keyUnusable: Boolean = false,
+    val pairedState: BleKeyPairedState = BleKeyPairedState.UNPAIRED,
+    val lastHandshakeEpochMs: Long? = null
+)

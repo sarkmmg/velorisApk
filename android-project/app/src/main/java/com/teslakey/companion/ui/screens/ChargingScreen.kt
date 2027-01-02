@@ -469,18 +469,25 @@ fun ChargingScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = stringResource(R.string.drag_limit_hint),
                             fontSize = 10.sp,
-                            color = TextSecondary
+                            lineHeight = 13.sp,
+                            color = TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = "50% – 100%",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
-                            color = TextSecondary
+                            color = TextSecondary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

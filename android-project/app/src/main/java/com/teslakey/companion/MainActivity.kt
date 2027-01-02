@@ -285,6 +285,9 @@ class MainActivity : FragmentActivity() {
             val isScanning by bleEngine.isScanning.collectAsState()
             val isConnecting by bleEngine.isConnecting.collectAsState()
             val isPairing by bleEngine.isPairing.collectAsState()
+            val isVerifyingKey by bleEngine.isVerifyingKey.collectAsState()
+            val autoConnectStatus by bleEngine.autoConnectStatus.collectAsState()
+            val bleKeyStatus by bleEngine.bleKeyStatus.collectAsState()
             val rememberedBleAddress by bleEngine.rememberedBleAddress.collectAsState()
             val discoveredCars by bleEngine.discoveredCars.collectAsState()
             val nearbyBleCount by bleEngine.nearbyBleCount.collectAsState()
@@ -318,6 +321,29 @@ class MainActivity : FragmentActivity() {
             val nfcKeyCardState by nfcKeyCardStore.state.collectAsState()
             val keyManagerStatus by bleEngine.keyManager.status.collectAsState()
             val hasLocalBleKey = keyManagerStatus == io.github.teslablecontrol.keys.KeyManager.Status.READY
+
+            androidx.compose.runtime.DisposableEffect(bleEngine) {
+                bleEngine.setOnKeyVerifiedListener { verifiedKey, epochMs ->
+                    runOnUiThread {
+                        prefsRepository.recordBleHandshakeSuccess(verifiedKey, epochMs)
+                        val targetVin = if (VinUtils.isValidVin(verifiedKey)) verifiedKey else bridgeConfig.vin
+                        if (VinUtils.isValidVin(targetVin)) {
+                            prefsRepository.recordBleHandshakeSuccess(targetVin, epochMs)
+                        }
+                        bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(targetVin, true)
+                    }
+                }
+                onDispose {
+                    bleEngine.setOnKeyVerifiedListener(null)
+                }
+            }
+
+            LaunchedEffect(bridgeConfig.effectiveBleKey) {
+                val targetKey = bridgeConfig.effectiveBleKey
+                val savedHandshake = prefsRepository.getLastBleHandshakeMs(targetKey)
+                    ?: prefsRepository.getLastBleHandshakeMs(bridgeConfig.vin)
+                bleEngine.setLastHandshakeHint(savedHandshake)
+            }
 
             val isOnlineRemoteMode = !bridgeConfig.isCarGatewayMode &&
                 connectionState != BleConnectionState.CONNECTED &&
@@ -557,6 +583,19 @@ class MainActivity : FragmentActivity() {
                         S3xyDriveWidgetProvider.requestUpdateAll(this)
                         lifecycleScope.launch { fleetClient.fetchLiveTelemetry() }
                     },
+                    onDeleteVehicle = { targetVin ->
+                        val wasActive = bridgeConfig.vin.equals(targetVin, ignoreCase = true)
+                        if (wasActive) {
+                            bleEngine.forgetBleVehicle(targetVin, regenerateKeypair = false)
+                            uploader.setLiveBleTelemetryReady(false)
+                            prefsRepository.setBleVehicleKey("")
+                        }
+                        bridgeConfig = prefsRepository.deleteVehicle(targetVin)
+                        bleEngine.setActiveVin(bridgeConfig.vin)
+                        uploader.refreshFromPrefs()
+                        uploader.syncActiveVehicleSettings()
+                        S3xyDriveWidgetProvider.requestUpdateAll(this)
+                    },
                     onSelectAppearance = { modelId, paintHex ->
                         bridgeConfig = prefsRepository.saveVehicleAppearance(modelId, paintHex)
                         uploader.syncActiveVehicleSettings()
@@ -634,7 +673,7 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     },
-                    onStartScan = { bleEngine.startScan(bridgeConfig.vin) },
+                    onStartScan = { bleEngine.startScan(bridgeConfig.vin, autoConnectMatched = true) },
                     onStopScan = { bleEngine.stopScan() },
                     onConnectCar = { car ->
                         val resolvedVin = if (VinUtils.isValidVin(bridgeConfig.vin)) {
@@ -696,12 +735,27 @@ class MainActivity : FragmentActivity() {
                     isScanning = isScanning,
                     isConnecting = isConnecting,
                     isPairing = isPairing,
+                    isVerifyingKey = isVerifyingKey,
+                    autoConnectStatus = autoConnectStatus,
+                    bleKeyStatus = bleKeyStatus,
                     rememberedBleAddress = rememberedBleAddress,
                     onReconnectBle = { bleEngine.reconnectActiveVehicle(bridgeConfig.vin) },
                     onForgetBle = {
-                        bleEngine.forgetBleVehicle(bridgeConfig.vin)
+                        val targetKey = bridgeConfig.effectiveBleKey
+                        bleEngine.forgetBleVehicle(bridgeConfig.vin, regenerateKeypair = false)
                         uploader.setLiveBleTelemetryReady(false)
                         prefsRepository.setBleVehicleKey("")
+                        prefsRepository.clearBleHandshake(bridgeConfig.vin)
+                        if (targetKey.isNotBlank()) prefsRepository.clearBleHandshake(targetKey)
+                        bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(bridgeConfig.vin, false)
+                    },
+                    onResetBleCache = { regenerateKeypair ->
+                        val targetKey = bridgeConfig.effectiveBleKey
+                        bleEngine.forgetBleVehicle(bridgeConfig.vin, regenerateKeypair = regenerateKeypair)
+                        uploader.setLiveBleTelemetryReady(false)
+                        prefsRepository.setBleVehicleKey("")
+                        prefsRepository.clearBleHandshake(bridgeConfig.vin)
+                        if (targetKey.isNotBlank()) prefsRepository.clearBleHandshake(targetKey)
                         bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(bridgeConfig.vin, false)
                     },
                     onLock = {
@@ -757,6 +811,11 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                         syncBackgroundServiceState()
+                    },
+                    onToggleAutoForwardNav = { enabled ->
+                        bridgeConfig = bridgeConfig.copy(autoForwardNavEnabled = enabled)
+                        prefsRepository.setAutoForwardNavEnabled(enabled)
+                        SilentShareIntentParser.setNavForwardAliasEnabled(this, enabled)
                     },
                     onRequestIgnoreBatteryOptimizations = {
                         requestIgnoreBatteryOptimizations()
@@ -821,10 +880,6 @@ class MainActivity : FragmentActivity() {
                         S3xyDriveWidgetProvider.requestUpdateAll(this)
 
                         val vinInfo = VinUtils.parseVinInfo(bridgeConfig.vin)
-                        val isAlreadyLocallyEnrolled = bridgeConfig.isKeyEnrolledForVin(
-                            bridgeConfig.vin,
-                            hasLocalKeyPair = bleEngine.hasLocalKeyPair()
-                        )
                         if (
                             !bridgeConfig.isCarGatewayMode &&
                             bridgeConfig.bleEnabled &&
@@ -832,9 +887,7 @@ class MainActivity : FragmentActivity() {
                             isBluetoothEnabled &&
                             vinInfo?.isBlePhoneKeySupported != false
                         ) {
-                            // On a newly QR-synced 2nd phone (not locally enrolled yet), keep autoConnectMatched=false
-                            // so the discovered S...C vehicle stays visible with its 1-tap "Confirm & Add Key" button.
-                            bleEngine.startScan(bridgeConfig.vin, autoConnectMatched = isAlreadyLocallyEnrolled)
+                            bleEngine.startScan(bridgeConfig.vin, autoConnectMatched = true)
                         }
                     },
                     onToggleUploadTelemetry = { enabled ->
@@ -889,8 +942,11 @@ class MainActivity : FragmentActivity() {
                     onStartAppUpdate = { startOrInstallAppUpdate() },
                     onDismissAppUpdate = { dismissAppUpdateDialog() },
                     onResetBleKey = {
+                        val targetKey = bridgeConfig.effectiveBleKey
                         bleEngine.resetKeyAndClearSessions()
                         uploader.setLiveBleTelemetryReady(false)
+                        prefsRepository.clearBleHandshake(bridgeConfig.vin)
+                        if (targetKey.isNotBlank()) prefsRepository.clearBleHandshake(targetKey)
                         bridgeConfig = prefsRepository.markVinKeyEnrolledLocally(bridgeConfig.vin, false)
                         activeDestination = TeslaKeyDestination.CONNECTION
                     },

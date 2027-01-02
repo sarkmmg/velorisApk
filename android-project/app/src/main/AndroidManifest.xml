@@ -6,8 +6,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Camera for TeslaMedia QR Code Pairing -->
+    <!-- Camera for TeslaMedia QR Code Pairing & TScanner Diagnostics -->
     <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Microphone & audio routing for TScanner Georgian voice input (STT) & Neural TTS playback -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Legacy Bluetooth permissions (Android 8 - 11 / API 26 - 30 only) -->
     <uses-permission
@@ -95,13 +99,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Share to TeslaMedia intent (ACTION_SEND text/URL) -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
-
             <!-- Android App Links for https://teslamedia.onrender.com/* -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -136,6 +133,56 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Headless silent trampoline for shared URLs (YouTube, video, maps) — never opens MainActivity -->
+        <activity
+            android:name=".SilentShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter android:label="S3XY Drive · მანქანაში გაგზავნა">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <!-- Toggleable alias for Bolt Driver / Yandex Pro navigation Intents (geo:, google.navigation:, yandexnavi:, yandexmaps:) -->
+        <activity-alias
+            android:name=".SilentNavForwardAlias"
+            android:enabled="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="S3XY Drive · მანქანაში ნავიგაცია"
+            android:targetActivity=".SilentShareActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="geo" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="google.navigation" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="yandexnavi" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="yandexmaps" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name=".mirror.MirrorPermissionActivity"

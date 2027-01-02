@@ -62,6 +62,7 @@ class TeslaBleForegroundService : Service() {
         container?.bleEngine?.preloadCryptoAndSessionInRam()
         container?.remoteCommandPoller?.start()
         container?.carGatewayManager?.syncWithConfig()
+        container?.webRtcLiveStreamer?.start()
         if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled == true && (cfg.passivePhoneKeyEnabled || cfg.uploadTelemetryEnabled)) {
             container?.bleEngine?.ensurePersistentBackgroundGatt()
             if (cfg.passivePhoneKeyEnabled) {
@@ -82,6 +83,7 @@ class TeslaBleForegroundService : Service() {
         container?.bleEngine?.preloadCryptoAndSessionInRam()
         container?.remoteCommandPoller?.start()
         container?.carGatewayManager?.syncWithConfig()
+        container?.webRtcLiveStreamer?.start()
         if (cfg?.isCarGatewayMode != true && cfg?.bleEnabled == true && (cfg.passivePhoneKeyEnabled || cfg.uploadTelemetryEnabled)) {
             container?.bleEngine?.ensurePersistentBackgroundGatt()
             if (cfg.passivePhoneKeyEnabled) {

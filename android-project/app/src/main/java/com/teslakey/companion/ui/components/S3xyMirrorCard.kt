@@ -3,9 +3,10 @@ package com.teslakey.companion.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -165,7 +166,8 @@ fun S3xyMirrorCard(
                     onClick = onOpenAccessibilitySettings,
                     border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.7f)),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.TouchApp,
@@ -177,7 +179,8 @@ fun S3xyMirrorCard(
                         text = stringResource(R.string.mirror_accessibility_btn),
                         color = AmberWarning,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp,
                         modifier = Modifier.padding(start = 6.dp)
                     )
                 }
@@ -204,7 +207,8 @@ fun S3xyMirrorCard(
                             onClick = onOpenAppInfo,
                             border = BorderStroke(1.dp, HairlineBorder),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().height(36.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Settings,
@@ -215,7 +219,8 @@ fun S3xyMirrorCard(
                             Text(
                                 text = stringResource(R.string.mirror_open_app_info_btn),
                                 color = TextPrimary,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(start = 6.dp)
                             )

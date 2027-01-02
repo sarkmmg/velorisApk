@@ -108,6 +108,7 @@ class TeslaBleEngine(private val context: Context) {
     private var backgroundIdleDisconnectJob: Job? = null
     private var proximityMonitorJob: Job? = null
     private var gatewayDisconnectJob: Job? = null
+    private var verifyEnrollmentPollJob: Job? = null
     private val gatewayBleMutex = Mutex()
     private val lockSoundPlayer = LockSoundPlayer(context)
     private val proximityEngine = ProximityPhoneKeyEngine()
@@ -120,6 +121,8 @@ class TeslaBleEngine(private val context: Context) {
     private var lastScanUsedVinFilter: Boolean = false
     @Volatile
     private var onBleKeyChangedListener: ((String) -> Unit)? = null
+    @Volatile
+    private var onKeyVerifiedListener: ((String, Long) -> Unit)? = null
 
     @Volatile
     private var manualDisconnectRequested: Boolean = false
@@ -171,6 +174,15 @@ class TeslaBleEngine(private val context: Context) {
 
     private val _isPairing = MutableStateFlow(false)
     val isPairing: StateFlow<Boolean> = _isPairing.asStateFlow()
+
+    private val _isVerifyingKey = MutableStateFlow(false)
+    val isVerifyingKey: StateFlow<Boolean> = _isVerifyingKey.asStateFlow()
+
+    private val _autoConnectStatus = MutableStateFlow<String?>(null)
+    val autoConnectStatus: StateFlow<String?> = _autoConnectStatus.asStateFlow()
+
+    private val _bleKeyStatus = MutableStateFlow(buildBleKeyStatus(BleKeyPairedState.UNPAIRED, null))
+    val bleKeyStatus: StateFlow<BleKeyStatusInfo> = _bleKeyStatus.asStateFlow()
 
     private val _rememberedBleAddress = MutableStateFlow<String?>(null)
     val rememberedBleAddress: StateFlow<String?> = _rememberedBleAddress.asStateFlow()
@@ -373,9 +385,7 @@ class TeslaBleEngine(private val context: Context) {
                         diagnosticsLog.info("Persistent BLE GATT connected (BALANCED) for $currentKey")
                         val vcsecReady = runCatching { ctrl.warmVcsecSession() }.getOrDefault(false)
                         if (vcsecReady) {
-                            _enrollmentState.value = EnrollmentState.ENROLLED
-                            _sessionReady.value = true
-                            _lastError.value = null
+                            markKeyVerifiedNow("Persistent BLE GATT")
                         }
                         if (passiveProximityEnabled) {
                             ensureProximityMonitorRunning()
@@ -415,11 +425,15 @@ class TeslaBleEngine(private val context: Context) {
             confirmWatchdogJob = null
             gatewayDisconnectJob?.cancel()
             gatewayDisconnectJob = null
+            verifyEnrollmentPollJob?.cancel()
+            verifyEnrollmentPollJob = null
             synchronized(controllerLock) {
                 controller?.disconnect()
             }
             _isConnecting.value = false
             _isPairing.value = false
+            _isVerifyingKey.value = false
+            _autoConnectStatus.value = null
             _connectionState.value = BleConnectionState.DISCONNECTED
             _sessionReady.value = false
             _proximityStatus.value = "Car Gateway · On-Demand BLE"
@@ -449,6 +463,125 @@ class TeslaBleEngine(private val context: Context) {
 
     fun setOnBleKeyChangedListener(listener: ((String) -> Unit)?) {
         onBleKeyChangedListener = listener
+    }
+
+    fun setOnKeyVerifiedListener(listener: ((String, Long) -> Unit)?) {
+        onKeyVerifiedListener = listener
+    }
+
+    fun setLastHandshakeHint(epochMs: Long?) {
+        val current = _bleKeyStatus.value
+        val resolved = epochMs?.takeIf { it > 0L }
+        _bleKeyStatus.value = buildBleKeyStatus(current.pairedState, resolved)
+    }
+
+    fun refreshBleKeyStatus() {
+        val current = _bleKeyStatus.value
+        _bleKeyStatus.value = buildBleKeyStatus(current.pairedState, current.lastHandshakeEpochMs)
+    }
+
+    private fun computePublicKeyFingerprint(): String? {
+        val pub = keyManager.cachedPublicKey() ?: return null
+        if (pub.isEmpty()) return null
+        val digest = runCatching {
+            java.security.MessageDigest.getInstance("SHA-256").digest(pub)
+        }.getOrNull() ?: return null
+        return digest.take(6).joinToString(":") { b ->
+            String.format(Locale.US, "%02X", b.toInt() and 0xFF)
+        }
+    }
+
+    private fun buildBleKeyStatus(
+        pairedState: BleKeyPairedState,
+        lastHandshakeEpochMs: Long?
+    ): BleKeyStatusInfo {
+        val hasKey = keyManager.currentKey() != null
+        val unusable = keyManager.status.value == KeyManager.Status.UNUSABLE
+        return BleKeyStatusInfo(
+            hasLocalKeyPair = hasKey,
+            publicKeyFingerprint = computePublicKeyFingerprint(),
+            keyUnusable = unusable,
+            pairedState = pairedState,
+            lastHandshakeEpochMs = lastHandshakeEpochMs
+        )
+    }
+
+    private fun updateBleKeyStatus(
+        pairedState: BleKeyPairedState? = null,
+        lastHandshakeEpochMs: Long? = null,
+        clearHandshake: Boolean = false
+    ) {
+        val current = _bleKeyStatus.value
+        val nextPaired = pairedState ?: current.pairedState
+        val nextHandshake = when {
+            clearHandshake -> null
+            lastHandshakeEpochMs != null -> lastHandshakeEpochMs
+            else -> current.lastHandshakeEpochMs
+        }
+        _bleKeyStatus.value = buildBleKeyStatus(nextPaired, nextHandshake)
+    }
+
+    private fun markKeyVerifiedNow(reason: String, notifyIfAlreadyReady: Boolean = true) {
+        verifyEnrollmentPollJob?.cancel()
+        verifyEnrollmentPollJob = null
+        val wasAlreadyReady = _sessionReady.value && _enrollmentState.value == EnrollmentState.ENROLLED
+        _enrollmentState.value = EnrollmentState.ENROLLED
+        _sessionReady.value = true
+        _isVerifyingKey.value = false
+        _autoConnectStatus.value = null
+        _lastError.value = null
+        if (!wasAlreadyReady || notifyIfAlreadyReady) {
+            val now = System.currentTimeMillis()
+            updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFIED, lastHandshakeEpochMs = now)
+            val key = effectiveBleKey()
+            if (key.isNotBlank()) {
+                onKeyVerifiedListener?.invoke(key, now)
+            }
+            diagnosticsLog.info("BLE key verified ($reason) for $key")
+        } else {
+            updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFIED)
+        }
+    }
+
+    private fun markKeyUnauthorizedNow(errorMessage: String? = null) {
+        _sessionReady.value = false
+        _isVerifyingKey.value = false
+        _autoConnectStatus.value = null
+        val isPendingTap = _enrollmentState.value == EnrollmentState.REQUEST_SENT_TAP_KEYCARD
+        if (!isPendingTap) {
+            _enrollmentState.value = EnrollmentState.NOT_ENROLLED
+        }
+        updateBleKeyStatus(
+            pairedState = if (isPendingTap) BleKeyPairedState.PENDING_APPROVAL else BleKeyPairedState.UNAUTHORIZED
+        )
+        if (!errorMessage.isNullOrBlank()) {
+            _lastError.value = errorMessage
+        }
+    }
+
+    private fun startEnrollmentVerificationPolling(targetKey: String) {
+        verifyEnrollmentPollJob?.cancel()
+        verifyEnrollmentPollJob = scope.launch {
+            diagnosticsLog.info("Watching VCSEC whitelist approval for $targetKey")
+            repeat(20) {
+                delay(2_500L)
+                if (!_bleEnabled.value || manualDisconnectRequested) return@launch
+                if (_enrollmentState.value != EnrollmentState.REQUEST_SENT_TAP_KEYCARD) return@launch
+                if (_sessionReady.value) return@launch
+                val ctrl = synchronized(controllerLock) { controller } ?: return@launch
+                if (ctrl.vin != targetKey) return@launch
+                val paired = runCatching { ctrl.checkPaired() }.getOrNull()
+                if (paired == true) {
+                    markKeyVerifiedNow("NFC key card confirmed")
+                    autoTelemetrySyncedForLink = true
+                    runCatching { ctrl.refreshBodyState(background = true) }
+                    if (VinUtils.isValidVin(activeVin)) {
+                        runCatching { ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true) }
+                    }
+                    return@launch
+                }
+            }
+        }
     }
 
     fun isBluetoothEnabled(): Boolean {
@@ -631,8 +764,7 @@ class TeslaBleEngine(private val context: Context) {
                         lastVcsecWarmupAttemptMs = now
                         val warmed = runCatching { ctrl.warmVcsecSession() }.getOrDefault(false)
                         if (warmed) {
-                            _enrollmentState.value = EnrollmentState.ENROLLED
-                            _sessionReady.value = true
+                            markKeyVerifiedNow("Proximity VCSEC warmup")
                         }
                     }
                     tick++
@@ -844,17 +976,24 @@ class TeslaBleEngine(private val context: Context) {
                         delay(GATT_RESET_DELAY_MS)
                         val ok = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                             if (ctrl.connect() is CommandOutcome.Success) {
-                                val paired = ctrl.checkPaired()
-                                if (paired == true) {
-                                    _enrollmentState.value = EnrollmentState.ENROLLED
-                                    _sessionReady.value = true
-                                    autoTelemetrySyncedForLink = true
-                                    ctrl.refreshBodyState(background = true)
-                                    val refreshRes = ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
-                                    if (refreshRes is CommandOutcome.Failure && refreshRes.kind != FailureKind.ASLEEP) {
-                                        _lastError.value = refreshRes.message
-                                    } else {
-                                        _lastError.value = null
+                                _isVerifyingKey.value = true
+                                updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFYING)
+                                when (ctrl.checkPaired()) {
+                                    true -> {
+                                        markKeyVerifiedNow("VIN upgrade handshake")
+                                        autoTelemetrySyncedForLink = true
+                                        ctrl.refreshBodyState(background = true)
+                                        val refreshRes = ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                                        if (refreshRes is CommandOutcome.Failure && refreshRes.kind != FailureKind.ASLEEP) {
+                                            _lastError.value = refreshRes.message
+                                        } else {
+                                            _lastError.value = null
+                                        }
+                                    }
+                                    false -> markKeyUnauthorizedNow()
+                                    null -> {
+                                        _isVerifyingKey.value = false
+                                        updateBleKeyStatus(pairedState = BleKeyPairedState.UNPAIRED)
                                     }
                                 }
                                 true
@@ -872,6 +1011,7 @@ class TeslaBleEngine(private val context: Context) {
                     } finally {
                         if (connectGeneration.get() == gen) {
                             _isConnecting.value = false
+                            _isVerifyingKey.value = false
                             if (_connectionState.value == BleConnectionState.CONNECTING) {
                                 _connectionState.value = BleConnectionState.DISCONNECTED
                             }
@@ -918,7 +1058,7 @@ class TeslaBleEngine(private val context: Context) {
         }
     }
 
-    fun startScan(vin: String = activeVin, autoConnectMatched: Boolean = false) {
+    fun startScan(vin: String = activeVin, autoConnectMatched: Boolean = true) {
         if (!_bleEnabled.value) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
@@ -954,6 +1094,7 @@ class TeslaBleEngine(private val context: Context) {
         reconnectJob = null
         scanJob?.cancel()
         _lastError.value = null
+        _autoConnectStatus.value = null
         _discoveredCars.value = emptyList()
         _nearbyBleCount.value = 0
         _nearbyBleDevices.value = emptyList()
@@ -1062,8 +1203,9 @@ class TeslaBleEngine(private val context: Context) {
                         )
                     }
                     if (autoConnectMatched && latestMerged.isExpectedVinMatch && autoConnectTriggered.compareAndSet(false, true)) {
-                        diagnosticsLog.info("Auto-connecting to matched Tesla BLE vehicle ${latestMerged.localName} (${latestMerged.address})")
-                        connect(latestMerged, normalizedVin, autoEnroll = false)
+                        diagnosticsLog.info("100% VIN BLE match (${latestMerged.localName} / ${latestMerged.address}) — auto-connecting immediately")
+                        _autoConnectStatus.value = "ნაპოვნია 100% დამთხვევით (${latestMerged.localName}) — უკავშირდება..."
+                        connect(latestMerged, normalizedVin, autoEnroll = false, preserveAutoConnectStatus = true)
                     }
                 }
             } catch (e: Exception) {
@@ -1082,33 +1224,46 @@ class TeslaBleEngine(private val context: Context) {
         scanJob?.cancel()
         scanJob = null
         _isScanning.value = false
+        if (!_isConnecting.value) {
+            _autoConnectStatus.value = null
+        }
         if (_connectionState.value == BleConnectionState.SCANNING) {
             _connectionState.value = BleConnectionState.DISCONNECTED
         }
     }
 
-    fun connect(car: DiscoveredTesla, vin: String = activeVin, autoEnroll: Boolean = false) {
+    fun connect(
+        car: DiscoveredTesla,
+        vin: String = activeVin,
+        autoEnroll: Boolean = false,
+        preserveAutoConnectStatus: Boolean = false
+    ) {
         if (!_bleEnabled.value) {
             _lastError.value = BLE_DISABLED_MESSAGE
             return
         }
         val targetKey = resolveBleKeyForCar(car, vin) ?: return
+        if (!preserveAutoConnectStatus) {
+            _autoConnectStatus.value = null
+        }
+        _isConnecting.value = !autoEnroll
+        _isPairing.value = autoEnroll
         stopScan()
         reconnectJob?.cancel()
         persistentGattJob?.cancel()
         persistentGattJob = null
         connectJob?.cancel()
         pairJob?.cancel()
+        verifyEnrollmentPollJob?.cancel()
+        verifyEnrollmentPollJob = null
         manualDisconnectRequested = false
         _lastError.value = null
-        _isConnecting.value = !autoEnroll
-        _isPairing.value = autoEnroll
         _connectionState.value = BleConnectionState.CONNECTING
 
         val job = scope.launch {
             try {
                 val ctrl = ensureController(targetKey)
-                // Always close any prior GATT handle cleanly and settle 300ms before opening a new one
+                // Always close any prior GATT handle cleanly and settle before opening a new one
                 ctrl.disconnect()
                 delay(GATT_RESET_DELAY_MS)
                 rememberVehicleAddress(targetKey, car.address, car.localName)
@@ -1116,30 +1271,57 @@ class TeslaBleEngine(private val context: Context) {
                 val completed = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                     if (autoEnroll) {
                         keyManager.getOrCreateKey()
-                        when (val outcome = ctrl.requestPairing("owner")) {
-                            is CommandOutcome.Success -> {
-                                _enrollmentState.value = EnrollmentState.REQUEST_SENT_TAP_KEYCARD
-                                _lastError.value = null
+                        refreshBleKeyStatus()
+                        // Verify VCSEC whitelist first so an already-enrolled key never triggers a redundant card tap
+                        _isVerifyingKey.value = true
+                        updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFYING)
+                        val alreadyPaired = runCatching { ctrl.checkPaired() }.getOrNull()
+                        _isVerifyingKey.value = false
+                        if (alreadyPaired == true) {
+                            markKeyVerifiedNow("Key already whitelisted on vehicle")
+                            autoTelemetrySyncedForLink = true
+                            ctrl.refreshBodyState(background = true)
+                            if (VinUtils.isValidVin(activeVin)) {
+                                ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
                             }
-                            is CommandOutcome.Failure -> {
-                                _lastError.value = outcome.message
+                        } else {
+                            when (val outcome = ctrl.requestPairing("owner")) {
+                                is CommandOutcome.Success -> {
+                                    _enrollmentState.value = EnrollmentState.REQUEST_SENT_TAP_KEYCARD
+                                    updateBleKeyStatus(pairedState = BleKeyPairedState.PENDING_APPROVAL)
+                                    _lastError.value = null
+                                    startEnrollmentVerificationPolling(targetKey)
+                                }
+                                is CommandOutcome.Failure -> {
+                                    _lastError.value = outcome.message
+                                }
                             }
                         }
                     } else {
                         when (val outcome = ctrl.connect()) {
                             is CommandOutcome.Success -> {
                                 _lastError.value = null
+                                _isVerifyingKey.value = true
+                                updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFYING)
                                 val paired = ctrl.checkPaired()
-                                if (paired == true) {
-                                    _enrollmentState.value = EnrollmentState.ENROLLED
-                                    _sessionReady.value = true
-                                    autoTelemetrySyncedForLink = true
-                                    ctrl.refreshBodyState(background = true)
-                                    if (VinUtils.isValidVin(activeVin)) {
-                                        val refreshRes = ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
-                                        if (refreshRes is CommandOutcome.Failure && refreshRes.kind != FailureKind.ASLEEP) {
-                                            _lastError.value = refreshRes.message
+                                when (paired) {
+                                    true -> {
+                                        markKeyVerifiedNow("BLE connect handshake")
+                                        autoTelemetrySyncedForLink = true
+                                        ctrl.refreshBodyState(background = true)
+                                        if (VinUtils.isValidVin(activeVin)) {
+                                            val refreshRes = ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                                            if (refreshRes is CommandOutcome.Failure && refreshRes.kind != FailureKind.ASLEEP) {
+                                                _lastError.value = refreshRes.message
+                                            }
                                         }
+                                    }
+                                    false -> {
+                                        markKeyUnauthorizedNow()
+                                    }
+                                    null -> {
+                                        _isVerifyingKey.value = false
+                                        updateBleKeyStatus(pairedState = BleKeyPairedState.UNPAIRED)
                                     }
                                 }
                             }
@@ -1161,6 +1343,8 @@ class TeslaBleEngine(private val context: Context) {
             } finally {
                 _isConnecting.value = false
                 _isPairing.value = false
+                _isVerifyingKey.value = false
+                _autoConnectStatus.value = null
                 if (_connectionState.value == BleConnectionState.CONNECTING) {
                     _connectionState.value = BleConnectionState.DISCONNECTED
                 }
@@ -1204,13 +1388,21 @@ class TeslaBleEngine(private val context: Context) {
                 diagnosticsLog.info("Auto-connecting to remembered vehicle $savedAddress")
                 val ok = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                     if (ctrl.connect() is CommandOutcome.Success) {
-                        if (ctrl.checkPaired() == true) {
-                            _enrollmentState.value = EnrollmentState.ENROLLED
-                            _sessionReady.value = true
-                            autoTelemetrySyncedForLink = true
-                            ctrl.refreshBodyState(background = true)
-                            if (VinUtils.isValidVin(activeVin)) {
-                                ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                        _isVerifyingKey.value = true
+                        updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFYING)
+                        when (ctrl.checkPaired()) {
+                            true -> {
+                                markKeyVerifiedNow("Remembered vehicle auto-connect")
+                                autoTelemetrySyncedForLink = true
+                                ctrl.refreshBodyState(background = true)
+                                if (VinUtils.isValidVin(activeVin)) {
+                                    ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
+                                }
+                            }
+                            false -> markKeyUnauthorizedNow()
+                            null -> {
+                                _isVerifyingKey.value = false
+                                updateBleKeyStatus(pairedState = BleKeyPairedState.UNPAIRED)
                             }
                         }
                         true
@@ -1228,6 +1420,7 @@ class TeslaBleEngine(private val context: Context) {
             } finally {
                 if (connectGeneration.get() == gen) {
                     _isConnecting.value = false
+                    _isVerifyingKey.value = false
                     if (_connectionState.value == BleConnectionState.CONNECTING) {
                         _connectionState.value = BleConnectionState.DISCONNECTED
                     }
@@ -1252,9 +1445,12 @@ class TeslaBleEngine(private val context: Context) {
         persistentGattJob = null
         connectJob?.cancel()
         pairJob?.cancel()
+        verifyEnrollmentPollJob?.cancel()
+        verifyEnrollmentPollJob = null
         confirmWatchdogJob?.cancel()
         manualDisconnectRequested = false
         _lastError.value = null
+        _autoConnectStatus.value = null
         _isPairing.value = false
         _isConnecting.value = true
         _connectionState.value = BleConnectionState.CONNECTING
@@ -1270,14 +1466,21 @@ class TeslaBleEngine(private val context: Context) {
                     when (val outcome = ctrl.connect()) {
                         is CommandOutcome.Success -> {
                             _lastError.value = null
-                            val paired = ctrl.checkPaired()
-                            if (paired == true) {
-                                _enrollmentState.value = EnrollmentState.ENROLLED
-                                _sessionReady.value = true
-                                autoTelemetrySyncedForLink = true
-                                ctrl.refreshBodyState(background = true)
-                                if (VinUtils.isValidVin(activeVin)) {
-                                    ctrl.refresh(LIVE_TELEMETRY_CATEGORIES, wake = false, background = true)
+                            _isVerifyingKey.value = true
+                            updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFYING)
+                            when (ctrl.checkPaired()) {
+                                true -> {
+                                    markKeyVerifiedNow("Reconnect handshake")
+                                    autoTelemetrySyncedForLink = true
+                                    ctrl.refreshBodyState(background = true)
+                                    if (VinUtils.isValidVin(activeVin)) {
+                                        ctrl.refresh(LIVE_TELEMETRY_CATEGORIES, wake = false, background = true)
+                                    }
+                                }
+                                false -> markKeyUnauthorizedNow()
+                                null -> {
+                                    _isVerifyingKey.value = false
+                                    updateBleKeyStatus(pairedState = BleKeyPairedState.UNPAIRED)
                                 }
                             }
                         }
@@ -1299,6 +1502,7 @@ class TeslaBleEngine(private val context: Context) {
                 if (connectGeneration.get() == gen) {
                     _isConnecting.value = false
                     _isPairing.value = false
+                    _isVerifyingKey.value = false
                     if (_connectionState.value == BleConnectionState.CONNECTING) {
                         _connectionState.value = BleConnectionState.DISCONNECTED
                     }
@@ -1308,10 +1512,10 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     /**
-     * Completely forgets the remembered BLE vehicle/MAC and pairing cache without destroying
-     * the user's Google account or VIN, returning the BLE screen to a clean initial state.
+     * Disconnects active BLE GATT, removes cached paired MAC address/session state for [vin],
+     * and optionally regenerates the phone's EC P-256 keypair without clearing Android app cache.
      */
-    fun forgetBleVehicle(vin: String = activeVin) {
+    fun forgetBleVehicle(vin: String = activeVin, regenerateKeypair: Boolean = false) {
         manualDisconnectRequested = true
         stopScan()
         stopProximityMonitor()
@@ -1321,6 +1525,8 @@ class TeslaBleEngine(private val context: Context) {
         persistentGattJob = null
         connectJob?.cancel()
         pairJob?.cancel()
+        verifyEnrollmentPollJob?.cancel()
+        verifyEnrollmentPollJob = null
         confirmWatchdogJob?.cancel()
         optimisticExpiryJob?.cancel()
 
@@ -1336,11 +1542,19 @@ class TeslaBleEngine(private val context: Context) {
             lastCommandCompletedEpochMs = 0L
         }
         synchronized(controllerLock) {
-            controller?.disconnect()
+            if (regenerateKeypair) {
+                controller?.resetKey()
+            } else {
+                controller?.disconnect()
+            }
         }
         keysToClear.forEach { key ->
             sessionStore.clear(key)
             profileStore.removeNow(key)
+        }
+        if (regenerateKeypair) {
+            runCatching { keyManager.replaceWithNewKey() }
+            diagnosticsLog.info("Regenerated phone EC P-256 BLE keypair")
         }
         activeBleKey = ""
         onBleKeyChangedListener?.invoke("")
@@ -1355,6 +1569,8 @@ class TeslaBleEngine(private val context: Context) {
         _isScanning.value = false
         _isConnecting.value = false
         _isPairing.value = false
+        _isVerifyingKey.value = false
+        _autoConnectStatus.value = null
         _connectionState.value = BleConnectionState.DISCONNECTED
         _hasLiveBleTelemetry.value = false
         _bleTelemetry.value = null
@@ -1364,6 +1580,7 @@ class TeslaBleEngine(private val context: Context) {
         _currentRssi.value = null
         _proximityStatus.value = null
         _lastError.value = null
+        _bleKeyStatus.value = buildBleKeyStatus(BleKeyPairedState.UNPAIRED, null)
     }
 
     fun disconnect() {
@@ -1376,12 +1593,16 @@ class TeslaBleEngine(private val context: Context) {
         persistentGattJob = null
         connectJob?.cancel()
         pairJob?.cancel()
+        verifyEnrollmentPollJob?.cancel()
+        verifyEnrollmentPollJob = null
         confirmWatchdogJob?.cancel()
         synchronized(controllerLock) {
             controller?.disconnect()
         }
         _isConnecting.value = false
         _isPairing.value = false
+        _isVerifyingKey.value = false
+        _autoConnectStatus.value = null
         _connectionState.value = BleConnectionState.DISCONNECTED
         _sessionReady.value = false
     }
@@ -1395,6 +1616,8 @@ class TeslaBleEngine(private val context: Context) {
         stopScan()
         reconnectJob?.cancel()
         pairJob?.cancel()
+        verifyEnrollmentPollJob?.cancel()
+        verifyEnrollmentPollJob = null
         manualDisconnectRequested = false
         _lastError.value = null
         _isPairing.value = true
@@ -1403,15 +1626,32 @@ class TeslaBleEngine(private val context: Context) {
         pairJob = scope.launch {
             try {
                 keyManager.getOrCreateKey()
+                refreshBleKeyStatus()
                 val ctrl = ensureController(targetKey)
                 val completed = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
-                    when (val outcome = ctrl.requestPairing("owner")) {
-                        is CommandOutcome.Success -> {
-                            _enrollmentState.value = EnrollmentState.REQUEST_SENT_TAP_KEYCARD
-                            _lastError.value = null
+                    // Check if the car ALREADY whitelisted this phone's key before requesting NFC card tap
+                    _isVerifyingKey.value = true
+                    updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFYING)
+                    val alreadyPaired = runCatching { ctrl.checkPaired() }.getOrNull()
+                    _isVerifyingKey.value = false
+                    if (alreadyPaired == true) {
+                        markKeyVerifiedNow("Key already whitelisted")
+                        autoTelemetrySyncedForLink = true
+                        ctrl.refreshBodyState(background = true)
+                        if (VinUtils.isValidVin(activeVin)) {
+                            ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
                         }
-                        is CommandOutcome.Failure -> {
-                            _lastError.value = outcome.message
+                    } else {
+                        when (val outcome = ctrl.requestPairing("owner")) {
+                            is CommandOutcome.Success -> {
+                                _enrollmentState.value = EnrollmentState.REQUEST_SENT_TAP_KEYCARD
+                                updateBleKeyStatus(pairedState = BleKeyPairedState.PENDING_APPROVAL)
+                                _lastError.value = null
+                                startEnrollmentVerificationPolling(targetKey)
+                            }
+                            is CommandOutcome.Failure -> {
+                                _lastError.value = outcome.message
+                            }
                         }
                     }
                     true
@@ -1426,6 +1666,7 @@ class TeslaBleEngine(private val context: Context) {
             } finally {
                 if (pairGeneration.get() == myPairGen) {
                     _isPairing.value = false
+                    _isVerifyingKey.value = false
                     if (_connectionState.value == BleConnectionState.CONNECTING) {
                         _connectionState.value = BleConnectionState.DISCONNECTED
                     }
@@ -1445,26 +1686,29 @@ class TeslaBleEngine(private val context: Context) {
         val gen = connectGeneration.incrementAndGet()
         connectJob = scope.launch {
             _isConnecting.value = true
+            _isVerifyingKey.value = true
+            updateBleKeyStatus(pairedState = BleKeyPairedState.VERIFYING)
             try {
                 keyManager.getOrCreateKey()
+                refreshBleKeyStatus()
                 val ctrl = ensureController(targetKey)
                 val completed = withTimeoutOrNull(BLE_CONNECT_PAIR_TIMEOUT_MS) {
                     val paired = ctrl.checkPaired()
                     when (paired) {
                         true -> {
-                            _enrollmentState.value = EnrollmentState.ENROLLED
-                            _sessionReady.value = true
-                            _lastError.value = null
+                            markKeyVerifiedNow("Manual session verify")
+                            autoTelemetrySyncedForLink = true
                             ctrl.refreshBodyState(background = true)
                             if (VinUtils.isValidVin(activeVin)) {
                                 ctrl.refresh(TELEMETRY_CATEGORIES, wake = false, background = true)
                             }
                         }
                         false -> {
-                            _sessionReady.value = false
-                            _lastError.value = "Key not confirmed yet. Hold NFC card on console and confirm on car screen."
+                            markKeyUnauthorizedNow("გასაღები ჯერ არ არის დადასტურებული მანქანაზე. მიადეთ NFC ბარათი კონსოლზე და დაადასტურეთ ეკრანზე.")
                         }
                         null -> {
+                            _isVerifyingKey.value = false
+                            updateBleKeyStatus(pairedState = BleKeyPairedState.UNPAIRED)
                             _lastError.value = ctrl.state.value.lastFailure?.message
                                 ?: "Could not verify key status over BLE."
                         }
@@ -1481,6 +1725,7 @@ class TeslaBleEngine(private val context: Context) {
             } finally {
                 if (connectGeneration.get() == gen) {
                     _isConnecting.value = false
+                    _isVerifyingKey.value = false
                     if (_connectionState.value == BleConnectionState.CONNECTING) {
                         _connectionState.value = BleConnectionState.DISCONNECTED
                     }
@@ -2102,11 +2347,7 @@ class TeslaBleEngine(private val context: Context) {
     }
 
     fun resetKeyAndClearSessions() {
-        forgetBleVehicle(activeVin)
-        synchronized(controllerLock) {
-            controller?.resetKey()
-        }
-        keyManager.replaceWithNewKey()
+        forgetBleVehicle(activeVin, regenerateKeypair = true)
     }
 
     fun exportPublicKeyPem(): String? = keyManager.publicKeyPem()
@@ -2273,8 +2514,7 @@ class TeslaBleEngine(private val context: Context) {
         }
 
         if (state.keyPaired == true) {
-            _sessionReady.value = true
-            _enrollmentState.value = EnrollmentState.ENROLLED
+            markKeyVerifiedNow("VCSEC session active", notifyIfAlreadyReady = false)
             if (passiveProximityEnabled && _bleEnabled.value && !manualDisconnectRequested) {
                 ensureProximityMonitorRunning()
             }
@@ -2297,9 +2537,8 @@ class TeslaBleEngine(private val context: Context) {
                     }
                 }
             }
-        } else if (state.keyPaired == false && _enrollmentState.value == EnrollmentState.ENROLLED) {
-            _sessionReady.value = false
-            _enrollmentState.value = EnrollmentState.NOT_ENROLLED
+        } else if (state.keyPaired == false) {
+            markKeyUnauthorizedNow()
         }
 
         publishDerivedSnapshotState(mergedSnapshot, fromRealBleUpdate = true)

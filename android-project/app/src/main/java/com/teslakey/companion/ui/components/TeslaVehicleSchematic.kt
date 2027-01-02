@@ -182,19 +182,19 @@ fun TeslaHeroVehicleCard(
             ) {
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 10.dp),
+                        .weight(1.15f)
+                        .padding(end = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             imageVector = if (isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                             contentDescription = null,
                             tint = batteryTint,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = buildString {
@@ -202,12 +202,13 @@ fun TeslaHeroVehicleCard(
                                 if (rangeKm != null) append(" · $rangeKm km")
                             },
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
+                            letterSpacing = (-0.2).sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Visible
                         )
                     }
 
@@ -335,6 +336,7 @@ fun TeslaHeroVehicleCard(
                 Column(
                     horizontalAlignment = Alignment.End,
                     modifier = Modifier
+                        .weight(0.85f)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = vinInfo != null) {
                             FeatureHighlightStore.markSeen(
@@ -352,8 +354,8 @@ fun TeslaHeroVehicleCard(
                         TeslaBlueDot(visible = showHealthBlueDot && telemetry?.batteryHealth?.healthPct == null, size = 7.dp)
                         Text(
                             text = modelPreset.displayName,
-                            fontSize = 20.sp,
-                            lineHeight = 24.sp,
+                            fontSize = 18.sp,
+                            lineHeight = 22.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
                             maxLines = 1,
@@ -377,7 +379,8 @@ fun TeslaHeroVehicleCard(
                                     fontSize = 10.sp,
                                     color = S3xyCyan,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.Info,

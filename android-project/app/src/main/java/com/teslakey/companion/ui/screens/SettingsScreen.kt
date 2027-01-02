@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Tune
@@ -92,9 +91,6 @@ import com.teslakey.companion.nfc.NfcKeyCardUiState
 import com.teslakey.companion.server.ActiveBleLinkRecord
 import com.teslakey.companion.server.RtdbWriteResult
 import com.teslakey.companion.server.TeslaMediaUploadState
-import com.teslakey.companion.ui.components.CarGatewayModeCard
-import com.teslakey.companion.ui.components.NfcKeyCardCard
-import com.teslakey.companion.ui.components.TeslaTokenVaultCard
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyMirrorCard
 import com.teslakey.companion.ui.components.VehicleAppearanceSheet
@@ -139,6 +135,7 @@ fun SettingsScreen(
     onToggleUploadTelemetry: (Boolean) -> Unit,
     isIgnoringBatteryOptimizations: Boolean = false,
     onToggleCarGatewayMode: (Boolean) -> Unit = {},
+    onToggleAutoForwardNav: (Boolean) -> Unit = {},
     onRequestIgnoreBatteryOptimizations: () -> Unit = {},
     activeBleLink: ActiveBleLinkRecord? = null,
     isLocalBleConnected: Boolean = false,
@@ -303,26 +300,10 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // ============================================================
-        // SECTION 1: BRIDGE, NFC KEY & SCREEN MIRRORING
+        // SECTION 1: S3XY MIRROR & NAVIGATION FORWARDING
+        // (Connections & Keys — BLE, NFC HCE, 24/7 Gateway, OBD2, Tesla Token, QR — live in Connect)
         // ============================================================
-        SettingsSectionHeader(stringResource(R.string.settings_section_bridge))
-
-        CarGatewayModeCard(
-            isCarGatewayMode = config.isCarGatewayMode,
-            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
-            onToggleCarGatewayMode = onToggleCarGatewayMode,
-            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
-            activeBleLink = activeBleLink,
-            localDeviceId = config.deviceId,
-            isLocalBleConnected = isLocalBleConnected
-        )
-
-        NfcKeyCardCard(
-            state = nfcKeyCardState,
-            onToggleEnabled = onToggleNfcKeyCard,
-            onRegenerateKey = onRegenerateNfcKey,
-            onOpenNfcSettings = onOpenNfcSettings
-        )
+        SettingsSectionHeader("ეკრანი და გაზიარება")
 
         S3xyMirrorCard(
             isMirroring = isMirroring,
@@ -335,17 +316,51 @@ fun SettingsScreen(
             onOpenAppInfo = onOpenAppInfo
         )
 
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HairlineBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "ავტომატური გაგზავნა Bolt/Yandex-იდან",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "geo / google.navigation / yandexnavi მარშრუტები ფონურად იგზავნება მანქანაში აპის გახსნის გარეშე",
+                        color = TextSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp
+                    )
+                }
+                Switch(
+                    checked = config.autoForwardNavEnabled,
+                    onCheckedChange = onToggleAutoForwardNav,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = EmeraldNominal
+                    )
+                )
+            }
+        }
+
         // ============================================================
-        // SECTION 2: ACCOUNT, CLOUD SYNC & TRUSTED DEVICES (DIALOG)
+        // SECTION 2: ACCOUNT, FIREBASE RTDB SYNC & TRUSTED DEVICES
         // ============================================================
         SettingsSectionHeader(stringResource(R.string.settings_section_account))
-
-        TeslaTokenVaultCard(
-            vin = config.vin,
-            authRefreshKey = "${config.googleAccountEmail}:${config.userKey}:$isSigningInGoogle",
-            onSignInWithGoogle = onSignInWithGoogle,
-            onSelectFleetVehicle = onSelectFleetVehicle
-        )
 
         Surface(
             color = SurfaceCard,
@@ -548,53 +563,27 @@ fun SettingsScreen(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                OutlinedButton(
+                    onClick = onSendNow,
+                    enabled = !uploadState.isUploading,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().height(40.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenQrPairing,
-                        border = BorderStroke(1.dp, S3xyCyan.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).height(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCode2,
-                            contentDescription = null,
-                            tint = S3xyCyan,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.link_new_device_btn),
-                            color = S3xyCyan,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 5.dp)
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onSendNow,
-                        enabled = !uploadState.isUploading,
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).height(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            tint = TextPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.send_now),
-                            color = TextPrimary,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 5.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = TextPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.send_now),
+                        color = TextPrimary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 5.dp)
+                    )
                 }
 
                 uploadState.lastError?.let { err ->

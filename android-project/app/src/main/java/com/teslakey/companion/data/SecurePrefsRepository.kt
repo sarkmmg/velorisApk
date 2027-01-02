@@ -128,6 +128,7 @@ class SecurePrefsRepository(context: Context) {
             )
             .putBoolean(KEY_REQUIRE_BIOMETRIC, config.requireBiometricConfirmation)
             .putBoolean(KEY_UPLOAD_TELEMETRY, config.uploadTelemetryEnabled)
+            .putBoolean(KEY_AUTO_FORWARD_NAV, config.autoForwardNavEnabled)
             .putLong(KEY_LAST_UPLOAD_MS, config.lastUploadEpochMs)
             .putString(KEY_LAST_UPLOAD_ERROR, config.lastUploadError)
             .putBoolean(KEY_ONBOARDING_DONE, config.onboardingCompleted)
@@ -199,6 +200,7 @@ class SecurePrefsRepository(context: Context) {
             requireBiometricConfirmation = prefs.getBoolean(KEY_REQUIRE_BIOMETRIC, false),
             deviceId = deviceId,
             uploadTelemetryEnabled = prefs.getBoolean(KEY_UPLOAD_TELEMETRY, true),
+            autoForwardNavEnabled = prefs.getBoolean(KEY_AUTO_FORWARD_NAV, true),
             lastUploadEpochMs = prefs.getLong(KEY_LAST_UPLOAD_MS, 0L),
             lastUploadError = prefs.getString(KEY_LAST_UPLOAD_ERROR, "") ?: "",
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
@@ -260,6 +262,32 @@ class SecurePrefsRepository(context: Context) {
             vehicleModelId = match.modelId,
             vehiclePaintHex = match.paintHex,
             tpmsMinBar = match.tpmsMinBar
+        )
+        saveBridgeConfig(next)
+        return loadBridgeConfig()
+    }
+
+    fun deleteVehicle(vin: String): BridgeConfig {
+        val current = loadBridgeConfig()
+        val cleanVin = sanitizeVinKey(vin)
+        if (cleanVin.isEmpty()) return current
+        val remaining = current.vehicles.filterNot { it.vin.equals(cleanVin, ignoreCase = true) }
+        val updatedEnrolled = current.enrolledLocalVins.filterNot { sanitizeVinKey(it) == cleanVin }.toSet()
+        clearBleHandshake(cleanVin)
+        val deletingActive = current.vin.equals(cleanVin, ignoreCase = true)
+        val nextActive = if (deletingActive) remaining.firstOrNull() else remaining.firstOrNull {
+            it.vin.equals(current.vin, ignoreCase = true)
+        }
+        val nextVin = if (deletingActive) nextActive?.vin.orEmpty() else current.vin
+        val nextEnrolledFlag = if (nextVin.length == 17) nextVin in updatedEnrolled else false
+        val next = current.copy(
+            vin = nextVin,
+            vehicleModelId = nextActive?.modelId ?: if (deletingActive) "" else current.vehicleModelId,
+            vehiclePaintHex = nextActive?.paintHex ?: current.vehiclePaintHex,
+            tpmsMinBar = nextActive?.tpmsMinBar ?: DEFAULT_TPMS_MIN_BAR,
+            vehicles = remaining,
+            enrolledLocalVins = updatedEnrolled,
+            isKeyEnrolled = nextEnrolledFlag
         )
         saveBridgeConfig(next)
         return loadBridgeConfig()
@@ -390,6 +418,10 @@ class SecurePrefsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_UPLOAD_TELEMETRY, enabled).apply()
     }
 
+    fun setAutoForwardNavEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_FORWARD_NAV, enabled).apply()
+    }
+
     fun recordUploadSuccess(epochMs: Long) {
         prefs.edit()
             .putLong(KEY_LAST_UPLOAD_MS, epochMs)
@@ -442,6 +474,86 @@ class SecurePrefsRepository(context: Context) {
 
     fun setBleVehicleKey(key: String) {
         prefs.edit().putString(KEY_BLE_VEHICLE_KEY, key.trim()).apply()
+    }
+
+    fun getLastBleHandshakeMs(vinOrKey: String): Long? {
+        val cleanKey = vinOrKey.trim().uppercase()
+        if (cleanKey.isBlank()) return null
+        val map = parseHandshakeMap()
+        return map[cleanKey]
+    }
+
+    fun recordBleHandshakeSuccess(vinOrKey: String, epochMs: Long = System.currentTimeMillis()) {
+        val cleanKey = vinOrKey.trim().uppercase()
+        if (cleanKey.isBlank() || epochMs <= 0L) return
+        val map = parseHandshakeMap().toMutableMap()
+        map[cleanKey] = epochMs
+        saveHandshakeMap(map)
+    }
+
+    fun clearBleHandshake(vinOrKey: String) {
+        val cleanKey = vinOrKey.trim().uppercase()
+        val map = parseHandshakeMap().toMutableMap()
+        if (cleanKey.isBlank()) {
+            map.clear()
+        } else {
+            map.remove(cleanKey)
+        }
+        saveHandshakeMap(map)
+    }
+
+    private fun parseHandshakeMap(): Map<String, Long> {
+        val raw = prefs.getString(KEY_LAST_BLE_HANDSHAKE_MAP, null) ?: return emptyMap()
+        return raw.split(",")
+            .mapNotNull { entry ->
+                val parts = entry.split("=", limit = 2)
+                if (parts.size != 2) return@mapNotNull null
+                val k = parts[0].trim().uppercase()
+                val v = parts[1].trim().toLongOrNull()
+                if (k.isNotBlank() && v != null && v > 0L) k to v else null
+            }
+            .toMap()
+    }
+
+    private fun saveHandshakeMap(map: Map<String, Long>) {
+        val serialized = map.entries
+            .filter { it.key.isNotBlank() && it.value > 0L }
+            .joinToString(",") { "${it.key}=${it.value}" }
+        prefs.edit().putString(KEY_LAST_BLE_HANDSHAKE_MAP, serialized).apply()
+    }
+
+    fun getGeminiApiKey(): String =
+        (prefs.getString(KEY_GEMINI_API_KEY, "") ?: "").trim()
+
+    fun saveGeminiApiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(KEY_GEMINI_API_KEY).apply()
+        } else {
+            prefs.edit().putString(KEY_GEMINI_API_KEY, clean).apply()
+        }
+    }
+
+    fun getDiagnosticsTtsProvider(): String =
+        (prefs.getString(KEY_DIAG_TTS_PROVIDER, "eko") ?: "eko").trim().lowercase()
+
+    fun saveDiagnosticsTtsProvider(providerId: String) {
+        val clean = if (providerId.equals("giuu", ignoreCase = true)) "giuu" else "eko"
+        prefs.edit().putString(KEY_DIAG_TTS_PROVIDER, clean).apply()
+    }
+
+    fun getDiagnosticsTtsSpeed(): Float =
+        prefs.getFloat(KEY_DIAG_TTS_SPEED, 1.25f).coerceIn(0.75f, 1.75f)
+
+    fun saveDiagnosticsTtsSpeed(speed: Float) {
+        prefs.edit().putFloat(KEY_DIAG_TTS_SPEED, speed.coerceIn(0.75f, 1.75f)).apply()
+    }
+
+    fun isDiagnosticsCloudSyncEnabled(): Boolean =
+        prefs.getBoolean(KEY_DIAG_CLOUD_SYNC, true)
+
+    fun setDiagnosticsCloudSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DIAG_CLOUD_SYNC, enabled).apply()
     }
 
     fun setOnboardingCompleted(done: Boolean) {
@@ -714,6 +826,12 @@ class SecurePrefsRepository(context: Context) {
         private const val KEY_TESLA_API_REGION = "s3xy_tesla_api_region"
         private const val KEY_TESLA_API_VIN = "s3xy_tesla_api_vin"
         private const val KEY_TESLA_API_UPDATED_AT = "s3xy_tesla_api_updated_at"
+        private const val KEY_AUTO_FORWARD_NAV = "s3xy_auto_forward_nav_intents"
+        private const val KEY_LAST_BLE_HANDSHAKE_MAP = "s3xy_last_ble_handshake_map"
+        private const val KEY_GEMINI_API_KEY = "s3xy_tscanner_gemini_api_key_enc"
+        private const val KEY_DIAG_TTS_PROVIDER = "s3xy_tscanner_tts_provider"
+        private const val KEY_DIAG_TTS_SPEED = "s3xy_tscanner_tts_speed"
+        private const val KEY_DIAG_CLOUD_SYNC = "s3xy_tscanner_cloud_sync"
 
         private const val LEGACY_PAIR_CODE = "teslamedia_pair_code"
         private const val LEGACY_PAIR_TOKEN = "teslamedia_pair_token"
@@ -733,6 +851,7 @@ data class BridgeConfig(
     val requireBiometricConfirmation: Boolean = false,
     val deviceId: String = "",
     val uploadTelemetryEnabled: Boolean = true,
+    val autoForwardNavEnabled: Boolean = true,
     val lastUploadEpochMs: Long = 0L,
     val lastUploadError: String = "",
     val onboardingCompleted: Boolean = false,

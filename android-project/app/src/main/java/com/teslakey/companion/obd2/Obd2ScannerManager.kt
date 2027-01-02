@@ -60,6 +60,8 @@ data class Obd2LiveTelemetry(
     val energyBufferKwh: Double? = null,
     val packVoltageV: Double? = null,
     val packCurrentA: Double? = null,
+    val canSpeedKmh: Double? = null,
+    val canGear: String? = null,
     val cellMinV: Double? = null,
     val cellMaxV: Double? = null,
     val cellImbalanceMv: Int? = null,
@@ -702,18 +704,97 @@ object Obd2ScannerManager {
         )
     }
 
+    @Volatile
+    private var highRateLiveStreamActive: Boolean = false
+
+    fun setHighRateLiveStreamActive(active: Boolean) {
+        highRateLiveStreamActive = active
+    }
+
     private fun startMonitorLoop() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
+            var lastFullBrickReadMs = 0L
             while (isActive && _state.value.isConnected && _state.value.continuousMonitor) {
                 if (carLockedAndParked) {
                     disconnectInternal(keepError = false)
                     _state.value = _state.value.copy(standbyForCarSleep = true)
                     break
                 }
-                readSnapshotNow()
-                delay(3500L)
+                val now = System.currentTimeMillis()
+                val fastMode = highRateLiveStreamActive
+                if (!fastMode || (now - lastFullBrickReadMs) >= 3500L) {
+                    readSnapshotNow()
+                    lastFullBrickReadMs = System.currentTimeMillis()
+                } else {
+                    readFastLiveCanFramesNow()
+                }
+                delay(if (fastMode) 110L else 3500L)
             }
+        }
+    }
+
+    /**
+     * Passive-only high-rate read of CAN 0x132 (HV power), 0x257 (DI speed), and 0x118 (PRND gear)
+     * for 10-20 Hz WebRTC cockpit streaming while preserving full sleep protection.
+     */
+    private fun readFastLiveCanFramesNow() {
+        if (!_state.value.isConnected || socket?.isConnected != true) return
+        try {
+            var cur = _state.value.liveData
+            var frames = cur.rawFramesRead
+
+            val b132 = readCanFrame("132")
+            if (b132 != null && b132.size >= 4) {
+                frames++
+                val vRaw = (b132[0].toInt() and 0xFF) or ((b132[1].toInt() and 0xFF) shl 8)
+                val cRawSigned = ((b132[2].toInt() and 0xFF) or ((b132[3].toInt() and 0xFF) shl 8)).toShort().toInt()
+                val volt = (vRaw * 0.01).takeIf { it in 200.0..480.0 }
+                val amp = (cRawSigned * 0.1).takeIf { it in -1500.0..1500.0 }
+                cur = cur.copy(
+                    packVoltageV = volt?.roundOne() ?: cur.packVoltageV,
+                    packCurrentA = amp?.roundOne() ?: cur.packCurrentA
+                )
+            }
+
+            val b257 = readCanFrame("257")
+            if (b257 != null && b257.size >= 3) {
+                frames++
+                val speedRaw = (((b257[1].toInt() and 0xF0) ushr 4) or ((b257[2].toInt() and 0xFF) shl 4)) and 0xFFF
+                val speedKmh = (speedRaw * 0.08 - 40.0).takeIf { it in 0.0..320.0 }
+                if (speedKmh != null) {
+                    cur = cur.copy(canSpeedKmh = speedKmh.roundOne())
+                }
+            }
+
+            val b118 = readCanFrame("118")
+            if (b118 != null && b118.size >= 3) {
+                frames++
+                val gearCode = (b118[2].toInt() ushr 5) and 0x07
+                val decodedGear = when (gearCode) {
+                    1 -> "P"
+                    2 -> "R"
+                    3 -> "N"
+                    4 -> "D"
+                    else -> null
+                }
+                if (decodedGear != null) {
+                    cur = cur.copy(canGear = decodedGear)
+                }
+            }
+
+            if (frames != cur.rawFramesRead) {
+                val updatedLive = cur.copy(
+                    rawFramesRead = frames,
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+                _state.value = _state.value.copy(liveData = updatedLive)
+            }
+        } catch (e: Exception) {
+            disconnectInternal(keepError = true)
+            _state.value = _state.value.copy(
+                lastError = "OBD2 კავშირი გაწყდა: ${e.message?.take(60) ?: "კავშირის შეცდომა"}"
+            )
         }
     }
 
@@ -757,6 +838,33 @@ object Obd2ScannerManager {
                     packVoltageV = volt?.roundOne() ?: cur.packVoltageV,
                     packCurrentA = amp?.roundOne() ?: cur.packCurrentA
                 )
+            }
+
+            // 2b. 0x257 — Vehicle Speed (DI_speed) & 0x118 — Drive Gear (DI_systemStatus)
+            val b257 = readCanFrame("257")
+            if (b257 != null && b257.size >= 3) {
+                frames++
+                val speedRaw = (((b257[1].toInt() and 0xF0) ushr 4) or ((b257[2].toInt() and 0xFF) shl 4)) and 0xFFF
+                val speedKmh = (speedRaw * 0.08 - 40.0).takeIf { it in 0.0..320.0 }
+                if (speedKmh != null) {
+                    cur = cur.copy(canSpeedKmh = speedKmh.roundOne())
+                }
+            }
+
+            val b118 = readCanFrame("118")
+            if (b118 != null && b118.size >= 3) {
+                frames++
+                val gearCode = (b118[2].toInt() ushr 5) and 0x07
+                val decodedGear = when (gearCode) {
+                    1 -> "P"
+                    2 -> "R"
+                    3 -> "N"
+                    4 -> "D"
+                    else -> null
+                }
+                if (decodedGear != null) {
+                    cur = cur.copy(canGear = decodedGear)
+                }
             }
 
             // 3. 0x332 — Cell Min/Max Voltages, Temps & Brick Indices (read 2 frames to catch mux 0 + mux 1)

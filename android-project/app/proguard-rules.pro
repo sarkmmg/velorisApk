@@ -2,4 +2,6 @@
 -keep class com.teslakey.companion.server.** { *; }
 -keep class com.teslakey.companion.proto.** { *; }
 -keep class com.tesla.generated.** { *; }
+-keep class org.webrtc.** { *; }
 -dontwarn kotlinx.serialization.**
+-dontwarn org.webrtc.**

@@ -739,6 +739,80 @@ class TeslaMediaServerClient(
         parseVehicleTelemetryJson(raw, fallbackVin = cleanVin)
     }
 
+    suspend fun saveDiagnosticsHistory(
+        userKey: String,
+        vin: String,
+        historyJson: String
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext RtdbWriteResult.Error("Missing userKey or valid VIN")
+        }
+        putJson(
+            "${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/diagnosticsHistory",
+            historyJson
+        )
+    }
+
+    suspend fun fetchDiagnosticsHistory(
+        userKey: String,
+        vin: String
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanVin = SecurePrefsRepository.sanitizeVinKey(vin)
+        if (cleanKey.isEmpty() || !SecurePrefsRepository.isAllowedLiveVin(cleanVin)) {
+            return@withContext null
+        }
+        getRaw("${encodeSegment(cleanKey)}/vehicles/${encodeSegment(cleanVin)}/diagnosticsHistory")
+    }
+
+    suspend fun publishWebRtcOffer(
+        userKey: String,
+        offerJson: String
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext RtdbWriteResult.Error("Missing userKey")
+        putJson("${encodeSegment(cleanKey)}/webrtcLive/offer", offerJson)
+    }
+
+    suspend fun fetchWebRtcAnswer(
+        userKey: String
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null
+        getRaw("${encodeSegment(cleanKey)}/webrtcLive/answer")
+    }
+
+    suspend fun clearWebRtcPhoneIce(
+        userKey: String
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext RtdbWriteResult.Error("Missing userKey")
+        deletePath("${encodeSegment(cleanKey)}/webrtcLive/ice/phone")
+    }
+
+    suspend fun publishWebRtcPhoneIce(
+        userKey: String,
+        candidateKey: String,
+        candidateJson: String
+    ): RtdbWriteResult = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        val cleanCand = candidateKey.trim()
+        if (cleanKey.isEmpty() || cleanCand.isEmpty()) {
+            return@withContext RtdbWriteResult.Error("Missing userKey or candidateKey")
+        }
+        putJson("${encodeSegment(cleanKey)}/webrtcLive/ice/phone/${encodeSegment(cleanCand)}", candidateJson)
+    }
+
+    suspend fun fetchWebRtcCarIce(
+        userKey: String
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanKey = userKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null
+        getRaw("${encodeSegment(cleanKey)}/webrtcLive/ice/car")
+    }
+
     suspend fun enqueueVehicleCommand(
         userKey: String,
         vin: String,
@@ -970,6 +1044,12 @@ class TeslaMediaServerClient(
                 live.nominalFullPackKwh?.let { put("nominalFullPackKwh", kotlin.math.round(it * 10.0) / 10.0) }
                 live.nominalRemainingKwh?.let { put("nominalRemainingKwh", kotlin.math.round(it * 10.0) / 10.0) }
                 live.energyBufferKwh?.let { put("energyBufferKwh", kotlin.math.round(it * 10.0) / 10.0) }
+                live.packVoltageV?.let { put("packVoltageV", kotlin.math.round(it * 10.0) / 10.0) }
+                live.packCurrentA?.let { put("packCurrentA", kotlin.math.round(it * 10.0) / 10.0) }
+                if (live.packVoltageV != null && live.packCurrentA != null) {
+                    val hvPowerKw = (live.packVoltageV * live.packCurrentA) / 1000.0
+                    put("hvPowerKw", kotlin.math.round(hvPowerKw * 10.0) / 10.0)
+                }
                 live.cellMinV?.let { put("cellMinV", kotlin.math.round(it * 1000.0) / 1000.0) }
                 live.cellMaxV?.let { put("cellMaxV", kotlin.math.round(it * 1000.0) / 1000.0) }
                 live.cellImbalanceMv?.let { put("cellImbalanceMv", it) }

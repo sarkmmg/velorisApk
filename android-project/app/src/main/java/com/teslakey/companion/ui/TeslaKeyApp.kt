@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -83,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teslakey.companion.R
 import com.teslakey.companion.ble.BleConnectionState
+import com.teslakey.companion.ble.BleKeyStatusInfo
 import com.teslakey.companion.ble.CommandConfirmationState
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
@@ -117,6 +119,7 @@ import com.teslakey.companion.update.AppUpdateUiState
 import com.teslakey.companion.ui.screens.ChargingScreen
 import com.teslakey.companion.ui.screens.ClimateScreen
 import com.teslakey.companion.ui.screens.ConnectionScreen
+import com.teslakey.companion.ui.screens.DiagnosticsScreen
 import com.teslakey.companion.ui.screens.LocationChargersScreen
 import com.teslakey.companion.ui.screens.OnboardingPermissionStep
 import com.teslakey.companion.ui.screens.PendingShareEvent
@@ -147,6 +150,7 @@ enum class TeslaKeyDestination {
     CHARGING,
     LOCATION_CHARGERS,
     TELEMETRY,
+    DIAGNOSTICS,
     QR_PAIR,
     WEBSHELL,
     CONNECTION,
@@ -215,6 +219,7 @@ fun TeslaKeyApp(
     onVinChange: (String) -> Unit,
     onSelectVehicle: (String) -> Unit,
     onAddVehicle: (VehicleGarageEntry) -> Unit,
+    onDeleteVehicle: (String) -> Unit = {},
     onSelectAppearance: (modelId: String, paintHex: String) -> Unit,
     onUpdateTpmsMinBar: (Double) -> Unit,
     onChangePersonalTheme: (String) -> Unit,
@@ -241,9 +246,13 @@ fun TeslaKeyApp(
     isScanning: Boolean = false,
     isConnecting: Boolean = false,
     isPairing: Boolean = false,
+    isVerifyingKey: Boolean = false,
+    autoConnectStatus: String? = null,
+    bleKeyStatus: BleKeyStatusInfo = BleKeyStatusInfo(),
     rememberedBleAddress: String? = null,
     onReconnectBle: () -> Unit = {},
     onForgetBle: () -> Unit = {},
+    onResetBleCache: (regenerateKeypair: Boolean) -> Unit = { _ -> onForgetBle() },
     onLock: () -> Unit,
     onUnlockWithBiometric: () -> Unit,
     onTrunkWithBiometric: () -> Unit,
@@ -254,6 +263,7 @@ fun TeslaKeyApp(
     onTogglePassivePhoneKey: (Boolean) -> Unit,
     isIgnoringBatteryOptimizations: Boolean = false,
     onToggleCarGatewayMode: (Boolean) -> Unit = {},
+    onToggleAutoForwardNav: (Boolean) -> Unit = {},
     onRequestIgnoreBatteryOptimizations: () -> Unit = {},
     isMirroring: Boolean = false,
     mirrorWidth: Int = 0,
@@ -305,7 +315,8 @@ fun TeslaKeyApp(
             !isVehicleConfirmed &&
             activeDestination != TeslaKeyDestination.SETTINGS &&
             activeDestination != TeslaKeyDestination.WEBSHELL &&
-            activeDestination != TeslaKeyDestination.QR_PAIR
+            activeDestination != TeslaKeyDestination.QR_PAIR &&
+            activeDestination != TeslaKeyDestination.DIAGNOSTICS
         ) {
             onSelectDestination(TeslaKeyDestination.CONNECTION)
         }
@@ -316,7 +327,8 @@ fun TeslaKeyApp(
         isVehicleConfirmed -> activeDestination
         activeDestination == TeslaKeyDestination.SETTINGS ||
             activeDestination == TeslaKeyDestination.WEBSHELL ||
-            activeDestination == TeslaKeyDestination.QR_PAIR -> activeDestination
+            activeDestination == TeslaKeyDestination.QR_PAIR ||
+            activeDestination == TeslaKeyDestination.DIAGNOSTICS -> activeDestination
         else -> TeslaKeyDestination.CONNECTION
     }
 
@@ -356,8 +368,12 @@ fun TeslaKeyApp(
     }
 
     if (showGarageDialog) {
+        val savedGarageVins = remember(config.vehicles) {
+            config.vehicles.map { it.vin.uppercase() }.toSet()
+        }
         MultiVehicleGarageDialog(
             vehicles = mergedGarageVehicles,
+            savedVins = savedGarageVins,
             activeVin = config.vin,
             hasCameraPermission = hasCameraPermission,
             onRequestCameraPermission = onRequestCameraPermission,
@@ -370,6 +386,9 @@ fun TeslaKeyApp(
             onAddVehicle = { entry ->
                 onAddVehicle(entry)
                 showGarageDialog = false
+            },
+            onDeleteVehicle = { targetVin ->
+                onDeleteVehicle(targetVin)
             },
             onDismiss = { showGarageDialog = false }
         )
@@ -516,28 +535,6 @@ fun TeslaKeyApp(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-
-                                    // Language switcher inside Drawer header
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FilterChip(
-                                            selected = currentLanguage == LocaleHelper.LANG_KA,
-                                            onClick = { onChangeLanguage(LocaleHelper.LANG_KA) },
-                                            label = { Text("ქარ", fontSize = 11.sp, maxLines = 1, softWrap = false) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = TeslaCrimson.copy(alpha = 0.24f),
-                                                selectedLabelColor = TextPrimary
-                                            )
-                                        )
-                                        FilterChip(
-                                            selected = currentLanguage == LocaleHelper.LANG_EN,
-                                            onClick = { onChangeLanguage(LocaleHelper.LANG_EN) },
-                                            label = { Text("EN", fontSize = 11.sp, maxLines = 1, softWrap = false) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = TeslaCrimson.copy(alpha = 0.24f),
-                                                selectedLabelColor = TextPrimary
-                                            )
-                                        )
-                                    }
                                 }
                             }
 
@@ -650,6 +647,48 @@ fun TeslaKeyApp(
                                 )
                             }
 
+                            val activeDiagAlertCount =
+                                (bleTelemetry?.vehicleAlerts?.size ?: 0) +
+                                    obd2State.liveData.dtcCodes.size +
+                                    obd2State.activeAnomalies.size
+                            NavigationDrawerItem(
+                                selected = effectiveDestination == TeslaKeyDestination.DIAGNOSTICS,
+                                onClick = { navigateFromDrawer(TeslaKeyDestination.DIAGNOSTICS) },
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DocumentScanner,
+                                        contentDescription = null,
+                                        tint = if (activeDiagAlertCount > 0) TeslaCrimson else S3xyCyan
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "დიაგნოსტიკა",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                badge = {
+                                    if (activeDiagAlertCount > 0) {
+                                        Text(
+                                            text = "⚠ $activeDiagAlertCount",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            color = TeslaCrimson
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "AI",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            color = S3xyCyan
+                                        )
+                                    }
+                                },
+                                colors = drawerItemColors()
+                            )
+
                             HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 6.dp))
                             DrawerSectionHeader(stringResource(R.string.drawer_section_system))
 
@@ -715,6 +754,7 @@ fun TeslaKeyApp(
                                         TeslaKeyDestination.CHARGING -> stringResource(R.string.nav_charging)
                                         TeslaKeyDestination.LOCATION_CHARGERS -> stringResource(R.string.nav_location_chargers)
                                         TeslaKeyDestination.TELEMETRY -> stringResource(R.string.nav_telemetry)
+                                        TeslaKeyDestination.DIAGNOSTICS -> "დიაგნოსტიკა"
                                         TeslaKeyDestination.QR_PAIR -> stringResource(R.string.connect_teslamedia_title)
                                         TeslaKeyDestination.WEBSHELL -> stringResource(R.string.nav_webshell)
                                         TeslaKeyDestination.CONNECTION -> "Connect"
@@ -1252,6 +1292,12 @@ fun TeslaKeyApp(
                                 uploadState = uploadState,
                                 onSyncNow = onSyncTelemetryNow
                             )
+                            TeslaKeyDestination.DIAGNOSTICS -> DiagnosticsScreen(
+                                config = config,
+                                telemetry = bleTelemetry,
+                                hasCameraPermission = hasCameraPermission,
+                                onRequestCameraPermission = onRequestCameraPermission
+                            )
                             TeslaKeyDestination.QR_PAIR -> QrPairingScreen(
                                 isLinked = config.isLinked,
                                 userKey = config.userKey,
@@ -1305,9 +1351,13 @@ fun TeslaKeyApp(
                                 isScanning = isScanning,
                                 isConnecting = isConnecting,
                                 isPairing = isPairing,
+                                isVerifyingKey = isVerifyingKey,
+                                autoConnectStatus = autoConnectStatus,
+                                bleKeyStatus = bleKeyStatus,
                                 rememberedBleAddress = rememberedBleAddress,
                                 onReconnectBle = onReconnectBle,
                                 onForgetBle = onForgetBle,
+                                onResetBleCache = onResetBleCache,
                                 nearbyBleCount = nearbyBleCount,
                                 nearbyBleDevices = nearbyBleDevices,
                                 isAccountLinked = config.isLinked,
@@ -1325,6 +1375,11 @@ fun TeslaKeyApp(
                                 onOpenNfcSettings = onOpenNfcSettings,
                                 onOpenQrPairing = { onSelectDestination(TeslaKeyDestination.QR_PAIR) },
                                 onOpenObd2 = { onSelectDestination(TeslaKeyDestination.OBD2) },
+                                activeBleLink = activeBleLink,
+                                localDeviceId = config.deviceId,
+                                isLocalBleConnected = connectionState == BleConnectionState.CONNECTED,
+                                tokenVaultAuthRefreshKey = "${config.googleAccountEmail}:${config.userKey}:$isSigningInGoogle",
+                                onSignInWithGoogle = onSignInWithGoogle,
                                 onSelectFleetVehicle = selectOrAddFleetVehicle
                             )
                             TeslaKeyDestination.OBD2 -> com.teslakey.companion.ui.screens.Obd2ScannerScreen(
@@ -1349,6 +1404,7 @@ fun TeslaKeyApp(
                                 onToggleUploadTelemetry = onToggleUploadTelemetry,
                                 isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
                                 onToggleCarGatewayMode = onToggleCarGatewayMode,
+                                onToggleAutoForwardNav = onToggleAutoForwardNav,
                                 onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
                                 activeBleLink = activeBleLink,
                                 isLocalBleConnected = connectionState == BleConnectionState.CONNECTED,
@@ -1387,17 +1443,20 @@ fun TeslaKeyApp(
 @Composable
 private fun MultiVehicleGarageDialog(
     vehicles: List<VehicleGarageEntry>,
+    savedVins: Set<String>,
     activeVin: String,
     hasCameraPermission: Boolean,
     onRequestCameraPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onSelectVin: (String) -> Unit,
     onAddVehicle: (VehicleGarageEntry) -> Unit,
+    onDeleteVehicle: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var newVin by remember { mutableStateOf("") }
     var newNickname by remember { mutableStateOf("") }
     var showVinScanner by remember { mutableStateOf(false) }
+    var pendingDeleteVehicle by remember { mutableStateOf<VehicleGarageEntry?>(null) }
 
     if (showVinScanner) {
         VinScannerDialog(
@@ -1409,6 +1468,49 @@ private fun MultiVehicleGarageDialog(
                 showVinScanner = false
             },
             onDismiss = { showVinScanner = false }
+        )
+    }
+
+    pendingDeleteVehicle?.let { target ->
+        val targetName = target.nickname.ifBlank {
+            VehicleModelPreset.resolve(target.modelId, target.vin).displayName
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteVehicle = null },
+            containerColor = SurfaceCard,
+            title = {
+                Text(
+                    text = "მანქანის წაშლა",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "ნამდვილად გსურთ $targetName (${target.vin})-ის წაშლა ავტოფარეხიდან?",
+                    color = TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val vinToDelete = target.vin
+                        pendingDeleteVehicle = null
+                        onDeleteVehicle(vinToDelete)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("წაშლა", color = TextPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteVehicle = null }) {
+                    Text("გაუქმება", color = TextSecondary)
+                }
+            }
         )
     }
 
@@ -1429,6 +1531,7 @@ private fun MultiVehicleGarageDialog(
             ) {
                 vehicles.forEach { vehicle ->
                     val selected = vehicle.vin.equals(activeVin, ignoreCase = true)
+                    val isSavedLocally = vehicle.vin.uppercase() in savedVins
                     Surface(
                         color = if (selected) TeslaCrimson.copy(alpha = 0.16f) else SurfaceElevated,
                         shape = RoundedCornerShape(12.dp),
@@ -1439,26 +1542,53 @@ private fun MultiVehicleGarageDialog(
                             .clickable { onSelectVin(vehicle.vin) }
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                 Text(
                                     text = vehicle.nickname.ifBlank { VehicleModelPreset.resolve(vehicle.modelId, vehicle.vin).displayName },
                                     color = TextPrimary,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "${vehicle.vin} · TPMS ${String.format(Locale.US, "%.1f", vehicle.tpmsMinBar)} bar",
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
-                                    color = TextSecondary
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (selected) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = TeslaCrimson, modifier = Modifier.size(18.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = TeslaCrimson,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (isSavedLocally) {
+                                    IconButton(
+                                        onClick = { pendingDeleteVehicle = vehicle },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "წაშლა",
+                                            tint = TeslaCrimson.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1480,8 +1610,15 @@ private fun MultiVehicleGarageDialog(
                     OutlinedTextField(
                         value = newVin,
                         onValueChange = { newVin = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(17) },
-                        label = { Text(stringResource(R.string.vin_label)) },
-                        placeholder = { Text("7SAYGDEE5PF123456") },
+                        placeholder = {
+                            Text(
+                                text = "VIN (17 სიმბოლო)",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.weight(1f)
@@ -1491,7 +1628,6 @@ private fun MultiVehicleGarageDialog(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
                         modifier = Modifier
-                            .padding(top = 6.dp)
                             .size(50.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
@@ -1514,7 +1650,15 @@ private fun MultiVehicleGarageDialog(
                 OutlinedTextField(
                     value = newNickname,
                     onValueChange = { newNickname = it },
-                    label = { Text(stringResource(R.string.vehicle_nickname_label)) },
+                    placeholder = {
+                        Text(
+                            text = "სახელი (არასავალდებულო)",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

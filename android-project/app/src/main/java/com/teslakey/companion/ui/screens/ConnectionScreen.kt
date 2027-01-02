@@ -25,8 +25,11 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.teslakey.companion.R
 import com.teslakey.companion.ble.BleConnectionState
+import com.teslakey.companion.ble.BleKeyPairedState
+import com.teslakey.companion.ble.BleKeyStatusInfo
 import com.teslakey.companion.ble.DiscoveredTesla
 import com.teslakey.companion.ble.EnrollmentState
 import com.teslakey.companion.ble.VinUtils
@@ -72,6 +78,9 @@ import com.teslakey.companion.ui.theme.SurfaceElevated
 import com.teslakey.companion.ui.theme.TeslaCrimson
 import com.teslakey.companion.ui.theme.TextPrimary
 import com.teslakey.companion.ui.theme.TextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ConnectionScreen(
@@ -102,9 +111,13 @@ fun ConnectionScreen(
     isScanning: Boolean = false,
     isConnecting: Boolean = false,
     isPairing: Boolean = false,
+    isVerifyingKey: Boolean = false,
+    autoConnectStatus: String? = null,
+    bleKeyStatus: BleKeyStatusInfo = BleKeyStatusInfo(),
     rememberedBleAddress: String? = null,
     onReconnectBle: () -> Unit = {},
     onForgetBle: () -> Unit = {},
+    onResetBleCache: (regenerateKeypair: Boolean) -> Unit = { _ -> onForgetBle() },
     nearbyBleCount: Int = 0,
     nearbyBleDevices: List<DiscoveredTesla> = emptyList(),
     isAccountLinked: Boolean = false,
@@ -126,6 +139,11 @@ fun ConnectionScreen(
     onOpenNfcSettings: () -> Unit = {},
     onOpenQrPairing: () -> Unit = {},
     onOpenObd2: () -> Unit = {},
+    activeBleLink: com.teslakey.companion.server.ActiveBleLinkRecord? = null,
+    localDeviceId: String = "",
+    isLocalBleConnected: Boolean = false,
+    tokenVaultAuthRefreshKey: String = "",
+    onSignInWithGoogle: () -> Unit = {},
     onSelectFleetVehicle: ((vin: String, displayName: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -139,6 +157,8 @@ fun ConnectionScreen(
     var checkExistingAccountInDialog by rememberSaveable { mutableStateOf(false) }
     var qrNoticeMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var qrNoticeIsWarning by rememberSaveable { mutableStateOf(false) }
+    var showResetKeyDialog by rememberSaveable { mutableStateOf(false) }
+    var regenerateKeypairChecked by rememberSaveable { mutableStateOf(false) }
     val vinInfo = VinUtils.parseVinInfo(vin)
     val isBleSupported = vinInfo?.isBlePhoneKeySupported != false
     val usesWirelessChargerNfc = vinInfo?.usesWirelessChargerNfc == true
@@ -150,6 +170,96 @@ fun ConnectionScreen(
     val hasMatchedDiscoveredCar = expectedBleName != null &&
         discoveredCars.any { it.localName.equals(expectedBleName, ignoreCase = true) }
     var selectedDeviceAddress by rememberSaveable { mutableStateOf<String?>(null) }
+
+    if (showResetKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetKeyDialog = false },
+            containerColor = SurfaceCard,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = {
+                Text(
+                    text = "ძველი გასაღების წაშლა (Reset)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "გაითიშება აქტიური BLE კავშირი და წაიშლება დამახსოვრებული MAC მისამართი, სესიის კეში და ძველი გასაღების სტატუსი ამ VIN-ისთვის (აპის ქეშის გასუფთავების გარეშე).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        lineHeight = 18.sp
+                    )
+                    Surface(
+                        color = SurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { regenerateKeypairChecked = !regenerateKeypairChecked }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Checkbox(
+                                checked = regenerateKeypairChecked,
+                                onCheckedChange = { regenerateKeypairChecked = it },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = TeslaCrimson,
+                                    uncheckedColor = TextSecondary
+                                )
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "ტელეფონის EC გასაღების ხელახლა გენერაცია",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "შექმნის ახალ P-256 წყვილს (საჭირო გახდება NFC ბარათით თავიდან დამატება)",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val regen = regenerateKeypairChecked
+                        showResetKeyDialog = false
+                        regenerateKeypairChecked = false
+                        selectedDeviceAddress = null
+                        onResetBleCache(regen)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TeslaCrimson),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "წაშლა (Reset)",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetKeyDialog = false }) {
+                    Text("გაუქმება", color = TextSecondary)
+                }
+            }
+        )
+    }
 
     if (showVinScanner) {
         VinScannerDialog(
@@ -222,12 +332,46 @@ fun ConnectionScreen(
             LocationOffBanner(onEnableLocationClick = onOpenLocationSettings)
         }
 
-        if (connectionState == BleConnectionState.CONNECTED) {
-            val badgeAccent = if (sessionReady) EmeraldNominal else AmberWarning
+        if (!autoConnectStatus.isNullOrBlank() && connectionState != BleConnectionState.CONNECTED) {
             Surface(
-                color = if (sessionReady) EmeraldNominal.copy(alpha = 0.14f) else AmberWarning.copy(alpha = 0.12f),
+                color = EmeraldNominal.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, badgeAccent.copy(alpha = if (sessionReady) 0.6f else 0.5f)),
+                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = EmeraldNominal
+                    )
+                    Text(
+                        text = autoConnectStatus,
+                        color = TextPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        if (connectionState == BleConnectionState.CONNECTED) {
+            val badgeAccent = when {
+                sessionReady -> EmeraldNominal
+                isVerifyingKey -> S3xyCyan
+                else -> AmberWarning
+            }
+            Surface(
+                color = badgeAccent.copy(alpha = 0.13f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -240,21 +384,31 @@ fun ConnectionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.BluetoothConnected,
-                            contentDescription = null,
-                            tint = if (sessionReady) EmeraldNominal else AmberWarning
-                        )
+                        if (isVerifyingKey && !sessionReady) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = S3xyCyan
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.BluetoothConnected,
+                                contentDescription = null,
+                                tint = badgeAccent
+                            )
+                        }
                         Text(
-                            text = stringResource(
-                                if (sessionReady) R.string.session_status_ready else R.string.session_status_waiting
-                            ),
+                            text = when {
+                                sessionReady -> stringResource(R.string.session_status_ready)
+                                isVerifyingKey -> "BLE დაკავშირებულია — სესია მოწმდება..."
+                                else -> stringResource(R.string.session_status_waiting)
+                            },
                             color = TextPrimary,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    if (!sessionReady && enrollmentState != EnrollmentState.REQUEST_SENT_TAP_KEYCARD) {
+                    if (!sessionReady && !isVerifyingKey && enrollmentState != EnrollmentState.REQUEST_SENT_TAP_KEYCARD) {
                         OutlinedButton(
                             onClick = onRefreshSession,
                             shape = RoundedCornerShape(10.dp),
@@ -276,7 +430,10 @@ fun ConnectionScreen(
             isCarGatewayMode = isCarGatewayMode,
             isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
             onToggleCarGatewayMode = onToggleCarGatewayMode,
-            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations
+            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
+            activeBleLink = activeBleLink,
+            localDeviceId = localDeviceId,
+            isLocalBleConnected = isLocalBleConnected
         )
 
         NfcKeyCardCard(
@@ -286,12 +443,48 @@ fun ConnectionScreen(
             onOpenNfcSettings = onOpenNfcSettings
         )
 
-        // Remembered / Active Vehicle Recovery Card — ALWAYS enabled even if a BLE job is busy
+        // Remembered / Active Vehicle & BLE Key Management Card — ALWAYS accessible for key inspection & reset
         val hasSavedBleCar = !rememberedBleAddress.isNullOrBlank() ||
             connectionState == BleConnectionState.CONNECTED ||
             isVehicleConfirmed ||
-            enrollmentState != EnrollmentState.NOT_ENROLLED
+            enrollmentState != EnrollmentState.NOT_ENROLLED ||
+            bleKeyStatus.hasLocalKeyPair ||
+            bleKeyStatus.keyUnusable
         if (hasSavedBleCar) {
+            val pairedStatusLabel: String
+            val pairedStatusColor = when {
+                sessionReady || bleKeyStatus.pairedState == BleKeyPairedState.VERIFIED -> {
+                    pairedStatusLabel = "✓ დადასტურებულია (ავტორიზებული)"
+                    EmeraldNominal
+                }
+                isVerifyingKey || bleKeyStatus.pairedState == BleKeyPairedState.VERIFYING -> {
+                    pairedStatusLabel = "⏳ სესია მოწმდება..."
+                    S3xyCyan
+                }
+                enrollmentState == EnrollmentState.REQUEST_SENT_TAP_KEYCARD ||
+                    bleKeyStatus.pairedState == BleKeyPairedState.PENDING_APPROVAL -> {
+                    pairedStatusLabel = "⏳ ელოდება NFC ბარათის დადასტურებას"
+                    AmberWarning
+                }
+                bleKeyStatus.pairedState == BleKeyPairedState.UNAUTHORIZED -> {
+                    pairedStatusLabel = "✕ მანქანამ უარყო (არ არის დამატებული)"
+                    TeslaCrimson
+                }
+                isVehicleConfirmed && bleKeyStatus.hasLocalKeyPair -> {
+                    pairedStatusLabel = "● დამახსოვრებულია (დაწყვილებული)"
+                    EmeraldNominal
+                }
+                else -> {
+                    pairedStatusLabel = "არ არის დაწყვილებული"
+                    TextSecondary
+                }
+            }
+            val lastHandshakeText = bleKeyStatus.lastHandshakeEpochMs?.takeIf { it > 0L }?.let { ts ->
+                runCatching {
+                    SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()).format(Date(ts))
+                }.getOrNull()
+            } ?: "ჯერ არ ყოფილა"
+
             Surface(
                 color = SurfaceCard,
                 shape = RoundedCornerShape(14.dp),
@@ -323,41 +516,118 @@ fun ConnectionScreen(
                             )
                         }
                     }
+
+                    // Current BLE Key Status details (Fingerprint + Paired State + Last Handshake)
+                    Surface(
+                        color = SurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "EC გასაღები",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = when {
+                                        bleKeyStatus.keyUnusable -> "დაზიანებულია (საჭიროა Reset)"
+                                        !bleKeyStatus.publicKeyFingerprint.isNullOrBlank() -> bleKeyStatus.publicKeyFingerprint
+                                        else -> "არ არის შექმნილი"
+                                    },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = when {
+                                        bleKeyStatus.keyUnusable -> TeslaCrimson
+                                        bleKeyStatus.hasLocalKeyPair -> S3xyCyan
+                                        else -> TextSecondary
+                                    }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "სტატუსი",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = pairedStatusLabel,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pairedStatusColor
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "ბოლო Handshake",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = lastHandshakeText,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = TextPrimary
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = onReconnectBle,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.65f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f).height(44.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.ble_reconnect_button),
-                                color = EmeraldNominal,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        if (!rememberedBleAddress.isNullOrBlank() || VinUtils.isValidVin(vin)) {
+                            OutlinedButton(
+                                onClick = onReconnectBle,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, EmeraldNominal.copy(alpha = 0.65f)),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(0.9f).height(44.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ble_reconnect_button),
+                                    color = EmeraldNominal,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         OutlinedButton(
                             onClick = {
-                                selectedDeviceAddress = null
-                                onForgetBle()
+                                regenerateKeypairChecked = bleKeyStatus.keyUnusable
+                                showResetKeyDialog = true
                             },
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f).height(44.dp)
+                            border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1.1f).height(44.dp)
                         ) {
                             Text(
-                                text = stringResource(R.string.ble_forget_reset_button),
+                                text = "ძველი გასაღების წაშლა (Reset)",
                                 color = TeslaCrimson,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -383,9 +653,19 @@ fun ConnectionScreen(
             }
         }
 
-        if (enrollmentState == EnrollmentState.REQUEST_SENT_TAP_KEYCARD ||
-            (connectionState == BleConnectionState.CONNECTED && (!isVehicleConfirmed || !sessionReady))
-        ) {
+        // Only prompt "Add Key with NFC Card" when pairing is actively awaiting card tap OR
+        // when the car genuinely reported an unauthorized/unpaired key over VCSEC (never after handshake confirmation!)
+        val showKeyEnrollmentPrompt = !sessionReady &&
+            enrollmentState != EnrollmentState.ENROLLED &&
+            (
+                enrollmentState == EnrollmentState.REQUEST_SENT_TAP_KEYCARD ||
+                    (
+                        connectionState == BleConnectionState.CONNECTED &&
+                            !isVerifyingKey &&
+                            (bleKeyStatus.pairedState == BleKeyPairedState.UNAUTHORIZED || !bleKeyStatus.hasLocalKeyPair)
+                        )
+                )
+        if (showKeyEnrollmentPrompt) {
             KeyEnrollmentCard(
                 connectionState = connectionState,
                 enrollmentState = enrollmentState,
@@ -510,6 +790,8 @@ fun ConnectionScreen(
         // 1. Official Tesla Fleet API (Online OAuth + Virtual Key + Multi-Car)
         TeslaTokenVaultCard(
             vin = vin,
+            authRefreshKey = tokenVaultAuthRefreshKey,
+            onSignInWithGoogle = onSignInWithGoogle,
             onSelectFleetVehicle = onSelectFleetVehicle
         )
 
@@ -999,7 +1281,9 @@ fun ConnectionScreen(
                             Button(
                                 onClick = {
                                     selectedDeviceAddress = car.address
-                                    if (isVinMatch || isSelected) {
+                                    if (isVinMatch || isVehicleConfirmed) {
+                                        onConnectCar(car)
+                                    } else if (isSelected) {
                                         onConfirmAndPairCar(car)
                                     } else {
                                         onConnectCar(car)
@@ -1020,13 +1304,13 @@ fun ConnectionScreen(
                                     )
                                 }
                                 Text(
-                                    text = stringResource(
-                                        when {
-                                            isBusyAction && highlighted -> R.string.ble_connecting_progress
-                                            highlighted -> R.string.confirm_and_request_key
-                                            else -> R.string.connect_device
-                                        }
-                                    ),
+                                    text = when {
+                                        isBusyAction && isVinMatch -> "ნაპოვნია 100% დამთხვევით — უკავშირდება..."
+                                        isBusyAction && highlighted -> stringResource(R.string.ble_connecting_progress)
+                                        isVinMatch -> stringResource(R.string.connect_device)
+                                        highlighted && !isVehicleConfirmed -> stringResource(R.string.confirm_and_request_key)
+                                        else -> stringResource(R.string.connect_device)
+                                    },
                                     color = if (highlighted) ObsidianBackground else TextPrimary,
                                     fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
@@ -1060,8 +1344,8 @@ fun ConnectionScreen(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            selectedDeviceAddress = null
-                                            onForgetBle()
+                                            regenerateKeypairChecked = bleKeyStatus.keyUnusable
+                                            showResetKeyDialog = true
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, TeslaCrimson.copy(alpha = 0.65f)),
@@ -1069,7 +1353,7 @@ fun ConnectionScreen(
                                         modifier = Modifier.weight(1f).height(40.dp)
                                     ) {
                                         Text(
-                                            text = stringResource(R.string.ble_forget_reset_button),
+                                            text = "ძველი გასაღების წაშლა (Reset)",
                                             color = TeslaCrimson,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 11.5.sp,

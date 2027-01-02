@@ -1014,13 +1014,21 @@ private fun LiveVehicleMapCard(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                     setBackgroundColor(AndroidColor.parseColor("#0B0E14"))
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
+                    settings.loadsImagesAutomatically = true
+                    settings.blockNetworkImage = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
                     settings.loadWithOverviewMode = true
                     settings.useWideViewPort = true
+                    settings.userAgentString = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 S3XYDrive/1.0"
                     setOnTouchListener { view, event ->
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
@@ -1032,6 +1040,7 @@ private fun LiveVehicleMapCard(
                         }
                         false
                     }
+                    webChromeClient = android.webkit.WebChromeClient()
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
@@ -1047,7 +1056,7 @@ private fun LiveVehicleMapCard(
                         }
                     }
                     loadDataWithBaseURL(
-                        "https://local.map/",
+                        "https://teslamedia.onrender.com/",
                         buildDarkLeafletMapHtml(location),
                         "text/html",
                         "UTF-8",
@@ -1085,68 +1094,166 @@ private fun buildDarkLeafletMapHtml(initial: VehicleLocationRecord): String {
 <!DOCTYPE html>
 <html>
 <head>
+<meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
 <style>
-  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#0b0e14;overflow:hidden;font-family:sans-serif;}
-  .leaflet-control-attribution{background:rgba(11,14,20,0.65)!important;color:#6b7280!important;font-size:9px!important;}
-  .leaflet-control-attribution a{color:#9ca3af!important;}
-  .car-pin-wrap{position:relative;width:36px;height:36px;}
+  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#0b0e14;overflow:hidden;font-family:sans-serif;touch-action:none;user-select:none;}
+  #map{position:relative;background:radial-gradient(circle at 50% 50%,#141c2c 0%,#0b0e14 80%);}
+  #tiles,#overlay{position:absolute;inset:0;overflow:hidden;pointer-events:none;}
+  .tile{position:absolute;width:256px;height:256px;opacity:0;transition:opacity .18s ease-out;will-change:transform;}
+  .tile.loaded{opacity:1;}
+  .tile.osm-dark{filter:invert(92%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(75%);}
+  .car-pin{position:absolute;width:40px;height:40px;margin-left:-20px;margin-top:-20px;z-index:20;}
   .car-pulse{position:absolute;inset:2px;border-radius:50%;background:rgba(0,229,255,0.28);animation:pulse 2s ease-out infinite;}
-  .car-core{position:absolute;left:9px;top:9px;width:18px;height:18px;border-radius:50%;background:#e31937;border:2.5px solid #ffffff;box-shadow:0 0 12px rgba(227,25,55,0.85);}
-  .car-heading{position:absolute;left:13px;top:-2px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:9px solid #00e5ff;transform-origin:5px 20px;}
-  .charger-dot{width:10px;height:10px;border-radius:50%;background:#10b981;border:2px solid #0b0e14;box-shadow:0 0 8px rgba(16,185,129,0.75);}
-  .fallback-grid{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#9ca3af;font-size:12px;background:radial-gradient(circle at center,#162032 0%,#0b0e14 75%);}
+  .car-core{position:absolute;left:11px;top:11px;width:18px;height:18px;border-radius:50%;background:#e31937;border:2.5px solid #ffffff;box-shadow:0 0 14px rgba(227,25,55,0.9);}
+  .car-heading{position:absolute;left:15px;top:-2px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:9px solid #00e5ff;transform-origin:5px 22px;}
+  .acc-ring{position:absolute;border-radius:50%;border:1px solid rgba(0,229,255,0.55);background:rgba(0,229,255,0.12);transform:translate(-50%,-50%);z-index:10;}
+  .hub-dot{position:absolute;width:10px;height:10px;margin-left:-5px;margin-top:-5px;border-radius:50%;background:#10b981;border:2px solid #0b0e14;box-shadow:0 0 8px rgba(16,185,129,0.85);z-index:15;}
+  .zoom-ctrls{position:absolute;right:10px;bottom:10px;z-index:30;display:flex;flex-direction:column;gap:6px;}
+  .zbtn{width:30px;height:30px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:rgba(15,20,30,0.86);color:#f4f4f5;font-size:17px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;}
+  .attr{position:absolute;left:8px;bottom:6px;z-index:30;font-size:9px;color:#9ca3af;background:rgba(11,14,20,0.68);padding:2px 6px;border-radius:6px;}
   @keyframes pulse{0%{transform:scale(0.8);opacity:0.9;}100%{transform:scale(2.1);opacity:0;}}
 </style>
 </head>
 <body>
-<div id="map"><div class="fallback-grid" id="fb">GPS: $lat, $lng</div></div>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<div id="map">
+  <div id="tiles"></div>
+  <div id="overlay"></div>
+  <div class="zoom-ctrls">
+    <button class="zbtn" id="zIn" type="button">+</button>
+    <button class="zbtn" id="zOut" type="button">−</button>
+  </div>
+  <div class="attr" id="attr">© Carto / OSM</div>
+</div>
 <script>
 (function(){
-  var initLat = $lat, initLng = $lng, initHeading = $heading, initAcc = $accuracy;
-  if (typeof L === 'undefined') return;
-  var fb = document.getElementById('fb'); if (fb) fb.remove();
-  var map = L.map('map', { zoomControl: false, attributionControl: true }).setView([initLat, initLng], 15);
-  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-    maxZoom: 19,
-    maxNativeZoom: 16,
-    attribution: '&copy; Esri'
-  }).addTo(map);
+  var providers = [
+    { name: '© Carto Dark', cls: '', url: function(z,x,y){ return 'https://a.basemaps.cartocdn.com/dark_all/' + z + '/' + x + '/' + y + '.png'; } },
+    { name: '© OpenStreetMap', cls: 'osm-dark', url: function(z,x,y){ return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png'; } },
+    { name: '© Esri', cls: '', url: function(z,x,y){ return 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/' + z + '/' + y + '/' + x; } }
+  ];
+  var state = { lat: $lat, lng: $lng, carLat: $lat, carLng: $lng, hdg: $heading, acc: $accuracy, zoom: 15 };
   var hubs = [$chargerPointsJs];
-  var hubIcon = L.divIcon({ className: '', html: '<div class="charger-dot"></div>', iconSize: [10,10], iconAnchor: [5,5] });
-  hubs.forEach(function(pt){ L.marker(pt, { icon: hubIcon, interactive: false }).addTo(map); });
+  var mapEl = document.getElementById('map');
+  var tilesEl = document.getElementById('tiles');
+  var overlayEl = document.getElementById('overlay');
+  var attrEl = document.getElementById('attr');
 
-  function makeCarIcon(hdg){
-    var arrow = hdg > 0 ? '<div class="car-heading" style="transform:rotate(' + hdg + 'deg)"></div>' : '';
-    return L.divIcon({
-      className: '',
-      html: '<div class="car-pin-wrap"><div class="car-pulse"></div>' + arrow + '<div class="car-core"></div></div>',
-      iconSize: [36,36],
-      iconAnchor: [18,18]
-    });
+  function latLngToWorld(lat, lng, z){
+    var scale = 256 * Math.pow(2, z);
+    var x = ((lng + 180) / 360) * scale;
+    var sinLat = Math.sin(lat * Math.PI / 180);
+    sinLat = Math.max(-0.9999, Math.min(0.9999, sinLat));
+    var y = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * scale;
+    return { x: x, y: y };
   }
-  var accCircle = L.circle([initLat, initLng], {
-    radius: Math.max(initAcc, 12),
-    color: '#00e5ff',
-    weight: 1,
-    fillColor: '#00e5ff',
-    fillOpacity: 0.12
-  }).addTo(map);
-  var carMarker = L.marker([initLat, initLng], { icon: makeCarIcon(initHeading), zIndexOffset: 1000 }).addTo(map);
-  var lastLat = initLat, lastLng = initLng;
+  function worldToLatLng(x, y, z){
+    var scale = 256 * Math.pow(2, z);
+    var lng = (x / scale) * 360 - 180;
+    var n = Math.PI - (2 * Math.PI * y) / scale;
+    var lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    return { lat: lat, lng: lng };
+  }
+
+  function loadTile(img, z, tx, ty, pIdx){
+    if (pIdx >= providers.length) return;
+    var p = providers[pIdx];
+    img.className = 'tile' + (p.cls ? (' ' + p.cls) : '');
+    img.onload = function(){ img.classList.add('loaded'); attrEl.textContent = p.name; };
+    img.onerror = function(){ loadTile(img, z, tx, ty, pIdx + 1); };
+    img.src = p.url(z, tx, ty);
+  }
+
+  function render(){
+    var w = mapEl.clientWidth || window.innerWidth || 360;
+    var h = mapEl.clientHeight || window.innerHeight || 226;
+    var z = state.zoom;
+    var center = latLngToWorld(state.lat, state.lng, z);
+    var originX = center.x - w / 2;
+    var originY = center.y - h / 2;
+    var maxTile = Math.pow(2, z);
+
+    var minTx = Math.floor(originX / 256) - 1;
+    var maxTx = Math.floor((originX + w) / 256) + 1;
+    var minTy = Math.floor(originY / 256) - 1;
+    var maxTy = Math.floor((originY + h) / 256) + 1;
+
+    tilesEl.innerHTML = '';
+    for (var ty = minTy; ty <= maxTy; ty++) {
+      if (ty < 0 || ty >= maxTile) continue;
+      for (var tx = minTx; tx <= maxTx; tx++) {
+        var wrapX = ((tx % maxTile) + maxTile) % maxTile;
+        var img = document.createElement('img');
+        img.style.left = Math.round(tx * 256 - originX) + 'px';
+        img.style.top = Math.round(ty * 256 - originY) + 'px';
+        img.referrerPolicy = 'no-referrer';
+        tilesEl.appendChild(img);
+        loadTile(img, z, wrapX, ty, 0);
+      }
+    }
+
+    overlayEl.innerHTML = '';
+    hubs.forEach(function(pt){
+      var wp = latLngToWorld(pt[0], pt[1], z);
+      var sx = wp.x - originX, sy = wp.y - originY;
+      if (sx < -20 || sy < -20 || sx > w + 20 || sy > h + 20) return;
+      var dot = document.createElement('div');
+      dot.className = 'hub-dot';
+      dot.style.left = Math.round(sx) + 'px';
+      dot.style.top = Math.round(sy) + 'px';
+      overlayEl.appendChild(dot);
+    });
+
+    var carWp = latLngToWorld(state.carLat, state.carLng, z);
+    var cx = carWp.x - originX, cy = carWp.y - originY;
+
+    var mpp = 156543.03392 * Math.cos(state.carLat * Math.PI / 180) / Math.pow(2, z);
+    var accPx = Math.max(24, Math.min(110, (Math.max(state.acc || 12, 12) / mpp) * 2));
+    var ring = document.createElement('div');
+    ring.className = 'acc-ring';
+    ring.style.left = Math.round(cx) + 'px';
+    ring.style.top = Math.round(cy) + 'px';
+    ring.style.width = Math.round(accPx) + 'px';
+    ring.style.height = Math.round(accPx) + 'px';
+    overlayEl.appendChild(ring);
+
+    var pin = document.createElement('div');
+    pin.className = 'car-pin';
+    pin.style.left = Math.round(cx) + 'px';
+    pin.style.top = Math.round(cy) + 'px';
+    var arrow = state.hdg > 0 ? '<div class="car-heading" style="transform:rotate(' + state.hdg + 'deg)"></div>' : '';
+    pin.innerHTML = '<div class="car-pulse"></div>' + arrow + '<div class="car-core"></div>';
+    overlayEl.appendChild(pin);
+  }
+
+  var drag = null;
+  mapEl.addEventListener('pointerdown', function(e){
+    if (e.target && e.target.classList && e.target.classList.contains('zbtn')) return;
+    drag = { x: e.clientX, y: e.clientY, c: latLngToWorld(state.lat, state.lng, state.zoom) };
+  });
+  mapEl.addEventListener('pointermove', function(e){
+    if (!drag) return;
+    var ll = worldToLatLng(drag.c.x - (e.clientX - drag.x), drag.c.y - (e.clientY - drag.y), state.zoom);
+    state.lat = Math.max(-85, Math.min(85, ll.lat));
+    state.lng = ll.lng;
+    render();
+  });
+  function endDrag(){ drag = null; }
+  mapEl.addEventListener('pointerup', endDrag);
+  mapEl.addEventListener('pointercancel', endDrag);
+
+  document.getElementById('zIn').onclick = function(){ state.zoom = Math.min(18, state.zoom + 1); render(); };
+  document.getElementById('zOut').onclick = function(){ state.zoom = Math.max(10, state.zoom - 1); render(); };
+  window.addEventListener('resize', render);
 
   window.updateCarMarker = function(lat, lng, hdg, acc){
-    carMarker.setLatLng([lat, lng]);
-    carMarker.setIcon(makeCarIcon(hdg || 0));
-    accCircle.setLatLng([lat, lng]);
-    accCircle.setRadius(Math.max(acc || 12, 12));
-    if (Math.abs(lat - lastLat) > 0.00005 || Math.abs(lng - lastLng) > 0.00005) {
-      map.panTo([lat, lng], { animate: true, duration: 0.5 });
-      lastLat = lat; lastLng = lng;
-    }
+    var moved = Math.abs(lat - state.carLat) > 0.00005 || Math.abs(lng - state.carLng) > 0.00005;
+    state.carLat = lat; state.carLng = lng; state.hdg = hdg || 0; state.acc = acc || 12;
+    if (moved) { state.lat = lat; state.lng = lng; }
+    render();
   };
+
+  setTimeout(render, 30);
 })();
 </script>
 </body>
