@@ -100,22 +100,73 @@ jobs:
         run: |
           V_NAME="v1.0.${{ github.run_number }}"
           LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
-          {
-            echo "## S3XY Drive $V_NAME"
-            echo ""
-            echo "### 🔄 ცვლილებები"
-            if [ -n "$LAST_TAG" ]; then
-              LOGS=$(git log "${LAST_TAG}..HEAD" --no-merges --pretty=format:"- %s" -n 8)
-            else
-              LOGS=$(git log -n 3 --no-merges --pretty=format:"- %s")
-            fi
-            if [ -n "$LOGS" ]; then
-              printf '%s\n' "$LOGS"
-            else
-              COMMIT_MSG=$(git log -1 --pretty=%s)
-              echo "- ${COMMIT_MSG:-ტექნიკური გაუმჯობესებები და შეცდომების გასწორება}"
-            fi
-          } > release_notes.md
+          if [ -n "$LAST_TAG" ]; then
+            RAW_LOGS=$(git log "${LAST_TAG}..HEAD" --no-merges --pretty=format:"%s" -n 10)
+          else
+            RAW_LOGS=$(git log -n 5 --no-merges --pretty=format:"%s")
+          fi
+          export V_NAME RAW_LOGS
+          python3 - <<'PY' > release_notes.md
+          import os, re
+
+          raw_logs = os.environ.get("RAW_LOGS", "")
+          georgian_re = re.compile(r"[\u10A0-\u10FF]")
+          conv_re = re.compile(r"^(?:feat|fix|chore|refactor|docs|style|perf|test|build|ci|revert)(?:\([^)]*\))?!?:\s*", re.IGNORECASE)
+
+          rules = [
+              (("ota", "updater", "update", "release notes", "changelog"), "ავტოგანახლების სისტემის, ფონური გადმოწერისა და ქართული აღწერების გაუმჯობესება"),
+              (("taxi", "bolt", "yandex", "waze", "silentshare", "silent share"), "ტაქსისტების რეჟიმი და ფონური ნავიგაცია Bolt / Yandex-იდან"),
+              (("tscanner", "diagnostic", "tts"), "TScanner AI დიაგნოსტიკის და ხმოვანი წაკითხვის გაუმჯობესება"),
+              (("webrtc",), "პირდაპირი WebRTC ლაივ ტელემეტრია მანქანასთან"),
+              (("ble", "pairing", "key", "nfc"), "Bluetooth გასაღების კავშირისა და სტაბილურობის გაუმჯობესება"),
+              (("obd", "0x132", "can"), "OBD2 / CAN-Bus სკანერის და ბატარეის მონიტორინგის განახლება"),
+              (("climate", "schedule"), "ჭკვიანი კლიმატისა და გრაფიკის განახლება"),
+              (("garage", "settings", "ux", "ui", "icon", "modal"), "ინტერფეისის, ავტოფარეხისა და მენიუს გაუმჯობესება"),
+              (("telemetry", "fleet", "battery", "charging"), "ტელემეტრიისა და დატენვის სინქრონიზაციის გაუმჯობესება"),
+          ]
+
+          bullets = []
+          def add_bullet(text):
+              t = text.strip()
+              if t and t not in bullets:
+                  bullets.append(t)
+
+          for raw_line in raw_logs.splitlines():
+              line = raw_line.strip()
+              if not line:
+                  continue
+              line = re.sub(r"^#{1,6}\s*", "", line)
+              line = line.replace("**", "").replace("__", "").replace("`", "").strip()
+              line = re.sub(r"^[-*•·]+\s*", "", line).strip()
+              if not line:
+                  continue
+
+              has_ka = bool(georgian_re.search(line))
+              is_conv = bool(conv_re.match(line))
+
+              if has_ka and not is_conv:
+                  add_bullet(line)
+              else:
+                  lower = line.lower()
+                  matched = False
+                  for keywords, ka_text in rules:
+                      if any(k in lower for k in keywords):
+                          add_bullet(ka_text)
+                          matched = True
+                  if not matched and has_ka:
+                      cleaned = conv_re.sub("", line).strip()
+                      if cleaned:
+                          add_bullet(cleaned)
+
+          if not bullets:
+              bullets = [
+                  "სტაბილურობისა და წარმადობის გაუმჯობესება",
+                  "შეცდომების გასწორება და სისტემური ოპტიმიზაცია",
+              ]
+
+          for item in bullets[:6]:
+              print(f"• {item}")
+          PY
           cat release_notes.md
 
       - name: Publish New APK Release

@@ -223,7 +223,6 @@ fun DiagnosticsScreen(
     var resolveDialogRecord by remember { mutableStateOf<DiagnosticHistoryRecord?>(null) }
     var resolveNoteInput by remember { mutableStateOf("") }
 
-    var followUpInput by rememberSaveable { mutableStateOf("") }
     var isAskingFollowUp by remember { mutableStateOf(false) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
 
@@ -442,6 +441,44 @@ fun DiagnosticsScreen(
                 aiError = e.message ?: "AI ანალიზი ვერ შესრულდა"
             } finally {
                 isAnalyzing = false
+            }
+        }
+    }
+
+    fun sendFollowUpQuestion(rec: DiagnosticHistoryRecord, question: String) {
+        val q = question.trim()
+        if (q.isEmpty() || isAskingFollowUp || isAnalyzing) return
+        if (geminiApiKey.isBlank()) {
+            showAiVoiceSettings = true
+            Toast.makeText(context, "ჯერ შეიყვანეთ Gemini API გასაღები პარამეტრებში", Toast.LENGTH_LONG).show()
+            return
+        }
+        scope.launch {
+            isAskingFollowUp = true
+            try {
+                val histSummary = DiagnosticsHistoryRepository.buildCompactHistoryForAi(historyList)
+                val ans = geminiClient.askSecondOpinion(
+                    apiKey = geminiApiKey,
+                    vehicle = vehicleCtx,
+                    record = rec,
+                    compactHistorySummary = histSummary,
+                    userQuestion = q
+                )
+                val entry = FollowUpEntry(
+                    id = UUID.randomUUID().toString().take(8),
+                    question = q,
+                    answer = ans,
+                    timestamp = System.currentTimeMillis()
+                )
+                inputText = ""
+                activeRecord = rec.copy(followUps = rec.followUps + entry)
+                if (historyRepo != null) {
+                    historyList = historyRepo.appendFollowUp(rec.vin, rec.id, entry)
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, e.message ?: "პასუხის მიღება ვერ მოხერხდა", Toast.LENGTH_SHORT).show()
+            } finally {
+                isAskingFollowUp = false
             }
         }
     }
@@ -1493,118 +1530,47 @@ fun DiagnosticsScreen(
                     }
                 }
 
-                // 5. FOLLOW-UP CHAT (მეორე აზრი)
-                activeRecord?.let { rec ->
-                    Surface(
-                        color = SurfaceCard,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        modifier = Modifier.fillMaxWidth()
+                // 5. FOLLOW-UP AI CONVERSATION REPLIES (rendered cleanly above the single bottom bar)
+                activeRecord?.takeIf { it.followUps.isNotEmpty() }?.let { rec ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text("მეორე აზრი (AI კონსულტაცია)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
-
-                            rec.followUps.forEach { fu ->
-                                Surface(
-                                    color = SurfaceElevated,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Text(
-                                            text = "კითხვა: ${fu.question}",
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 12.sp,
-                                            color = S3xyCyan
-                                        )
-                                        Text(
-                                            text = DiagnosticTextCleaner.cleanForDisplay(fu.answer),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextPrimary,
-                                            lineHeight = 18.sp
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.End
-                                        ) {
-                                            CardVoiceCopyActions(
-                                                itemId = "fu_${fu.id}",
-                                                textToShare = fu.answer,
-                                                speakingItemId = speakingItemId,
-                                                isTtsLoading = isTtsLoading,
-                                                onCopy = ::copyText,
-                                                onSpeak = ::speakText
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        rec.followUps.forEach { fu ->
+                            Surface(
+                                color = SurfaceCard,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                OutlinedTextField(
-                                    value = followUpInput,
-                                    onValueChange = { followUpInput = it },
-                                    placeholder = { Text("დასვით დამატებითი კითხვა...", fontSize = 12.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Button(
-                                    onClick = {
-                                        val q = followUpInput.trim()
-                                        if (q.isEmpty() || isAskingFollowUp) return@Button
-                                        if (geminiApiKey.isBlank()) {
-                                            showAiVoiceSettings = true
-                                            return@Button
-                                        }
-                                        scope.launch {
-                                            isAskingFollowUp = true
-                                            try {
-                                                val histSummary = DiagnosticsHistoryRepository.buildCompactHistoryForAi(historyList)
-                                                val ans = geminiClient.askSecondOpinion(
-                                                    apiKey = geminiApiKey,
-                                                    vehicle = vehicleCtx,
-                                                    record = rec,
-                                                    compactHistorySummary = histSummary,
-                                                    userQuestion = q
-                                                )
-                                                val entry = FollowUpEntry(
-                                                    id = UUID.randomUUID().toString().take(8),
-                                                    question = q,
-                                                    answer = ans,
-                                                    timestamp = System.currentTimeMillis()
-                                                )
-                                                followUpInput = ""
-                                                activeRecord = rec.copy(followUps = rec.followUps + entry)
-                                                if (historyRepo != null) {
-                                                    historyList = historyRepo.appendFollowUp(rec.vin, rec.id, entry)
-                                                }
-                                            } catch (e: Exception) {
-                                                Toast.makeText(context, e.message ?: "პასუხის მიღება ვერ მოხერხდა", Toast.LENGTH_SHORT).show()
-                                            } finally {
-                                                isAskingFollowUp = false
-                                            }
-                                        }
-                                    },
-                                    enabled = followUpInput.isNotBlank() && !isAskingFollowUp,
-                                    colors = ButtonDefaults.buttonColors(containerColor = S3xyCyan),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                    modifier = Modifier.height(50.dp)
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (isAskingFollowUp) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ObsidianBackground)
-                                    } else {
-                                        Icon(Icons.Rounded.Send, contentDescription = "გაგზავნა", tint = ObsidianBackground, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "კითხვა: ${fu.question}",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = S3xyCyan
+                                    )
+                                    Text(
+                                        text = DiagnosticTextCleaner.cleanForDisplay(fu.answer),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextPrimary,
+                                        lineHeight = 18.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        CardVoiceCopyActions(
+                                            itemId = "fu_${fu.id}",
+                                            textToShare = fu.answer,
+                                            speakingItemId = speakingItemId,
+                                            isTtsLoading = isTtsLoading,
+                                            onCopy = ::copyText,
+                                            onSpeak = ::speakText
+                                        )
                                     }
                                 }
                             }
@@ -1616,9 +1582,16 @@ fun DiagnosticsScreen(
         Spacer(modifier = Modifier.height(12.dp))
     }
 
-    // Fixed Gemini/ChatGPT-style Bottom Composer Bar (Scanner Tab)
+    // Single Fixed Gemini/ChatGPT-style Bottom Composer Bar (Scanner Tab — handles scans AND follow-up AI questions)
     if (activeTab == 0) {
         val canSend = inputText.isNotBlank() || attachedPhotos.isNotEmpty()
+        val isBusy = isAnalyzing || isAskingFollowUp
+        val currentRec = activeRecord
+        val shouldRouteAsFollowUp = currentRec != null &&
+            attachedPhotos.isEmpty() &&
+            offlineBundle.matchedCodes.isEmpty() &&
+            inputText.isNotBlank()
+
         Surface(
             color = ObsidianBackground,
             tonalElevation = 2.dp,
@@ -1763,7 +1736,11 @@ fun DiagnosticsScreen(
                         ) {
                             if (inputText.isEmpty()) {
                                 Text(
-                                    text = "ჩაწერეთ კოდი ან სიმპტომი...",
+                                    text = if (currentRec != null) {
+                                        "დასვით კითხვა ან ჩაწერეთ კოდი..."
+                                    } else {
+                                        "ჩაწერეთ კოდი ან სიმპტომი..."
+                                    },
                                     color = TextSecondary,
                                     fontSize = 14.sp,
                                     maxLines = 1,
@@ -1812,27 +1789,33 @@ fun DiagnosticsScreen(
                         }
 
                         // Right: Send / Analyze button when text or images are attached
-                        if (canSend || isAnalyzing) {
+                        if (canSend || isBusy) {
                             Surface(
-                                color = TeslaCrimson,
+                                color = if (shouldRouteAsFollowUp) S3xyCyan else TeslaCrimson,
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .clickable(enabled = !isAnalyzing) { runGeminiAnalysis() }
+                                    .clickable(enabled = !isBusy) {
+                                        if (shouldRouteAsFollowUp && currentRec != null) {
+                                            sendFollowUpQuestion(currentRec, inputText)
+                                        } else {
+                                            runGeminiAnalysis()
+                                        }
+                                    }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    if (isAnalyzing) {
+                                    if (isBusy) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = TextPrimary
+                                            color = if (shouldRouteAsFollowUp) ObsidianBackground else TextPrimary
                                         )
                                     } else {
                                         Icon(
                                             imageVector = Icons.Rounded.Send,
-                                            contentDescription = "AI ანალიზი",
-                                            tint = TextPrimary,
+                                            contentDescription = if (shouldRouteAsFollowUp) "კითხვის გაგზავნა" else "AI ანალიზი",
+                                            tint = if (shouldRouteAsFollowUp) ObsidianBackground else TextPrimary,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }

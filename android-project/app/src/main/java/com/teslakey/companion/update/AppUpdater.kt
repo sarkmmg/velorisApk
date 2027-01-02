@@ -74,6 +74,7 @@ enum class ManualUpdateCheckStatus {
 data class AppUpdateUiState(
     val availableUpdate: UpdateInfo? = null,
     val showDialog: Boolean = false,
+    val isMinimized: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Int = 0,
     val downloadedApkFile: File? = null,
@@ -91,33 +92,98 @@ data class AppUpdateUiState(
  * - Rate-limit-free fallback: if `api.github.com` returns 403/429 or any error, checks
  *   `https://github.com/sarkmmg/velorisApk/releases/latest` with `instanceFollowRedirects = false`
  *   and parses the `Location` header (`/releases/tag/v1.0.21`).
- * - Downloads `S3XY-Drive.apk` into `cacheDir/updates/S3XY-Drive.apk` with 0..100% progress.
- * - Verifies `canRequestPackageInstalls()` before launching the Android package installer
- *   via `FileProvider`.
+ * - Persists downloaded `S3XY-Drive.apk` in `filesDir/updates/S3XY-Drive.apk` + SharedPreferences
+ *   until the app is actually running on the installed version.
+ * - Cleans Markdown and formats release notes into clean Georgian bullets.
  */
 class AppUpdater(
     private val appContext: Context,
     private val httpClient: OkHttpClient = defaultHttpClient()
 ) {
+    private val updaterPrefs by lazy {
+        appContext.getSharedPreferences(UPDATER_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    fun shouldRunAutoCheck(
+        nowMs: Long = System.currentTimeMillis(),
+        throttleMs: Long = AUTO_CHECK_THROTTLE_MS
+    ): Boolean {
+        val lastMs = updaterPrefs.getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
+        return lastMs <= 0L || (nowMs - lastMs) >= throttleMs
+    }
+
+    fun markAutoCheckCompleted(nowMs: Long = System.currentTimeMillis()) {
+        updaterPrefs.edit().putLong(KEY_LAST_AUTO_CHECK_MS, nowMs).apply()
+    }
+
+    fun saveDownloadedApkMeta(versionCode: Int, versionName: String, apkFile: File) {
+        updaterPrefs.edit()
+            .putInt(KEY_CACHED_APK_VERSION_CODE, versionCode)
+            .putString(KEY_CACHED_APK_VERSION_NAME, versionName)
+            .putString(KEY_CACHED_APK_PATH, apkFile.absolutePath)
+            .apply()
+    }
+
+    fun clearCachedApkMeta(deleteFile: Boolean = false) {
+        val savedPath = updaterPrefs.getString(KEY_CACHED_APK_PATH, null)
+        updaterPrefs.edit()
+            .remove(KEY_CACHED_APK_VERSION_CODE)
+            .remove(KEY_CACHED_APK_VERSION_NAME)
+            .remove(KEY_CACHED_APK_PATH)
+            .apply()
+        if (deleteFile && !savedPath.isNullOrBlank()) {
+            runCatching { File(savedPath).delete() }
+        }
+    }
+
+    /**
+     * Returns the persisted local APK if it already matches [targetVersionCode] and is intact.
+     * Prevents re-downloading when the user taps "Later" or closes/reopens the app before installing.
+     */
+    fun getCachedApkForVersion(targetVersionCode: Int): File? {
+        if (targetVersionCode <= 0) return null
+        val savedCode = updaterPrefs.getInt(KEY_CACHED_APK_VERSION_CODE, -1)
+        val savedPath = updaterPrefs.getString(KEY_CACHED_APK_PATH, null)?.trim().orEmpty()
+        if (savedCode != targetVersionCode || savedPath.isEmpty()) return null
+        val file = File(savedPath)
+        if (!file.exists() || file.length() < 1024L || !hasValidZipMagic(file)) {
+            return null
+        }
+        return file
+    }
+
+    /**
+     * Cleans up the cached APK ONLY once the running app has reached or surpassed the cached version.
+     */
+    fun cleanupInstalledApkIfNeeded(currentVersionCode: Int = BuildConfig.VERSION_CODE) {
+        val savedCode = updaterPrefs.getInt(KEY_CACHED_APK_VERSION_CODE, -1)
+        if (savedCode > 0 && currentVersionCode >= savedCode) {
+            clearCachedApkMeta(deleteFile = true)
+            // Also sweep any leftover legacy cacheDir/updates/S3XY-Drive.apk
+            runCatching { File(File(appContext.cacheDir, UPDATES_DIR_NAME), TARGET_APK_NAME).delete() }
+        }
+    }
 
     suspend fun checkForUpdate(
-        currentVersionCode: Int = BuildConfig.VERSION_CODE
+        currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        currentVersionName: String = BuildConfig.VERSION_NAME
     ): UpdateInfo? {
-        return when (val result = checkForUpdateDetailed(currentVersionCode)) {
+        return when (val result = checkForUpdateDetailed(currentVersionCode, currentVersionName)) {
             is UpdateCheckResult.UpdateAvailable -> result.info
             else -> null
         }
     }
 
     suspend fun checkForUpdateDetailed(
-        currentVersionCode: Int = BuildConfig.VERSION_CODE
+        currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        currentVersionName: String = BuildConfig.VERSION_NAME
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
-        val primaryResult = checkViaGithubApi(currentVersionCode)
+        val primaryResult = checkViaGithubApi(currentVersionCode, currentVersionName)
         if (primaryResult !is UpdateCheckResult.Error) {
             return@withContext primaryResult
         }
 
-        val fallbackResult = checkViaHtmlRedirectFallback(currentVersionCode)
+        val fallbackResult = checkViaHtmlRedirectFallback(currentVersionCode, currentVersionName)
         if (fallbackResult !is UpdateCheckResult.Error) {
             return@withContext fallbackResult
         }
@@ -127,7 +193,10 @@ class AppUpdater(
         UpdateCheckResult.Error(reason)
     }
 
-    private fun checkViaGithubApi(currentVersionCode: Int): UpdateCheckResult {
+    private fun checkViaGithubApi(
+        currentVersionCode: Int,
+        currentVersionName: String
+    ): UpdateCheckResult {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
@@ -150,7 +219,7 @@ class AppUpdater(
             if (bodyText.isBlank()) {
                 return UpdateCheckResult.Error("empty response")
             }
-            parseLatestReleaseJson(bodyText, currentVersionCode)
+            parseLatestReleaseJson(bodyText, currentVersionCode, currentVersionName)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -165,7 +234,10 @@ class AppUpdater(
      * `instanceFollowRedirects = false` and reads the `Location` header
      * (e.g. `https://github.com/sarkmmg/velorisApk/releases/tag/v1.0.21`).
      */
-    private fun checkViaHtmlRedirectFallback(currentVersionCode: Int): UpdateCheckResult {
+    private fun checkViaHtmlRedirectFallback(
+        currentVersionCode: Int,
+        currentVersionName: String
+    ): UpdateCheckResult {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(HTML_LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
@@ -184,7 +256,7 @@ class AppUpdater(
                 ?: conn.url?.toString()
 
             if (statusCode in 300..399 || statusCode in 200..299) {
-                val parsed = parseRedirectLocation(locationHeader, currentVersionCode)
+                val parsed = parseRedirectLocation(locationHeader, currentVersionCode, currentVersionName)
                 if (parsed != null) {
                     return parsed
                 }
@@ -202,18 +274,30 @@ class AppUpdater(
     }
 
     /**
-     * Downloads the release APK into `cacheDir/updates/S3XY-Drive.apk`, reporting 0..100% progress
-     * on the main dispatcher (`-1` if total size is unknown).
+     * Downloads the release APK into persistent `filesDir/updates/S3XY-Drive.apk`, reporting 0..100% progress
+     * on the main dispatcher (`-1` if total size is unknown). Persists version metadata so the APK
+     * is never re-downloaded if the user postpones installation or restarts the app.
      */
     suspend fun downloadApk(
         downloadUrl: String,
+        targetVersionCode: Int? = null,
+        targetVersionName: String? = null,
         onProgress: (Int) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!isTrustedGithubDownloadUrl(downloadUrl)) {
             return@withContext Result.failure(IllegalArgumentException("Untrusted update download URL"))
         }
 
-        val updatesDir = File(appContext.cacheDir, UPDATES_DIR_NAME).apply { mkdirs() }
+        // Reuse already-downloaded intact APK for this exact version if present
+        if (targetVersionCode != null) {
+            val cached = getCachedApkForVersion(targetVersionCode)
+            if (cached != null && hasValidApkZipStructure(cached)) {
+                withContext(Dispatchers.Main) { onProgress(100) }
+                return@withContext Result.success(cached)
+            }
+        }
+
+        val updatesDir = File(appContext.filesDir, UPDATES_DIR_NAME).apply { mkdirs() }
         val targetFile = File(updatesDir, TARGET_APK_NAME)
         val tempFile = File(updatesDir, "$TARGET_APK_NAME.tmp")
 
@@ -286,6 +370,14 @@ class AppUpdater(
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
+            }
+
+            if (targetVersionCode != null && targetVersionCode > 0) {
+                saveDownloadedApkMeta(
+                    versionCode = targetVersionCode,
+                    versionName = targetVersionName.orEmpty(),
+                    apkFile = targetFile
+                )
             }
 
             withContext(Dispatchers.Main) {
@@ -442,15 +534,12 @@ class AppUpdater(
                 if (tag.isBlank()) return@mapNotNull null
                 val published = obj["published_at"]?.jsonPrimitive?.contentOrNull?.take(10).orEmpty()
                 val rawBody = obj["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val cleaned = rawBody.lines()
-                    .map { it.trimEnd() }
-                    .filterNot { it.startsWith("## ") }
-                    .joinToString("\n")
-                    .trim()
-                    .ifBlank { rawBody }
+                val versionLabel = normalizeVersionLabel(tag)
+                val cleaned = formatGeorgianReleaseNotes(rawBody, versionLabel)
+                    .joinToString("\n") { "• $it" }
                 ReleaseHistoryItem(
                     tagName = tag,
-                    versionLabel = normalizeVersionLabel(tag),
+                    versionLabel = versionLabel,
                     publishedDate = published,
                     notes = cleaned
                 )
@@ -624,7 +713,146 @@ class AppUpdater(
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val DOWNLOAD_BUFFER_BYTES = 8 * 1024
 
+        private const val UPDATER_PREFS_NAME = "s3xy_ota_updater_prefs"
+        private const val KEY_CACHED_APK_PATH = "cached_apk_path"
+        private const val KEY_CACHED_APK_VERSION_CODE = "cached_apk_version_code"
+        private const val KEY_CACHED_APK_VERSION_NAME = "cached_apk_version_name"
+        private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+        const val AUTO_CHECK_THROTTLE_MS = 20L * 60L * 1000L // 20 minutes
+
+        private val GEORGIAN_CHAR_REGEX = Regex("[\\u10A0-\\u10FF]")
+        private val CONVENTIONAL_COMMIT_REGEX = Regex("^(?:feat|fix|chore|refactor|docs|style|perf|test|build|ci|revert)(?:\\([^)]*\\))?!?:\\s*", RegexOption.IGNORE_CASE)
+        private val MARKDOWN_LINK_REGEX = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+        private val VERSION_HEADER_REGEX = Regex("^(?:s3xy\\s+drive\\s+)?v?\\d+(?:\\.\\d+)+\\s*$", RegexOption.IGNORE_CASE)
+
         private val jsonParser = Json { ignoreUnknownKeys = true }
+
+        /**
+         * Strips raw Markdown (`##`, `###`, `**`, backticks) and converts raw English conventional
+         * commit messages into clean, readable Georgian bullet points for end users.
+         */
+        fun formatGeorgianReleaseNotes(rawNotes: String, @Suppress("UNUSED_PARAMETER") versionName: String = ""): List<String> {
+            val bullets = LinkedHashSet<String>()
+            val lines = rawNotes
+                .replace("\r\n", "\n")
+                .lines()
+
+            for (rawLine in lines) {
+                var line = rawLine.trim()
+                if (line.isEmpty()) continue
+                // Drop horizontal dividers and section titles like "## S3XY Drive v1.0.75" or "### ცვლილებები"
+                if (line.startsWith("---") || line.startsWith("===")) continue
+                line = line.replace(Regex("^#{1,6}\\s*"), "").trim()
+                line = line.replace(MARKDOWN_LINK_REGEX, "$1")
+                line = line.replace("**", "").replace("__", "").replace("`", "").trim()
+                line = line.replace(Regex("^[-*•·]+\\s*"), "").trim()
+                if (line.isEmpty()) continue
+
+                val lower = line.lowercase()
+                if (VERSION_HEADER_REGEX.matches(line)) continue
+                if (lower == "ცვლილებები" || lower == "🔄 ცვლილებები" || lower == "🔁 ცვლილებები" || lower == "changelog" || lower == "what's changed") {
+                    continue
+                }
+
+                val hasGeorgian = GEORGIAN_CHAR_REGEX.containsMatchIn(line)
+                val looksLikeRawCommit = CONVENTIONAL_COMMIT_REGEX.containsMatchIn(line)
+
+                if (hasGeorgian && !looksLikeRawCommit) {
+                    bullets.add(line)
+                } else {
+                    // Translate raw English commit text / scopes into clean Georgian feature summaries
+                    val mapped = mapEnglishCommitToGeorgianBullets(line)
+                    if (mapped.isNotEmpty()) {
+                        bullets.addAll(mapped)
+                    } else if (hasGeorgian) {
+                        val stripped = line.replace(CONVENTIONAL_COMMIT_REGEX, "").trim()
+                        if (stripped.isNotEmpty()) bullets.add(stripped)
+                    }
+                }
+            }
+
+            if (bullets.isEmpty()) {
+                return listOf(
+                    "სტაბილურობისა და წარმადობის გაუმჯობესება",
+                    "შეცდომების გასწორება და სისტემური ოპტიმიზაცია"
+                )
+            }
+            return bullets.take(6).toList()
+        }
+
+        private fun mapEnglishCommitToGeorgianBullets(line: String): List<String> {
+            val l = line.lowercase()
+            val out = mutableListOf<String>()
+            if (l.contains("taxi") || l.contains("bolt") || l.contains("yandex") || l.contains("silent share") || l.contains("silentshare")) {
+                out.add("ტაქსისტების რეჟიმი და ფონური ნავიგაცია Bolt / Yandex-იდან")
+            }
+            if (l.contains("tscanner") || l.contains("diagnostic") || l.contains("tts")) {
+                out.add("TScanner AI დიაგნოსტიკის და ხმოვანი წაკითხვის გაუმჯობესება")
+            }
+            if (l.contains("webrtc")) {
+                out.add("პირდაპირი WebRTC ლაივ ტელემეტრია მანქანასთან")
+            }
+            if (l.contains("ota") || l.contains("updater") || l.contains("update")) {
+                out.add("ავტოგანახლების სისტემის და ფონური გადმოწერის გაუმჯობესება")
+            }
+            if (l.contains("ble") || l.contains("pairing") || l.contains("key")) {
+                out.add("Bluetooth გასაღების კავშირისა და სტაბილურობის გაუმჯობესება")
+            }
+            if (l.contains("obd") || l.contains("0x132") || l.contains("can")) {
+                out.add("OBD2 / CAN-Bus სკანერის და ბატარეის მონიტორინგის განახლება")
+            }
+            if (l.contains("garage") || l.contains("settings") || l.contains("ux") || l.contains("ui") || l.contains("icon")) {
+                out.add("ინტერფეისის, ავტოფარეხისა და მენიუს გაუმჯობესება")
+            }
+            if (l.contains("climate") || l.contains("schedule")) {
+                out.add("ჭკვიანი კლიმატისა და გრაფიკის განახლება")
+            }
+            if (l.contains("telemetry") || l.contains("fleet")) {
+                out.add("ტელემეტრიის სინქრონიზაციის გაუმჯობესება")
+            }
+            return out
+        }
+
+        /**
+         * Compares two semantic version strings (trimming leading `v`/`V`, e.g. `"v1.0.75"` vs `"1.0.74"`).
+         * Returns > 0 if [remoteVersion] is newer than [currentVersion], 0 if equal, < 0 if older.
+         */
+        internal fun compareSemanticVersions(remoteVersion: String, currentVersion: String): Int {
+            val rParts = parseSemanticParts(remoteVersion)
+            val cParts = parseSemanticParts(currentVersion)
+            if (rParts.isEmpty() || cParts.isEmpty()) return 0
+            val maxLen = maxOf(rParts.size, cParts.size)
+            for (i in 0 until maxLen) {
+                val r = rParts.getOrElse(i) { 0 }
+                val c = cParts.getOrElse(i) { 0 }
+                if (r != c) return r.compareTo(c)
+            }
+            return 0
+        }
+
+        private fun parseSemanticParts(version: String): List<Int> {
+            val clean = version.trim()
+                .removePrefix("v")
+                .removePrefix("V")
+                .substringBefore('-')
+                .substringBefore('+')
+            if (clean.isEmpty()) return emptyList()
+            val parts = clean.split('.').mapNotNull { it.trim().toIntOrNull() }
+            return if (parts.size >= 2) parts else emptyList()
+        }
+
+        internal fun isRemoteVersionNewer(
+            remoteTag: String,
+            remoteCode: Int?,
+            currentVersionCode: Int,
+            currentVersionName: String = ""
+        ): Boolean {
+            if (currentVersionName.isNotBlank()) {
+                val semCmp = compareSemanticVersions(remoteTag, currentVersionName)
+                if (semCmp != 0) return semCmp > 0
+            }
+            return remoteCode != null && remoteCode > currentVersionCode
+        }
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15L, TimeUnit.SECONDS)
@@ -688,11 +916,12 @@ class AppUpdater(
          */
         internal fun parseRedirectLocation(
             location: String?,
-            currentVersionCode: Int
+            currentVersionCode: Int,
+            currentVersionName: String = ""
         ): UpdateCheckResult? {
             val tag = extractTagFromRedirectLocation(location) ?: return null
             val remoteCode = extractVersionCodeFromTag(tag) ?: return null
-            if (remoteCode > currentVersionCode) {
+            if (isRemoteVersionNewer(tag, remoteCode, currentVersionCode, currentVersionName)) {
                 val downloadUrl = buildDirectApkDownloadUrl(tag)
                 if (isTrustedGithubDownloadUrl(downloadUrl)) {
                     return UpdateCheckResult.UpdateAvailable(
@@ -755,7 +984,8 @@ class AppUpdater(
          */
         internal fun parseLatestReleaseJson(
             jsonBody: String,
-            currentVersionCode: Int
+            currentVersionCode: Int,
+            currentVersionName: String = ""
         ): UpdateCheckResult {
             val root = runCatching { jsonParser.parseToJsonElement(jsonBody) as? JsonObject }
                 .getOrNull()
@@ -786,7 +1016,10 @@ class AppUpdater(
                 ?: fallbackApkUrl
                 ?: tagName.takeIf { it.isNotBlank() }?.let { buildDirectApkDownloadUrl(it) }
 
-            if (remoteCode != null && remoteCode > currentVersionCode && !apkDownloadUrl.isNullOrBlank()) {
+            if (remoteCode != null &&
+                isRemoteVersionNewer(tagName, remoteCode, currentVersionCode, currentVersionName) &&
+                !apkDownloadUrl.isNullOrBlank()
+            ) {
                 return UpdateCheckResult.UpdateAvailable(
                     UpdateInfo(
                         versionName = normalizeVersionLabel(tagName),

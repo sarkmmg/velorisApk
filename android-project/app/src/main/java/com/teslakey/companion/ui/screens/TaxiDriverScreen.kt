@@ -180,7 +180,7 @@ fun TaxiDriverScreen(
                 HorizontalDivider(color = HairlineBorder)
 
                 Text(
-                    text = "Bolt Driver-ის ან Yandex Pro-ს პარამეტრებში გარე ნავიგაციად აირჩიეთ TeslaMedia. შეკვეთის მიღებისას მისამართი ფონურად (აპის გახსნის გარეშე) გაიგზავნება მანქანის ეკრანზე, ხოლო ქვემოთ არჩეული პარამეტრის მიხედვით გადაწყდება, დარჩეს იმავე აპში თუ ავტომატურად გაიხსნას სასურველი ნავიგაცია.",
+                    text = "Yandex Pro და Bolt Driver პარამეტრების სიაში მხოლოდ საკუთარ დაშვებულ ნავიგატორებს აჩვენებენ, ამიტომ TeslaMedia შესაძლოა მათ ჩამოსაშლელ სიაში არ გამოჩნდეს. ამის ნაცვლად, შეკვეთაზე ან მისამართზე უბრალოდ დააჭირეთ „გაზიარება (Share) → TeslaMedia“ — მისამართი 100% ფონურად (აპის გახსნის გარეშე) გაიგზავნება მანქანის ეკრანზე, ხოლო ქვემოთ არჩეული პარამეტრის მიხედვით დარჩება იმავე აპში ან ავტომატურად გახსნის სასურველ ნავიგაციას.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextPrimary.copy(alpha = 0.92f),
                     lineHeight = 19.sp
@@ -333,15 +333,15 @@ fun TaxiDriverScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "როგორ ავირჩიოთ Bolt / Yandex-ში",
+                    text = "როგორ გამოვიყენოთ Bolt / Yandex-ში",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
                 )
                 Text(
-                    text = "• Bolt Driver → პარამეტრები → ნავიგაცია → აირჩიეთ „TeslaMedia“\n" +
-                        "• Yandex Pro / Go → პროფილი → ნავიგატორი → გარე ნავიგაცია → „TeslaMedia“\n" +
-                        "• მხარდაჭერილი ფორმატები: geo:, google.navigation:, yandexnavi://, yandexmaps://, waze://",
+                    text = "• მისამართზე ან შეკვეთაზე დააჭირეთ „გაზიარება (Share) → TeslaMedia“ (100% ფონურად იგზავნება აპის გახსნის გარეშე)\n" +
+                        "• თუ Android გთავაზობთ ნავიგატორის არჩევანს (geo:, google.navigation:, yandexnavi://, waze://), ასევე შეგიძლიათ აირჩიოთ „TeslaMedia“\n" +
+                        "• ზემოთ არჩეული გადამისამართება (არაფერი / Yandex / Google Maps / Waze) მუშაობს როგორც Share-ზე, ისე ნავიგაციის ლინკებზე",
                     fontSize = 12.sp,
                     color = TextSecondary,
                     lineHeight = 18.sp

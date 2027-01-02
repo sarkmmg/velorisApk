@@ -170,6 +170,7 @@ class MainActivity : FragmentActivity() {
         uploader = container.uploader
         carGatewayManager = container.carGatewayManager
         appUpdater = container.appUpdater
+        appUpdater.cleanupInstalledApkIfNeeded()
         nfcKeyCardStore = NfcKeyCardStore.getInstance(applicationContext)
         fleetClient = com.teslakey.companion.server.TeslaTokenVaultClient(applicationContext)
 
@@ -207,27 +208,33 @@ class MainActivity : FragmentActivity() {
                         }.onFailure { err ->
                             updateUiState = updateUiState.copy(
                                 showDialog = true,
+                                isMinimized = false,
                                 awaitingInstallPermission = false,
                                 downloadError = err.message ?: "Unable to open Android installer."
                             )
                         }
                     }
                     UpdateInstallEvent.Success -> {
+                        appUpdater.clearCachedApkMeta(deleteFile = true)
                         updateUiState = updateUiState.copy(
                             showDialog = false,
+                            isMinimized = false,
                             awaitingInstallPermission = false,
                             downloadError = null,
                             downloadedApkFile = null
                         )
                     }
                     UpdateInstallEvent.Cancelled -> {
+                        // Keep downloadedApkFile persisted so the user can install later without re-downloading
                         updateUiState = updateUiState.copy(
                             awaitingInstallPermission = false
                         )
                     }
                     is UpdateInstallEvent.Error -> {
+                        appUpdater.clearCachedApkMeta(deleteFile = true)
                         updateUiState = updateUiState.copy(
                             showDialog = true,
+                            isMinimized = false,
                             awaitingInstallPermission = false,
                             downloadedApkFile = null,
                             downloadError = event.message
@@ -237,23 +244,10 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        // Quiet background update check once per app session
+        // Quiet background update check on app startup
         if (!container.hasAutoCheckedUpdateThisSession) {
             container.hasAutoCheckedUpdateThisSession = true
-            lifecycleScope.launch {
-                delay(1200L)
-                when (val result = appUpdater.checkForUpdateDetailed()) {
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        updateUiState = updateUiState.copy(
-                            availableUpdate = result.info,
-                            showDialog = true,
-                            manualCheckStatus = ManualUpdateCheckStatus.UPDATE_AVAILABLE,
-                            manualCheckError = null
-                        )
-                    }
-                    else -> Unit
-                }
-            }
+            runAutoUpdateCheck(force = true, initialDelayMs = 1200L)
         }
         FirebaseGoogleAuthHelper.checkPendingAuthResult(
             context = this,
@@ -944,6 +938,8 @@ class MainActivity : FragmentActivity() {
                     updateUiState = updateUiState,
                     onCheckForUpdates = { checkForUpdatesManually() },
                     onStartAppUpdate = { startOrInstallAppUpdate() },
+                    onMinimizeAppUpdate = { minimizeAppUpdateDialog() },
+                    onReopenAppUpdate = { reopenAppUpdateDialog() },
                     onDismissAppUpdate = { dismissAppUpdateDialog() },
                     onResetBleKey = {
                         val targetKey = bridgeConfig.effectiveBleKey
@@ -1013,8 +1009,12 @@ class MainActivity : FragmentActivity() {
         }
         // Resume APK installation automatically after user grants "Install unknown apps"
         val pendingApk = updateUiState.downloadedApkFile
+            ?: updateUiState.availableUpdate?.let { appUpdater.getCachedApkForVersion(it.versionCode) }
         if (updateUiState.awaitingInstallPermission && pendingApk != null && appUpdater.canRequestPackageInstalls(this)) {
             triggerApkInstall(pendingApk)
+        } else {
+            // Throttled background update check when returning from background (every ~20 min)
+            runAutoUpdateCheck(force = false)
         }
     }
 
@@ -1503,8 +1503,57 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun runAutoUpdateCheck(force: Boolean, initialDelayMs: Long = 0L) {
+        if (updateUiState.isDownloading ||
+            updateUiState.showDialog ||
+            updateUiState.manualCheckStatus == ManualUpdateCheckStatus.CHECKING
+        ) {
+            return
+        }
+        if (!force && !appUpdater.shouldRunAutoCheck()) {
+            return
+        }
+        lifecycleScope.launch {
+            if (initialDelayMs > 0L) {
+                delay(initialDelayMs)
+            }
+            if (updateUiState.isDownloading || updateUiState.showDialog) {
+                return@launch
+            }
+            when (val result = appUpdater.checkForUpdateDetailed()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    appUpdater.markAutoCheckCompleted()
+                    val cachedApk = appUpdater.getCachedApkForVersion(result.info.versionCode)
+                    val alreadyPromptedSameVersion = !force &&
+                        updateUiState.availableUpdate?.versionCode == result.info.versionCode
+                    updateUiState = updateUiState.copy(
+                        availableUpdate = result.info,
+                        showDialog = if (alreadyPromptedSameVersion) updateUiState.showDialog else true,
+                        isMinimized = if (alreadyPromptedSameVersion) updateUiState.isMinimized else false,
+                        downloadedApkFile = cachedApk ?: updateUiState.downloadedApkFile?.takeIf {
+                            updateUiState.availableUpdate?.versionCode == result.info.versionCode &&
+                                it.exists() && it.length() > 0L
+                        },
+                        downloadProgress = if (cachedApk != null) 100 else updateUiState.downloadProgress,
+                        manualCheckStatus = ManualUpdateCheckStatus.UPDATE_AVAILABLE,
+                        manualCheckError = null
+                    )
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    appUpdater.markAutoCheckCompleted()
+                    appUpdater.cleanupInstalledApkIfNeeded()
+                }
+                is UpdateCheckResult.Error -> Unit
+            }
+        }
+    }
+
     private fun checkForUpdatesManually() {
-        if (updateUiState.manualCheckStatus == ManualUpdateCheckStatus.CHECKING || updateUiState.isDownloading) {
+        if (updateUiState.manualCheckStatus == ManualUpdateCheckStatus.CHECKING) {
+            return
+        }
+        if (updateUiState.isDownloading) {
+            reopenAppUpdateDialog()
             return
         }
         updateUiState = updateUiState.copy(
@@ -1514,18 +1563,28 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             when (val result = appUpdater.checkForUpdateDetailed()) {
                 is UpdateCheckResult.UpdateAvailable -> {
+                    appUpdater.markAutoCheckCompleted()
+                    val cachedApk = appUpdater.getCachedApkForVersion(result.info.versionCode)
                     val isDifferentVersion = updateUiState.availableUpdate?.versionCode != result.info.versionCode
+                    val resolvedApk = cachedApk
+                        ?: if (isDifferentVersion) null else updateUiState.downloadedApkFile?.takeIf {
+                            it.exists() && it.length() > 0L
+                        }
                     updateUiState = updateUiState.copy(
                         availableUpdate = result.info,
                         showDialog = true,
+                        isMinimized = false,
                         downloadError = null,
-                        downloadedApkFile = if (isDifferentVersion) null else updateUiState.downloadedApkFile,
+                        downloadedApkFile = resolvedApk,
+                        downloadProgress = if (resolvedApk != null) 100 else 0,
                         awaitingInstallPermission = if (isDifferentVersion) false else updateUiState.awaitingInstallPermission,
                         manualCheckStatus = ManualUpdateCheckStatus.UPDATE_AVAILABLE,
                         manualCheckError = null
                     )
                 }
                 is UpdateCheckResult.UpToDate -> {
+                    appUpdater.markAutoCheckCompleted()
+                    appUpdater.cleanupInstalledApkIfNeeded()
                     updateUiState = updateUiState.copy(
                         manualCheckStatus = ManualUpdateCheckStatus.UP_TO_DATE,
                         manualCheckError = null
@@ -1551,8 +1610,14 @@ class MainActivity : FragmentActivity() {
         val info = updateUiState.availableUpdate ?: return
         if (updateUiState.isDownloading) return
 
-        val existingApk = updateUiState.downloadedApkFile
-        if (existingApk != null && existingApk.exists() && existingApk.length() > 0L) {
+        val existingApk = updateUiState.downloadedApkFile?.takeIf { it.exists() && it.length() > 0L }
+            ?: appUpdater.getCachedApkForVersion(info.versionCode)
+        if (existingApk != null) {
+            updateUiState = updateUiState.copy(
+                downloadedApkFile = existingApk,
+                downloadProgress = 100,
+                downloadError = null
+            )
             triggerApkInstall(existingApk)
             return
         }
@@ -1564,32 +1629,55 @@ class MainActivity : FragmentActivity() {
             awaitingInstallPermission = false
         )
         updateDownloadJob?.cancel()
-        updateDownloadJob = lifecycleScope.launch {
-            val downloadResult = appUpdater.downloadApk(info.downloadUrl) { progress ->
-                updateUiState = updateUiState.copy(downloadProgress = progress)
+        val appScope = (application as TeslaMediaApplication).container.appScope
+        updateDownloadJob = appScope.launch {
+            val downloadResult = appUpdater.downloadApk(
+                downloadUrl = info.downloadUrl,
+                targetVersionCode = info.versionCode,
+                targetVersionName = info.versionName
+            ) { progress ->
+                runOnUiThread {
+                    updateUiState = updateUiState.copy(downloadProgress = progress)
+                }
             }
             downloadResult.fold(
                 onSuccess = { apkFile ->
-                    updateUiState = updateUiState.copy(
-                        isDownloading = false,
-                        downloadProgress = 100,
-                        downloadedApkFile = apkFile,
-                        downloadError = null
-                    )
-                    triggerApkInstall(apkFile)
+                    runOnUiThread {
+                        val wasMinimized = updateUiState.isMinimized
+                        updateUiState = updateUiState.copy(
+                            isDownloading = false,
+                            downloadProgress = 100,
+                            downloadedApkFile = apkFile,
+                            downloadError = null
+                        )
+                        if (wasMinimized) {
+                            val vClean = info.versionName.removePrefix("v").removePrefix("V")
+                            Toast.makeText(
+                                this@MainActivity,
+                                "✓ განახლება v$vClean გადმოწერილია — დააჭირეთ ინსტალაციისთვის",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            triggerApkInstall(apkFile)
+                        }
+                    }
                 },
                 onFailure = { err ->
-                    val detail = err.message?.trim().orEmpty()
-                    val msg = if (detail.isNotEmpty()) {
-                        "${getString(R.string.update_download_failed)} ($detail)"
-                    } else {
-                        getString(R.string.update_download_failed)
+                    runOnUiThread {
+                        val detail = err.message?.trim().orEmpty()
+                        val msg = if (detail.isNotEmpty()) {
+                            "${getString(R.string.update_download_failed)} ($detail)"
+                        } else {
+                            getString(R.string.update_download_failed)
+                        }
+                        updateUiState = updateUiState.copy(
+                            isDownloading = false,
+                            isMinimized = false,
+                            showDialog = true,
+                            downloadProgress = 0,
+                            downloadError = msg
+                        )
                     }
-                    updateUiState = updateUiState.copy(
-                        isDownloading = false,
-                        downloadProgress = 0,
-                        downloadError = msg
-                    )
                 }
             )
         }
@@ -1602,19 +1690,23 @@ class MainActivity : FragmentActivity() {
                     updateUiState = updateUiState.copy(
                         awaitingInstallPermission = false,
                         downloadError = null,
-                        showDialog = false
+                        showDialog = false,
+                        isMinimized = false
                     )
                 }
                 InstallLaunchResult.PermissionRequired -> {
                     updateUiState = updateUiState.copy(
                         awaitingInstallPermission = true,
                         downloadError = null,
-                        showDialog = true
+                        showDialog = true,
+                        isMinimized = false
                     )
                 }
                 is InstallLaunchResult.Failed -> {
+                    appUpdater.clearCachedApkMeta(deleteFile = true)
                     updateUiState = updateUiState.copy(
                         showDialog = true,
+                        isMinimized = false,
                         awaitingInstallPermission = false,
                         downloadedApkFile = null,
                         downloadError = result.message
@@ -1624,10 +1716,29 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun dismissAppUpdateDialog() {
-        if (updateUiState.isDownloading) return
+    private fun minimizeAppUpdateDialog() {
         updateUiState = updateUiState.copy(
             showDialog = false,
+            isMinimized = true
+        )
+    }
+
+    private fun reopenAppUpdateDialog() {
+        updateUiState = updateUiState.copy(
+            showDialog = true,
+            isMinimized = false
+        )
+    }
+
+    private fun dismissAppUpdateDialog() {
+        if (updateUiState.isDownloading) {
+            minimizeAppUpdateDialog()
+            return
+        }
+        // Keep downloadedApkFile persisted so tapping "მოგვიანებით" never forces a re-download
+        updateUiState = updateUiState.copy(
+            showDialog = false,
+            isMinimized = false,
             downloadError = null
         )
     }

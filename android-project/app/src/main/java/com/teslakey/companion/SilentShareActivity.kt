@@ -79,15 +79,23 @@ internal object SilentShareIntentParser {
             } else {
                 baseType
             }
-            val coords = extractValidCoordPair(raw)
+            val coords = extractCoordsFromSharedText(raw)
+            val isPlainAddress = resolvedType == SmartShareType.OTHER &&
+                !raw.startsWith("http://", ignoreCase = true) &&
+                !raw.startsWith("https://", ignoreCase = true)
+            val destQuery = when {
+                resolvedType == SmartShareType.MAP -> extractQueryFromSharedMapText(raw)
+                isPlainAddress -> raw
+                else -> null
+            }
             return ParsedSilentShare(
                 payloadUrl = raw,
-                inboxType = resolvedType.name.lowercase(Locale.US),
-                shareType = resolvedType,
+                inboxType = if (isPlainAddress && coords != null) "map" else resolvedType.name.lowercase(Locale.US),
+                shareType = if (isPlainAddress && coords != null) SmartShareType.MAP else resolvedType,
                 isNavigationIntent = false,
                 lat = coords?.first,
                 lng = coords?.second,
-                destinationQuery = if (resolvedType == SmartShareType.MAP) raw else null
+                destinationQuery = destQuery
             )
         }
 
@@ -291,6 +299,73 @@ internal object SilentShareIntentParser {
     private fun decodeUriComponent(raw: String): String =
         runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrDefault(raw)
 
+    private val GOOGLE_3D4D_REGEX = Regex("""!3d(-?\d+\.\d{2,})!4d(-?\d+\.\d{2,})""")
+    private val URL_EXTRACT_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+
+    private fun extractCoordsFromSharedText(raw: String): Pair<Double, Double>? {
+        // 1. Google Maps !3d<lat>!4d<lng> pin coordinates
+        GOOGLE_3D4D_REGEX.find(raw)?.let { m ->
+            val lat = m.groupValues[1].toDoubleOrNull()
+            val lng = m.groupValues[2].toDoubleOrNull()
+            if (isValidLatLng(lat, lng)) return lat!! to lng!!
+        }
+
+        // 2. Yandex URLs (lon,lat order in pt / ll / whatshere[point], or rtext=~lat,lon)
+        val lower = raw.lowercase(Locale.US)
+        if (lower.contains("yandex") || lower.contains("ya.cc")) {
+            val urlStr = URL_EXTRACT_REGEX.find(raw)?.value ?: raw
+            val queryStr = urlStr.substringAfter('?', "")
+            val params = parseQueryParams(queryStr)
+            val latTo = params["lat_to"]?.toDoubleOrNull()
+            val lonTo = params["lon_to"]?.toDoubleOrNull()
+            if (isValidLatLng(latTo, lonTo)) return latTo!! to lonTo!!
+
+            val rtext = params["rtext"]?.trim().orEmpty()
+            if (rtext.isNotEmpty()) {
+                extractValidCoordPair(rtext.substringAfterLast('~'))?.let { return it }
+            }
+            val lonLatParam = params["whatshere[point]"]
+                ?: params["pt"]?.substringBefore('~')
+                ?: params["ll"]
+            if (!lonLatParam.isNullOrBlank()) {
+                val m = COORD_PAIR_REGEX.find(lonLatParam)
+                if (m != null) {
+                    val first = m.groupValues[1].toDoubleOrNull()
+                    val second = m.groupValues[2].toDoubleOrNull()
+                    if (isValidLatLng(second, first)) return second!! to first!!
+                }
+            }
+        }
+
+        // 3. Standard lat,lng anywhere in text/URL (e.g. @41.7151,44.8271 or ?q=41.7151,44.8271)
+        return extractValidCoordPair(raw)
+    }
+
+    private fun extractQueryFromSharedMapText(raw: String): String? {
+        val urlMatch = URL_EXTRACT_REGEX.find(raw)
+        if (urlMatch != null) {
+            val beforeUrl = raw.substring(0, urlMatch.range.first).trim().trimEnd('-', ':', '|', ',')
+            if (beforeUrl.length >= 3) return beforeUrl
+            val queryStr = urlMatch.value.substringAfter('?', "")
+            val params = parseQueryParams(queryStr)
+            val paramQuery = params["q"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: params["text"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: params["destination"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (paramQuery != null) return paramQuery
+            return urlMatch.value
+        }
+        return raw.trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun shouldForwardToNavApp(parsed: ParsedSilentShare): Boolean {
+        if (parsed.isNavigationIntent) return true
+        if (parsed.shareType == SmartShareType.MAP) return true
+        if (parsed.lat != null && parsed.lng != null) return true
+        return parsed.shareType == SmartShareType.OTHER &&
+            !parsed.payloadUrl.startsWith("http://", ignoreCase = true) &&
+            !parsed.payloadUrl.startsWith("https://", ignoreCase = true)
+    }
+
     private fun extractValidCoordPair(text: String): Pair<Double, Double>? {
         val m = COORD_PAIR_REGEX.find(text) ?: return null
         val lat = m.groupValues[1].toDoubleOrNull()
@@ -312,8 +387,8 @@ internal object SilentShareIntentParser {
 
     /**
      * Kept for backwards compatibility with callers; all navigation intent filters now live
-     * directly on [SilentShareActivity] (labeled "TeslaMedia") so Bolt Driver and Yandex Pro
-     * always detect the app reliably.
+     * directly on [SilentShareActivity] (labeled "TeslaMedia") so Android Share/chooser
+     * always detects the app reliably.
      */
     fun setNavForwardAliasEnabled(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) = Unit
 
@@ -329,8 +404,11 @@ internal object SilentShareIntentParser {
         if (target == TaxiNavForwardTarget.NONE) return false
         val lat = parsed.lat
         val lng = parsed.lng
-        val query = parsed.destinationQuery?.trim().orEmpty()
-        val encodedQuery = runCatching { URLEncoder.encode(query, StandardCharsets.UTF_8.name()) }.getOrDefault(query)
+        val rawQuery = parsed.destinationQuery?.trim().orEmpty()
+        val isRawHttpQuery = rawQuery.startsWith("http://", ignoreCase = true) ||
+            rawQuery.startsWith("https://", ignoreCase = true)
+        val searchQuery = if (isRawHttpQuery) "" else rawQuery
+        val encodedQuery = runCatching { URLEncoder.encode(searchQuery, StandardCharsets.UTF_8.name()) }.getOrDefault(searchQuery)
 
         val candidates: List<Pair<String, String>> = when (target) {
             TaxiNavForwardTarget.NONE -> emptyList()
@@ -340,9 +418,12 @@ internal object SilentShareIntentParser {
                     val lngStr = String.format(Locale.US, "%.6f", lng)
                     add("yandexnavi://build_route_on_map?lat_to=$latStr&lon_to=$lngStr" to "ru.yandex.yandexnavi")
                     add("yandexmaps://build_route_on_map?lat_to=$latStr&lon_to=$lngStr" to "ru.yandex.yandexmaps")
-                } else if (query.isNotEmpty()) {
+                } else if (searchQuery.isNotEmpty()) {
                     add("yandexnavi://map_search?text=$encodedQuery" to "ru.yandex.yandexnavi")
                     add("yandexmaps://maps.yandex.ru/?text=$encodedQuery" to "ru.yandex.yandexmaps")
+                } else if (isRawHttpQuery) {
+                    add(rawQuery to "ru.yandex.yandexmaps")
+                    add(rawQuery to "ru.yandex.yandexnavi")
                 }
             }
             TaxiNavForwardTarget.GOOGLE_MAPS -> buildList {
@@ -350,8 +431,10 @@ internal object SilentShareIntentParser {
                     val latStr = String.format(Locale.US, "%.6f", lat)
                     val lngStr = String.format(Locale.US, "%.6f", lng)
                     add("google.navigation:q=$latStr,$lngStr" to "com.google.android.apps.maps")
-                } else if (query.isNotEmpty()) {
+                } else if (searchQuery.isNotEmpty()) {
                     add("google.navigation:q=$encodedQuery" to "com.google.android.apps.maps")
+                } else if (isRawHttpQuery) {
+                    add(rawQuery to "com.google.android.apps.maps")
                 }
             }
             TaxiNavForwardTarget.WAZE -> buildList {
@@ -359,8 +442,10 @@ internal object SilentShareIntentParser {
                     val latStr = String.format(Locale.US, "%.6f", lat)
                     val lngStr = String.format(Locale.US, "%.6f", lng)
                     add("waze://?ll=$latStr,$lngStr&navigate=yes" to "com.waze")
-                } else if (query.isNotEmpty()) {
+                } else if (searchQuery.isNotEmpty()) {
                     add("waze://?q=$encodedQuery&navigate=yes" to "com.waze")
+                } else if (isRawHttpQuery) {
+                    add(rawQuery to "com.waze")
                 }
             }
         }
@@ -406,7 +491,7 @@ internal object SilentShareIntentParser {
 
 /**
  * Headless, invisible trampoline Activity ("TeslaMedia") that catches Bolt Driver, Yandex Pro / Go,
- * Waze, Google Maps navigation Intents and shared links 100% silently in the background:
+ * Waze, Google Maps navigation Intents and shared links/addresses 100% silently in the background:
  * 1. Sends destination immediately to Firebase `/teslamedia/{userKey}/carInbox.json`
  * 2. Shows a brief Toast (`"მისამართი გაიგზავნა მანქანაში ✓"`)
  * 3. Optionally forwards to Yandex Navigator / Google Maps / Waze (explicit `setPackage` loop guard)
@@ -423,6 +508,7 @@ class SilentShareActivity : Activity() {
 
         if (container != null && parsed != null) {
             val cfg = container.prefsRepository.loadBridgeConfig()
+            val isNavOrAddress = SilentShareIntentParser.shouldForwardToNavApp(parsed)
             val blockedByNavToggle = parsed.isNavigationIntent && !cfg.autoForwardNavEnabled
 
             if (!blockedByNavToggle) {
@@ -435,8 +521,7 @@ class SilentShareActivity : Activity() {
                         }.getOrNull()
                         val msg = if (res is RtdbWriteResult.Success) {
                             when {
-                                parsed.isNavigationIntent -> "მისამართი გაიგზავნა მანქანაში ✓"
-                                parsed.shareType == SmartShareType.MAP -> "მისამართი გაიგზავნა მანქანაში ✓"
+                                isNavOrAddress -> "მისამართი გაიგზავნა მანქანაში ✓"
                                 parsed.shareType == SmartShareType.MUSIC -> "🎵 მუსიკა გაიგზავნა მანქანაში ✓"
                                 parsed.shareType == SmartShareType.VIDEO -> "🎬 ვიდეო გაიგზავნა მანქანაში ✓"
                                 else -> "📤 გაიგზავნა მანქანაში ✓"
@@ -449,8 +534,8 @@ class SilentShareActivity : Activity() {
                 }
             }
 
-            // Optionally forward destination to the driver's chosen navigation app (never loops back!)
-            if (parsed.isNavigationIntent) {
+            // Forward navigation intents AND shared map links/addresses to the driver's chosen nav app
+            if (isNavOrAddress) {
                 val forwardTarget = TaxiNavForwardTarget.fromId(cfg.taxiNavForwardTarget)
                 if (forwardTarget != TaxiNavForwardTarget.NONE) {
                     SilentShareIntentParser.forwardToExternalNavApp(appCtx, forwardTarget, parsed)

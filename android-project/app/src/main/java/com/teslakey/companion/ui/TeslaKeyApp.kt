@@ -107,6 +107,7 @@ import com.teslakey.companion.server.TeslaMediaUploadState
 import com.teslakey.companion.server.VehicleLocationRecord
 import com.teslakey.companion.telemetry.VehicleTelemetryPayload
 import com.teslakey.companion.ui.components.AppUpdateDialog
+import com.teslakey.companion.ui.components.AppUpdateFloatingBanner
 import com.teslakey.companion.ui.components.FeatureHighlightStore
 import com.teslakey.companion.ui.components.S3xyCyan
 import com.teslakey.companion.ui.components.S3xyDriveWordmark
@@ -295,6 +296,8 @@ fun TeslaKeyApp(
     updateUiState: AppUpdateUiState = AppUpdateUiState(),
     onCheckForUpdates: () -> Unit = {},
     onStartAppUpdate: () -> Unit = {},
+    onMinimizeAppUpdate: () -> Unit = {},
+    onReopenAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
     onResetBleKey: () -> Unit,
     onResetAll: () -> Unit,
@@ -421,6 +424,7 @@ fun TeslaKeyApp(
         AppUpdateDialog(
             state = updateUiState,
             onStartUpdate = onStartAppUpdate,
+            onMinimize = onMinimizeAppUpdate,
             onDismiss = onDismissAppUpdate
         )
     }
@@ -1473,6 +1477,20 @@ fun TeslaKeyApp(
                 }
             }
         }
+
+        AppUpdateFloatingBanner(
+            state = updateUiState,
+            onReopenDialog = onReopenAppUpdate,
+            onInstallNow = onStartAppUpdate,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    bottom = if (isVehicleConfirmed) 76.dp else 18.dp,
+                    start = 16.dp,
+                    end = 16.dp
+                )
+        )
 
         TeslaMediaSplashOverlay(visible = showSplash)
     }
