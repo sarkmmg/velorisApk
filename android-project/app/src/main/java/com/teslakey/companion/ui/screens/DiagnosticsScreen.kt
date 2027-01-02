@@ -349,9 +349,9 @@ fun DiagnosticsScreen(
         if (fleetAlerts.isNotEmpty()) {
             lines.add("Fleet/ტელემეტრიის ალერტები:")
             fleetAlerts.forEach { a ->
-                val tag = a.code.ifBlank { a.title }
-                val detail = a.detail.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
-                lines.add("- $tag (${a.title})$detail")
+                val sev = a.severity.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+                val src = a.source.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                lines.add("- ${a.code}$sev$src")
             }
         }
         if (obdDtcs.isNotEmpty()) {
